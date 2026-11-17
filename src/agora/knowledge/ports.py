@@ -12,6 +12,7 @@ from agora.knowledge.models import (
   Document,
   ExtractedDocument,
   RetrievalFilters,
+  RetrievalLogEntry,
   RetrievedPassage,
 )
 
@@ -95,3 +96,15 @@ class VectorIndex(Protocol):
     ...
 
   def count(self, document_id: str | None = None) -> int: ...
+
+
+class RetrievalLogRepository(Protocol):
+  """Append-only retrieval diagnostics of debates."""
+
+  async def append(self, entry: RetrievalLogEntry) -> None:
+    """Raises `DebateNotFoundError` when the debate does not exist."""
+    ...
+
+  async def list_for_debate(self, debate_id: str) -> list[RetrievalLogEntry]:
+    """Entries in insertion order."""
+    ...

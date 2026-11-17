@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agora.shared.types import NonEmptyStr, UtcDatetime
+from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
 
 PageNumber = Annotated[int, Field(ge=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
@@ -173,3 +173,20 @@ class Citation(BaseModel):
   page: PageNumber | None = None
   section: str | None = None
   excerpt: Annotated[str, Field(max_length=CITATION_EXCERPT_MAX_CHARS)]
+
+
+class RetrievalLogEntry(BaseModel):
+  """Diagnostics of one retrieval; holds no query or passage text."""
+
+  model_config = ConfigDict(frozen=True)
+
+  debate_id: NonEmptyStr
+  round_number: Annotated[int, Field(ge=1)]
+  agent_id: NonEmptyStr
+  query_sha256: Annotated[str, Field(pattern=r'^[0-9a-f]{64}$')]
+  query_length: NonNegativeInt
+  result_count: NonNegativeInt
+  top_score: float | None = None
+  chunk_ids: tuple[NonEmptyStr, ...] = ()
+  latency_ms: Annotated[float, Field(ge=0)]
+  created_at: UtcDatetime = Field(default_factory=utc_now)

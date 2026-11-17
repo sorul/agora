@@ -97,7 +97,7 @@ interrupted debates, history browser.
 - [x] **T1 Knowledge domain + extraction + chunking** — models, ports,
   errors, PDF/TXT/MD/DOCX extractors, chunker, fixtures. Route: delegated
   (writer trigger: several non-trivial new files).
-- [ ] **T2 SQLite: documents, citations, mode, diagnostics** — migration 6,
+- [x] **T2 SQLite: documents, citations, mode, diagnostics** — migration 6,
   document repository, retrieval log repository. Route: delegated.
 - [ ] **T3 Embeddings + Qdrant index** — sentence-transformers adapter,
   hashing test embedder, embedding space, Qdrant local index with
@@ -139,7 +139,16 @@ npx tsc -b && npx oxlint`.
   hash). Checks: pytest 291 passed, ruff check clean, ruff format clean,
   mypy clean (126 files). Port `DocumentRepository.list_documents` and
   `find_by_hash -> list[Document]` (hash is not unique across identities).
+- T1 commit: cf4c83c.
+- T2 done (commit `feat(persistence): add document and retrieval log
+  storage`): migration 6 (documents, intervention_citations,
+  interventions.evidence_status/invalid_citation_markers, retrieval_logs),
+  `SqliteDocumentRepository`, `SqliteRetrievalLogRepository`,
+  `RetrievalLogEntry` model + port. Grounding mode lives in the debates
+  `config` JSON (no column). Intervention citation read/write deferred to
+  T6. Checks: pytest 304 passed, ruff check clean, ruff format clean, mypy
+  clean (130 files).
 
 ## Next step
 
-T2.
+T3.
