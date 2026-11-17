@@ -20,7 +20,13 @@ from agora.billing.models import (
   CostBreakdown,
   format_eur,
 )
-from agora.debate.models import Debate, DebateConfig, Intervention, Round
+from agora.debate.models import (
+  GROUNDING_MODES,
+  Debate,
+  DebateConfig,
+  Intervention,
+  Round,
+)
 from agora.knowledge.ingestion import IngestionAction
 from agora.knowledge.models import (
   Chunk,
@@ -88,6 +94,18 @@ class DebateConfigOut(_Out):
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
     )
+
+
+class DebateDefaultsOut(DebateConfigOut):
+  """Defaults plus the grounding modes a new debate may choose."""
+
+  grounding_modes: list[str] = Field(
+    default_factory=lambda: [str(mode) for mode in GROUNDING_MODES]
+  )
+
+  @classmethod
+  def of(cls, config: DebateConfig) -> 'DebateDefaultsOut':
+    return cls(**DebateConfigOut.of(config).model_dump())
 
 
 class DebateConfigIn(BaseModel):

@@ -36,6 +36,7 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'web_search_enabled': False,
     'grounding_mode': 'simulation',
     'memory_recent_interventions': 10,
+    'grounding_modes': ['simulation', 'documentary'],
   }
 
 

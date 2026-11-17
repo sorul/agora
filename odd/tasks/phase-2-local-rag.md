@@ -107,7 +107,7 @@ interrupted debates, history browser.
   enforcement. Route: delegated.
 - [x] **T5 API: document routes, config, wiring** — upload/list/reindex/
   delete/passages endpoints, settings, lifespan wiring. Route: delegated.
-- [ ] **T6 Grounded debate orchestration** — mode, prompts, retrieval in
+- [x] **T6 Grounded debate orchestration** — mode, prompts, retrieval in
   speak node, citation parsing/validation, persistence, events, FakeLLM
   grounded responder, diagnostics. Route: delegated.
 - [ ] **T7 Frontend** — document management, mode selector, citation
@@ -219,7 +219,30 @@ npx tsc -b && npx oxlint`.
   `invalid_citation_markers`. Checks: pytest 385 passed / 1 skipped, ruff
   check clean, ruff format clean, mypy clean (147 files).
 
+- T6 part 1 commit: afa290f.
+- T6 part 2 done (commit `feat(orchestration): ground documentary
+  debates in local passages`): `orchestration/grounding.py` (bounded
+  query = question + latest intervention ≤1000 chars, no party filter,
+  `F1..Fn` in rank order, `validate_citations` for `[F1]`, `[F1, F3]`,
+  `[F1; F3]`, `[F1][F2]`, dedupe in first-appearance order, unknown
+  markers kept verbatim; any retrieval error → no evidence + warning;
+  `retrieval_logs` row per successful search, query sha256 only).
+  Documentary system/user prompt builders (simulation prompts
+  byte-identical); passage text and history get `<`/`>` replaced by
+  single guillemets and passage `[F..]` sequences become `(F..)`.
+  `DebateRunner(retrieval_provider=...)`, app passes
+  `knowledge.retrieval`; `DebateContext.retrieval/retrieval_logs`.
+  API: documentary with no `indexed` document → 422
+  `config.grounding_mode` 'No hay documentos indexados para el modo
+  documental.'; `/api/debates/defaults` adds `grounding_modes`.
+  `SpanishDebateResponder` cites the first and last provided markers and
+  adds a `[sin verificar]` sentence (none with an empty block). Budget:
+  the metered client estimates prompt tokens from the request messages,
+  so the evidence is counted. Test-first: T5b RED observed; T6 tests were
+  written right after the code (not observed RED). Checks: pytest 424
+  passed / 1 skipped, ruff check clean, ruff format clean, mypy clean
+  (152 files).
+
 ## Next step
 
-T6 part 2: retrieval in the speak node, documentary prompts, citation
-validation, API mode validation, FakeLLM grounded responder, tests.
+T7 (frontend): mode selector, citation display, evidence states.

@@ -71,16 +71,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       await reconcile_interrupted_debates(
         SqliteRecoveryRepository(database), checkpointer, bus
       )
+      knowledge = KnowledgeRuntime(
+        resolved, SqliteDocumentRepository(database), write_lock
+      )
+      stack.push_async_callback(knowledge.close)
       runner = DebateRunner(
         settings=resolved,
         inner_llm=build_inner_llm(resolved),
         sink=bus,
         checkpointer=checkpointer,
+        retrieval_provider=knowledge.retrieval,
       )
-      knowledge = KnowledgeRuntime(
-        resolved, SqliteDocumentRepository(database), write_lock
-      )
-      stack.push_async_callback(knowledge.close)
       stack.push_async_callback(runner.shutdown)
       app.state.settings = resolved
       app.state.database = database

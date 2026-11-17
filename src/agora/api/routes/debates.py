@@ -11,18 +11,24 @@ from pydantic import ValidationError
 from agora.api.dependencies import get_database, get_write_lock
 from agora.api.queries import load_debate_detail
 from agora.api.schemas import (
-  DebateConfigOut,
   DebateCreateIn,
+  DebateDefaultsOut,
   DebateDetailOut,
   DebateOut,
 )
 from agora.debate.errors import UnknownPartyError
 from agora.debate.models import Debate, DebateConfig
+from agora.knowledge.models import DocumentStatus
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.document_repository import (
+  SqliteDocumentRepository,
+)
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.errors import PartyNotFoundError
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
+
+NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
 
 
 def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
@@ -33,8 +39,8 @@ def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
 
 
 @router.get('/defaults')
-async def debate_defaults() -> DebateConfigOut:
-  return DebateConfigOut.of(DebateConfig())
+async def debate_defaults() -> DebateDefaultsOut:
+  return DebateDefaultsOut.of(DebateConfig())
 
 
 @router.post('', status_code=status.HTTP_201_CREATED)
@@ -56,6 +62,13 @@ async def create_debate(
       status.HTTP_422_UNPROCESSABLE_CONTENT,
       detail=[_config_error(e) for e in error.errors()],
     ) from None
+  if config.grounding_mode == 'documentary' and not any(
+    d.status is DocumentStatus.INDEXED
+    for d in await SqliteDocumentRepository(database).list_documents()
+  ):
+    raise _unprocessable(
+      ['body', 'config', 'grounding_mode'], NO_INDEXED_DOCUMENTS
+    )
   try:
     await SqlitePersonaRepository(database).list_participants_for(
       body.party_ids

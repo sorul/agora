@@ -17,6 +17,8 @@ Outcomes:
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
   The open round stays `running`: resuming is a later phase.
 - `LLMError`: status `failed` with a safe reason such as `llm_timeout`.
+- retrieval failures in documentary mode never end a debate: the turn
+  just has no evidence (see `orchestration.grounding`).
 - anything else: status `failed` with reason `internal_error`; only the
   exception type is logged (messages may carry request details).
 """
@@ -54,11 +56,15 @@ from agora.orchestration.graph import (
   build_debate_graph,
   recursion_limit,
 )
+from agora.orchestration.grounding import RetrievalProvider
 from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.retrieval_log_repository import (
+  SqliteRetrievalLogRepository,
+)
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 
 logger = logging.getLogger(__name__)
@@ -105,12 +111,14 @@ class DebateRunner:
     sink: EventSink,
     checkpointer: BaseCheckpointSaver[Any],
     connect: Connect | None = None,
+    retrieval_provider: RetrievalProvider | None = None,
   ) -> None:
     self._settings = settings
     self._inner = inner_llm
     self._sink = sink
     self._checkpointer = checkpointer
     self._connect = connect or (lambda: open_database(settings.database_path))
+    self._retrieval = retrieval_provider
     self._runs: dict[str, _Run] = {}
 
   def is_running(self, debate_id: str) -> bool:
@@ -238,6 +246,8 @@ class DebateRunner:
       default_model=self._settings.default_model,
       words_to_tokens=self._settings.words_to_tokens_factor,
       max_tokens_headroom=self._settings.max_tokens_headroom_factor,
+      retrieval=self._retrieval,
+      retrieval_logs=SqliteRetrievalLogRepository(conn),
     )
 
   async def _run(
