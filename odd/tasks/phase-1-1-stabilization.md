@@ -67,7 +67,7 @@ paused/interrupted debates, budget extension, history browser, RAG.
 - [x] T5 Frontend auto-reconnect with bounded backoff + dedupe.
 - [x] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
       estimated-cost indicators).
-- [ ] T7 Docs update + `.env.example` blocker + full regression and
+- [x] T7 Docs update + `.env.example` blocker + full regression and
       FakeLLM end-to-end (incl. restart and stop).
 
 ## Checks
@@ -211,8 +211,43 @@ T5–T7 (frontend, docs, e2e).
   'Intervención recortada al límite de palabras'. Types mirror the new
   fields (`Costs.actual_eur/estimated_eur/has_incomplete`,
   `Intervention.truncated/event_seq`). RED: 13 failing tests + missing
-  `alerts.ts` suite; GREEN: 80 passed; typecheck and lint clean.
+  `alerts.ts` suite; GREEN: 80 passed; typecheck and lint clean. Commit
+  `302829d`.
+- T7 (WB, delegated direct; docs, no RED applicable — passive docs plus
+  regression/e2e evidence): `docs/architecture.md` now covers the call
+  ledger and statuses, word limiter, durable `seq` (hi/lo, gaps,
+  restart cursor), startup recovery and `interrupted`, migrations 3–5,
+  frontend reconnection and error model, `AGORA_MAX_TOKENS_HEADROOM_FACTOR`,
+  updated limitations and the `.env.example` blocker with its verbatim
+  content. README: reconnect/`interrupted` behaviour and pointer to the
+  `.env.example` content. `git check-ignore -v .env .env.local` → both
+  ignored (`.gitignore:2`, `:3`); `git check-ignore .env.example` → exit 1
+  (not ignored).
+  Regression: pytest 251 passed; ruff check/format clean; mypy clean (111
+  files); frontend typecheck clean, 80 tests passed, build OK, oxlint
+  clean.
+  E2E (FakeLLM, uvicorn :8000, Vite :5173 proxy, delay 0.005 s, scratch
+  data dir, Python websockets client on `ws://localhost:5173/ws/...`):
+  1. Full (3 parties, 2 rounds): `finished`; 1 snapshot, 2 status, 2+2
+     round, 7 started/7 completed, 269 tokens, 7 cost.updated; live `seq`
+     strictly increasing and > snapshot; reasons opening 3, pending_reply
+     2, balance 2; max 48 words ≤ 300; streamed == persisted for all 7.
+     With `max_words=30`: 8 interventions, max 30 words, streamed ==
+     persisted.
+  2. Stop after 5 tokens: `stopped`/`moderator_stop`, 1
+     `intervention.cancelled`, GET costs `has_incomplete: true`.
+  3. Budget (`AGORA_FAKE_PRICE_USD_PER_1K_TOKENS=0.05`, `max_cost_eur`
+     0.1): `paused`/`budget_exhausted`, total 0.057592 ≤ 0.1 (also 0.5 /
+     0.001: paused before any spend, total 0).
+  4. `kill -9` after 10 tokens, restart, reconnect via proxy: snapshot
+     `interrupted`/`server_crash`, seq 257 > 13, rounds `['cancelled']`,
+     `has_incomplete: true`, `start` → `not_startable`. A second run
+     killed after 60 tokens: 1 completed intervention intact, unique ids,
+     seq 257 > 66 (ledger had only `actual` rows: the server was ahead of
+     the client, kill landed between calls — not a defect).
+  All servers stopped afterwards.
 
 ## Next step
 
-WB: T7.
+All tasks done. Human decisions: review of the branch, push and PR
+(`single-pr`).

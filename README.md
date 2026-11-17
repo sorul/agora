@@ -42,7 +42,9 @@ cd frontend && npm run dev
 
 **From the UI:** open `http://localhost:5173`, write a question, select at
 least two parties, adjust the limits if needed and press **Crear debate**.
-The debate starts automatically; **Detener debate** stops it.
+The debate starts automatically; **Detener debate** stops it. If the
+backend restarts, the page reconnects on its own (press **Reintentar** if
+it gives up); a debate cut by a crash shows as **Interrumpido**.
 
 **Without the UI:**
 
@@ -63,7 +65,8 @@ websocat ws://localhost:8000/ws/debates/<debate-id>
 
 The socket first sends a `debate.snapshot`, then `round.*`,
 `intervention.*`, `cost.updated` and `debate.status` events until the
-status is `finished`. Send `{"type": "stop"}` to stop it.
+status is `finished`. Send `{"type": "stop"}` to stop it. Debates left
+`running` by a crash become `interrupted` at the next startup.
 
 ## Checks
 
@@ -79,7 +82,9 @@ cd frontend && npm run typecheck && npm test && npm run build && npm run lint
 Settings come from `AGORA_*` environment variables or a local `.env`
 (never committed). Use `AGORA_LLM_BACKEND=litellm` plus a provider key
 (e.g. `OPENAI_API_KEY`) only when you intend real, paid calls; every call
-is budget-guarded per debate.
+is budget-guarded per debate. `.env.example` could not be created by the
+tooling; its expected content is in
+[docs/architecture.md](docs/architecture.md#envexample).
 
 ## Learn more
 
