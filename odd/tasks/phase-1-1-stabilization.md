@@ -62,7 +62,7 @@ paused/interrupted debates, budget extension, history browser, RAG.
 
 - [x] T1 Write-ahead LLM call ledger + accounting statuses (migration).
 - [x] T2 Word limit enforcement in streaming (+ `truncated` flag).
-- [ ] T3 Durable per-debate event sequence (hi/lo, migration).
+- [x] T3 Durable per-debate event sequence (hi/lo, migration).
 - [ ] T4 Startup crash recovery (`interrupted` status).
 - [ ] T5 Frontend auto-reconnect with bounded backoff + dedupe.
 - [ ] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
@@ -122,7 +122,27 @@ T5–T7 (frontend, docs, e2e).
   `FakeLLM(chunk_chars=n)` emits fixed-size deltas that split words.
   RED: 4 runner tests failing (no `truncated`, over-limit content,
   `max_tokens` 48); GREEN: 237 passed. Changed test: runner metadata test
-  now expects `max_tokens == 60` (headroom).
+  now expects `max_tokens == 60` (headroom). Commit `0b4b2e7`.
+- T3 (WA): root cause — `EventBus._seq` lived in memory, so after a
+  restart `seq` restarted at 1 and the snapshot cursor was 0 (RED: API
+  restart test `assert 0 >= 73`). Fix: hi/lo allocation through a new
+  `EventSequenceStore` port (`orchestration/events.py`), SQLite adapter
+  `persistence/sqlite/event_sequence_store.py` on its own connection
+  (atomic `INSERT … ON CONFLICT … RETURNING`), blocks of 256, per-debate
+  `asyncio.Lock`; a fresh bus loads the persisted high water, so the first
+  new `seq` and the snapshot cursor (`await bus.prepare()` before
+  subscribing) are above everything emitted before. Emission stays
+  atomic; `publish` may now suspend before emitting (block reservation),
+  so the speak node updates `ctx.live`/`live.text` right *after* publish
+  (justified deviation from "publish never awaits"; verified by a
+  property test that fails with the old order). Interventions store the
+  `seq` of their `intervention.completed` (`event_seq`, nullable; the
+  payload omits it because the envelope `seq` is it). Migration 5:
+  `debate_event_sequences` + `interventions.event_seq`. Tests: bus restart
+  continuation, block reservation count, 2 concurrent debates, ordered
+  concurrent publishers, durable store, API restart cursor, reconnect
+  mid-debate without duplicates, legacy rows. GREEN: 247 passed. Changed
+  test: migration idempotency table list gains `debate_event_sequences`.
 
 ## Next step
 

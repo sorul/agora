@@ -162,7 +162,9 @@ class RoundOut(_Out):
 
 
 class InterventionOut(_Out):
-  """Same fields as the `intervention.completed` event payload."""
+  """Same fields as the `intervention.completed` event payload, plus
+  `event_seq`: the `seq` of that event (the envelope's `seq`), `None` for
+  older rows or an intervention not announced yet."""
 
   id: str
   debate_id: str
@@ -175,6 +177,7 @@ class InterventionOut(_Out):
   citations: list[dict[str, Any]]
   created_at: datetime
   truncated: bool = False
+  event_seq: int | None = None
 
   @classmethod
   def of(cls, intervention: Intervention) -> 'InterventionOut':

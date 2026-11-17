@@ -9,7 +9,8 @@ itself stays JSON-only and checkpointable under thread id = debate id.
 Every status change is persisted first and published afterwards. The
 intervention being generated is mirrored in `DebateContext.live` so late
 subscribers can see its partial text; that partial text is never
-persisted.
+persisted. `live` is always updated right *after* the matching event is
+published (see `EventBus`), so a snapshot's cursor and live text agree.
 
 The word limit is enforced while streaming: a `WordLimiter` filters the
 deltas, so no token beyond the last allowed word is ever published, and
@@ -218,13 +219,13 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         'max_words': str(config.max_words_per_intervention),
       },
     )
-    ctx.live = live
     await ctx.sink.publish(
       'intervention.started',
       ctx.debate_id,
       live.started_payload(),
       intervention_id=live.intervention_id,
     )
+    ctx.live = live
     limiter = WordLimiter(config.max_words_per_intervention)
     events = ctx.llm.stream(request)
     try:
@@ -233,13 +234,13 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
           continue
         text = limiter.feed(event.text)
         if text:
-          live.text += text
           await ctx.sink.publish(
             'intervention.token',
             ctx.debate_id,
             {'text': text},
             intervention_id=live.intervention_id,
           )
+          live.text += text
         if limiter.truncated:
           break
     finally:
@@ -260,13 +261,8 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       truncated=limiter.truncated,
     )
     await ctx.debates.append_intervention(intervention)
+    await announce_intervention(ctx, intervention)
     ctx.live = None
-    await ctx.sink.publish(
-      'intervention.completed',
-      ctx.debate_id,
-      {'intervention': intervention.model_dump(mode='json')},
-      intervention_id=intervention.id,
-    )
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),
@@ -331,6 +327,23 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   )
   graph.add_edge('finish', END)
   return graph
+
+
+async def announce_intervention(
+  ctx: DebateContext, intervention: Intervention
+) -> None:
+  """Publish `intervention.completed` and store the event's `seq`."""
+  event = await ctx.sink.publish(
+    'intervention.completed',
+    ctx.debate_id,
+    {
+      'intervention': intervention.model_dump(
+        mode='json', exclude={'event_seq'}
+      )
+    },
+    intervention_id=intervention.id,
+  )
+  await ctx.debates.set_intervention_event_seq(intervention.id, event.seq)
 
 
 async def _close(events: AsyncIterator[StreamEvent]) -> None:

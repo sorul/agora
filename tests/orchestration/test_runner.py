@@ -21,7 +21,7 @@ from agora.llm.fake import FakeLLM
 from agora.llm.fake_responder import SpanishDebateResponder
 from agora.llm.ports import LLMRequest, LLMResponse, StreamEvent
 from agora.orchestration.checkpointing import open_checkpointer
-from agora.orchestration.event_bus import EventBus
+from agora.orchestration.event_bus import EventBus, InMemoryEventSequenceStore
 from agora.orchestration.events import DebateEvent, EventType
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
@@ -39,8 +39,8 @@ PARTY_IDS = tuple(p.party.id for p in load_fictional_personas())
 
 
 class RecordingBus(EventBus):
-  def __init__(self) -> None:
-    super().__init__()
+  def __init__(self, **kwargs: Any) -> None:
+    super().__init__(**kwargs)
     self.events: list[DebateEvent] = []
 
   async def publish(
@@ -384,3 +384,72 @@ async def test_an_answer_within_the_limit_is_not_truncated(env: Env) -> None:
   assert all(i.content == words.strip() for i in interventions)
   costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
   assert {c.accounting_status for c in costs} == {'actual'}
+
+
+class SuspendingStore(InMemoryEventSequenceStore):
+  """Every reservation suspends, as a real database write does."""
+
+  async def reserve(self, debate_id: str, count: int) -> int:
+    await asyncio.sleep(0)
+    return await super().reserve(debate_id, count)
+
+
+async def test_live_text_matches_the_cursor_while_seq_blocks_load(
+  env: Env,
+) -> None:
+  # One reservation per event: every publish suspends before emitting.
+  env.bus = RecordingBus(sequence_store=SuspendingStore(), block_size=1)
+  await env.create(rounds=1, max_words_per_intervention=20)
+  runner = env.runner(fake_llm())
+  samples: list[tuple[int, str, str]] = []
+
+  async def sample() -> None:
+    while runner.is_running('d1'):
+      # What a WebSocket snapshot reads, without suspending in between.
+      cursor, live = env.bus.last_seq('d1'), runner.live('d1')
+      if live is not None:
+        samples.append((cursor, live.intervention_id, live.text))
+      await asyncio.sleep(0)
+
+  await runner.start('d1')
+  await sample()
+  await runner.wait('d1')
+
+  assert samples
+  for cursor, intervention_id, text in samples:
+    started = [
+      e
+      for e in env.bus.of_type('intervention.started')
+      if e.intervention_id == intervention_id
+    ]
+    assert started[0].seq <= cursor
+    tokens = [
+      e.payload['text']
+      for e in env.bus.of_type('intervention.token')
+      if e.intervention_id == intervention_id and e.seq <= cursor
+    ]
+    assert ''.join(tokens) == text
+
+
+async def test_interventions_store_the_seq_of_their_completed_event(
+  env: Env,
+) -> None:
+  await env.create(rounds=1, max_words_per_intervention=20)
+  runner = env.runner(fake_llm())
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  interventions = await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  )
+  completed = {
+    e.intervention_id: e.seq for e in env.bus.of_type('intervention.completed')
+  }
+  assert interventions
+  assert {i.id: i.event_seq for i in interventions} == completed
+  # The envelope `seq` is the event_seq; the payload does not repeat it.
+  assert all(
+    'event_seq' not in e.payload['intervention']
+    for e in env.bus.of_type('intervention.completed')
+  )

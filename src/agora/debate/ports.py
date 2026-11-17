@@ -35,6 +35,12 @@ class DebateRepository(Protocol):
 
   async def append_intervention(self, intervention: Intervention) -> None: ...
 
+  async def set_intervention_event_seq(
+    self, intervention_id: str, event_seq: int
+  ) -> None:
+    """Record the `seq` of the event that announced the intervention."""
+    ...
+
   async def list_interventions(
     self,
     debate_id: str,

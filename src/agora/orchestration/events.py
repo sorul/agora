@@ -1,8 +1,10 @@
 """Debate events published by orchestration and streamed to clients.
 
 Every event carries a per-debate, strictly increasing `seq` assigned by the
-sink. Payloads are JSON-safe dictionaries (money as decimal strings,
-datetimes as ISO 8601 strings) so they can be sent over the wire as-is.
+sink. It keeps increasing across process restarts (see
+`EventSequenceStore`); gaps are allowed. Payloads are JSON-safe
+dictionaries (money as decimal strings, datetimes as ISO 8601 strings) so
+they can be sent over the wire as-is.
 
 Event types and payload fields:
 
@@ -16,7 +18,8 @@ Event types and payload fields:
   (coordinator selection reason), `addressed_by` (party id or `None`).
 - `intervention.token`: `text`.
 - `intervention.completed`: `intervention` (the persisted intervention,
-  including `truncated`: cut at the word limit).
+  including `truncated`: cut at the word limit). Its `event_seq` is the
+  envelope's `seq` and is not repeated in the payload.
 - `intervention.cancelled`: `reason`; the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
   `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
@@ -77,3 +80,20 @@ class EventSink(Protocol):
     *,
     intervention_id: str | None = None,
   ) -> DebateEvent: ...
+
+
+class EventSequenceStore(Protocol):
+  """Durable high-water mark of the `seq` values handed out per debate.
+
+  Sinks reserve blocks of sequence numbers ahead of use (hi/lo), so every
+  `seq` ever emitted is at most the stored high water and a restarted
+  process continues above it.
+  """
+
+  async def high_water(self, debate_id: str) -> int:
+    """The highest reserved `seq` of the debate, 0 when none."""
+    ...
+
+  async def reserve(self, debate_id: str, count: int) -> int:
+    """Atomically raise the high water by `count`; return the new value."""
+    ...

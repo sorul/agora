@@ -14,6 +14,9 @@ from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.event_bus import EventBus
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.event_sequence_store import (
+  SqliteEventSequenceStore,
+)
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.seed import seed_fictional_personas
 
@@ -22,9 +25,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   """Build the app; the lifespan owns every long-lived resource.
 
   Startup opens and migrates the database, seeds the fictional personas,
-  opens the LangGraph checkpointer and builds the event bus and the debate
-  runner. Shutdown stops running debates (reason `server_shutdown`) before
-  closing the checkpointer and the database.
+  opens the LangGraph checkpointer and builds the event bus (with durable
+  per-debate sequence numbers) and the debate runner. Shutdown stops
+  running debates (reason `server_shutdown`) before closing the
+  checkpointer and the database.
   """
   resolved = settings or get_settings()
   logging.basicConfig(level=resolved.log_level)
@@ -39,7 +43,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       checkpointer = await stack.enter_async_context(
         open_checkpointer(resolved.checkpoints_path)
       )
-      bus = EventBus()
+      # The sequence store commits on its own connection (see its module).
+      sequences = await open_database(resolved.database_path)
+      stack.push_async_callback(sequences.close)
+      bus = EventBus(sequence_store=SqliteEventSequenceStore(sequences))
       runner = DebateRunner(
         settings=resolved,
         inner_llm=build_inner_llm(resolved),

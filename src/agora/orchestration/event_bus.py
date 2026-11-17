@@ -1,14 +1,24 @@
 """In-process publish/subscribe bus for debate events.
 
-`publish` never awaits: it assigns the next per-debate `seq` and offers the
-event to every subscriber without suspending, so a publisher can update
-related in-memory state and publish atomically with respect to other
-tasks. Each subscriber has a bounded queue; a subscriber that falls behind
-until its queue overflows is dropped (its iteration ends and `dropped` is
-set) instead of slowing the debate down. It can reconnect and rebuild its
-view from a snapshot.
+Sequence numbers are per debate, strictly increasing and durable across
+restarts: the bus hands them out from blocks reserved in an
+`EventSequenceStore` (hi/lo). A fresh process starts above the persisted
+high water, so a client never mistakes a new event for one it already
+saw. Without a store (tests), an in-memory one is used.
 
-Sequence numbers live in memory and restart after a process restart.
+Emission is atomic: assigning the `seq` and offering the event to every
+subscriber happen without suspending, so subscribers see events in `seq`
+order. `publish` suspends *before* emitting only when it must load the
+debate's high water or reserve a new block (once every `block_size`
+events). Publishers that mirror related in-memory state (such as the
+live intervention text) therefore update it right after `publish`
+returns, never before: emission plus the update then form one atomic
+step relative to readers like the WebSocket snapshot.
+
+Each subscriber has a bounded queue; a subscriber that falls behind until
+its queue overflows is dropped (its iteration ends and `dropped` is set)
+instead of slowing the debate down. It can reconnect and rebuild its view
+from a snapshot.
 """
 
 import asyncio
@@ -17,9 +27,29 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from agora.orchestration.events import DebateEvent, EventType
+from agora.orchestration.events import (
+  DebateEvent,
+  EventSequenceStore,
+  EventType,
+)
 
 DEFAULT_QUEUE_SIZE = 1000
+DEFAULT_BLOCK_SIZE = 256
+
+
+class InMemoryEventSequenceStore:
+  """Non-durable `EventSequenceStore`; it never suspends."""
+
+  def __init__(self) -> None:
+    self._high_water: dict[str, int] = {}
+
+  async def high_water(self, debate_id: str) -> int:
+    return self._high_water.get(debate_id, 0)
+
+  async def reserve(self, debate_id: str, count: int) -> int:
+    value = self._high_water.get(debate_id, 0) + count
+    self._high_water[debate_id] = value
+    return value
 
 
 class Subscription:
@@ -68,14 +98,38 @@ class Subscription:
 class EventBus:
   """`EventSink` implementation fanning events out to subscribers."""
 
-  def __init__(self, *, max_queue: int = DEFAULT_QUEUE_SIZE) -> None:
+  def __init__(
+    self,
+    *,
+    max_queue: int = DEFAULT_QUEUE_SIZE,
+    sequence_store: EventSequenceStore | None = None,
+    block_size: int = DEFAULT_BLOCK_SIZE,
+  ) -> None:
+    if block_size < 1:
+      raise ValueError('block_size must be at least 1')
     self._max_queue = max_queue
-    self._seq: dict[str, int] = {}
+    self._store = sequence_store or InMemoryEventSequenceStore()
+    self._block_size = block_size
+    # Per loaded debate: last `seq` handed out and end of reserved block.
+    self._last: dict[str, int] = {}
+    self._limit: dict[str, int] = {}
+    self._locks: dict[str, asyncio.Lock] = {}
     self._subscribers: dict[str, set[Subscription]] = {}
 
   def last_seq(self, debate_id: str) -> int:
-    """The `seq` of the latest event of the debate, 0 when none."""
-    return self._seq.get(debate_id, 0)
+    """The latest `seq` handed out for the debate, 0 when none.
+
+    After a restart, once `prepare` ran, it is the persisted high water,
+    which is at least every `seq` emitted before the restart.
+    """
+    return self._last.get(debate_id, 0)
+
+  async def prepare(self, debate_id: str) -> None:
+    """Load the debate's persisted high water, so `last_seq` is valid."""
+    if debate_id in self._last:
+      return
+    async with self._lock(debate_id):
+      await self._load(debate_id)
 
   async def publish(
     self,
@@ -85,8 +139,10 @@ class EventBus:
     *,
     intervention_id: str | None = None,
   ) -> DebateEvent:
-    seq = self._seq.get(debate_id, 0) + 1
-    self._seq[debate_id] = seq
+    seq = self._take(debate_id)
+    if seq is None:
+      seq = await self._allocate(debate_id)
+    # From here on nothing suspends: assignment and fan-out are atomic.
     event = DebateEvent(
       type=type,
       debate_id=debate_id,
@@ -99,6 +155,38 @@ class EventBus:
       if not subscription._offer(event):
         subscribers.discard(subscription)
     return event
+
+  def _take(self, debate_id: str) -> int | None:
+    """Hand out the next reserved `seq`, or None if a reservation is due."""
+    last = self._last.get(debate_id)
+    if last is None or last >= self._limit[debate_id]:
+      return None
+    self._last[debate_id] = last + 1
+    return last + 1
+
+  async def _allocate(self, debate_id: str) -> int:
+    async with self._lock(debate_id):
+      await self._load(debate_id)
+      seq = self._take(debate_id)
+      while seq is None:
+        limit = await self._store.reserve(debate_id, self._block_size)
+        # Never hand out a value below the start of the reserved block.
+        self._last[debate_id] = max(
+          self._last[debate_id], limit - self._block_size
+        )
+        self._limit[debate_id] = limit
+        seq = self._take(debate_id)
+      return seq
+
+  async def _load(self, debate_id: str) -> None:
+    if debate_id in self._last:
+      return
+    high_water = await self._store.high_water(debate_id)
+    self._last[debate_id] = high_water
+    self._limit[debate_id] = high_water
+
+  def _lock(self, debate_id: str) -> asyncio.Lock:
+    return self._locks.setdefault(debate_id, asyncio.Lock())
 
   @asynccontextmanager
   async def subscribe(self, debate_id: str) -> AsyncIterator[Subscription]:

@@ -26,7 +26,7 @@ _CITATIONS = TypeAdapter(tuple[Citation, ...])
 
 _INTERVENTION_COLUMNS = (
   'id, debate_id, round_number, sequence, speaker_id, kind, content, '
-  'addressed_to, citations, created_at, truncated'
+  'addressed_to, citations, created_at, truncated, event_seq'
 )
 
 
@@ -119,7 +119,7 @@ class SqliteDebateRepository:
     try:
       await self._conn.execute(
         f'INSERT INTO interventions ({_INTERVENTION_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
           intervention.id,
           intervention.debate_id,
@@ -132,6 +132,7 @@ class SqliteDebateRepository:
           _CITATIONS.dump_json(intervention.citations).decode(),
           intervention.created_at.isoformat(),
           int(intervention.truncated),
+          intervention.event_seq,
         ),
       )
     except sqlite3.IntegrityError as error:
@@ -139,6 +140,15 @@ class SqliteDebateRepository:
       if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
         raise DebateNotFoundError(intervention.debate_id) from error
       raise DuplicateInterventionError(intervention.id) from error
+    await self._conn.commit()
+
+  async def set_intervention_event_seq(
+    self, intervention_id: str, event_seq: int
+  ) -> None:
+    await self._conn.execute(
+      'UPDATE interventions SET event_seq = ? WHERE id = ?',
+      (event_seq, intervention_id),
+    )
     await self._conn.commit()
 
   async def list_interventions(
@@ -176,4 +186,5 @@ def _to_intervention(row: sqlite3.Row | tuple[Any, ...]) -> Intervention:
     citations=_CITATIONS.validate_json(row[8]),
     created_at=datetime.fromisoformat(row[9]),
     truncated=bool(row[10]),
+    event_seq=row[11],
   )

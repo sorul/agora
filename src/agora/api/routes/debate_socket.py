@@ -1,12 +1,15 @@
 """WebSocket `/ws/debates/{id}`: live debate events and moderator controls.
 
 Every server message uses the envelope `{type, debate_id, intervention_id,
-seq, payload}`. On connect the server subscribes to the event bus first,
-then sends one `debate.snapshot` (persisted state plus the partial text of
-the intervention being streamed, if any) whose `seq` is the last event
-already reflected in it; live events follow, minus intervention events
-already covered by the snapshot. Replies to this connection only (errors
-about client messages) carry `seq: null`.
+seq, payload}`. On connect the server loads the debate's durable `seq`
+high water, subscribes to the event bus, then sends one
+`debate.snapshot` (persisted state plus the partial text of the
+intervention being streamed, if any) whose `seq` is the last event
+already reflected in it; live events follow (all with a greater `seq`),
+minus intervention events already covered by the snapshot. `seq` keeps
+growing across server restarts, so the snapshot cursor after a restart
+is greater than or equal to every `seq` sent before it. Replies to this
+connection only (errors about client messages) carry `seq: null`.
 
 Client messages are JSON objects: `{"type": "start"}` or
 `{"type": "stop"}`. Disconnecting only unsubscribes; the debate keeps
@@ -84,6 +87,7 @@ async def debate_socket(websocket: WebSocket, debate_id: str) -> None:
     async with lock:
       await websocket.send_json(message)
 
+  await bus.prepare(debate_id)
   async with bus.subscribe(debate_id) as subscription:
     # Read the in-memory cursor right after subscribing, before awaiting
     # anything: every later event is queued on the subscription.

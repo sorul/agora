@@ -50,6 +50,7 @@ from agora.orchestration.events import EventSink
 from agora.orchestration.graph import (
   DebateContext,
   LiveIntervention,
+  announce_intervention,
   build_debate_graph,
   recursion_limit,
 )
@@ -344,12 +345,7 @@ class DebateRunner:
       ctx.debate_id, after_sequence=live.sequence - 1, limit=1
     )
     if stored and stored[0].id == live.intervention_id:
-      await self._sink.publish(
-        'intervention.completed',
-        ctx.debate_id,
-        {'intervention': stored[0].model_dump(mode='json')},
-        intervention_id=live.intervention_id,
-      )
+      await announce_intervention(ctx, stored[0])
       return
     await self._sink.publish(
       'intervention.cancelled',

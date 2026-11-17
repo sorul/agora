@@ -124,3 +124,31 @@ async def test_v3_maps_legacy_cost_rows_to_statuses(tmp_path: Path) -> None:
   assert [r.estimated for r in records] == [False, True]
   assert [r.call_id for r in records] == ['legacy-1', 'legacy-2']
   assert by_status == {'actual': Decimal('0.1'), 'estimated': Decimal('0.2')}
+
+
+async def test_v5_keeps_older_interventions_loadable(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:3], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.execute(
+    'INSERT INTO interventions (id, debate_id, round_number, sequence,'
+    ' speaker_id, kind, content, addressed_to, citations, created_at)'
+    " VALUES ('i1', 'd1', 1, 1, 'pfn', 'opening', 'Hola', '[]', '[]',"
+    " '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    [old] = await SqliteDebateRepository(conn).list_interventions('d1')
+  finally:
+    await conn.close()
+
+  assert old.truncated is False
+  assert old.event_seq is None

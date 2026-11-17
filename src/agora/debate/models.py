@@ -107,7 +107,8 @@ class Intervention(BaseModel):
   """A single statement made during a debate.
 
   `truncated` is true when the generated text was cut at the debate's
-  word limit.
+  word limit. `event_seq` is the `seq` of the `intervention.completed`
+  event that announced it (`None` for older rows or before announcing).
   """
 
   model_config = ConfigDict(frozen=True)
@@ -122,4 +123,5 @@ class Intervention(BaseModel):
   addressed_to: tuple[str, ...] = ()
   citations: tuple[Citation, ...] = ()
   truncated: bool = False
+  event_seq: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)

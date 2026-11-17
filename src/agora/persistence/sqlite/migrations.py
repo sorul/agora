@@ -128,4 +128,15 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE interventions
     ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;
   """,
+  # 5: durable event ordering. High water of the event `seq` values
+  # reserved per debate (hi/lo blocks), and the `seq` of each
+  # intervention's `intervention.completed` event (NULL for older rows).
+  """
+  CREATE TABLE debate_event_sequences (
+    debate_id TEXT PRIMARY KEY,
+    high_water INTEGER NOT NULL
+  );
+
+  ALTER TABLE interventions ADD COLUMN event_seq INTEGER;
+  """,
 )
