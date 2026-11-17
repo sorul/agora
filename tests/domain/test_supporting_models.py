@@ -1,0 +1,76 @@
+from datetime import UTC
+from decimal import Decimal
+
+import pytest
+from pydantic import ValidationError
+
+from agora.billing.models import CostRecord, TokenUsage
+from agora.knowledge.models import Citation
+from agora.personas.models import Party, Spokesperson
+from agora.verification.models import Claim, ClaimStatus
+
+
+def test_citation_page_must_be_positive_when_present() -> None:
+  Citation(document_id='d', source_path='p.pdf', page=None, excerpt='x')
+
+  with pytest.raises(ValidationError):
+    Citation(document_id='d', source_path='p.pdf', page=0, excerpt='x')
+
+
+def test_spokesperson_belongs_to_party() -> None:
+  party = Party(id='psoe', name='Partido Socialista', acronym='PSOE')
+  spokesperson = Spokesperson(
+    id='sp-psoe',
+    party_id=party.id,
+    display_name='Portavoz ficticia',
+    communication_style='Didáctica',
+    rhetorical_traits=('datos', 'empatía'),
+  )
+
+  assert spokesperson.party_id == 'psoe'
+  with pytest.raises(ValidationError):
+    spokesperson.display_name = 'Otro'  # type: ignore[misc]
+
+
+def test_claim_status_values() -> None:
+  claim = Claim(
+    id='c-1',
+    intervention_id='i-1',
+    text='El paro bajó',
+    status=ClaimStatus.UNVERIFIABLE,
+    rationale='Sin evidencia en el corpus',
+  )
+
+  assert claim.citations == ()
+  assert {status.value for status in ClaimStatus} == {
+    'verified',
+    'refuted',
+    'unverifiable',
+  }
+
+
+def test_token_usage_total_and_validation() -> None:
+  usage = TokenUsage(prompt_tokens=10, completion_tokens=5)
+
+  assert usage.total_tokens == 15
+  with pytest.raises(ValidationError):
+    TokenUsage(prompt_tokens=-1, completion_tokens=0)
+
+
+def test_cost_record_keeps_decimal_and_rejects_negative_cost() -> None:
+  usage = TokenUsage(prompt_tokens=1, completion_tokens=1)
+  record = CostRecord(
+    debate_id='debate-1',
+    agent_id='psoe',
+    round_number=1,
+    model='fake',
+    usage=usage,
+    cost_eur=Decimal('0.0012'),
+  )
+
+  assert record.cost_eur == Decimal('0.0012')
+  assert record.created_at.tzinfo is UTC
+  with pytest.raises(ValidationError):
+    CostRecord.model_validate(
+      {**record.model_dump(), 'cost_eur': Decimal('-0.01')}
+    )

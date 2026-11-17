@@ -48,7 +48,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
 
 - [x] T1 Tooling and configuration: Poetry deps, ruff/mypy/pytest config,
       `.gitignore`, `.env.example`, `agora.config` settings + tests.
-- [ ] T2 Domain models (debate, personas, verification, billing) + tests.
+- [x] T2 Domain models (debate, personas, verification, billing) + tests.
 - [ ] T3 LLM port (`complete`, `stream`) + `FakeLLM` adapter + tests.
 - [ ] T4 SQLite persistence: connection, migrations, debate repository +
       tests.
@@ -81,7 +81,12 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
   `>=3.12,<4.0` because langchain-core requires an upper bound.
   `.env.example` could not be written: the writer's permission settings
   deny `.env*` paths (pending, needs the user/parent).
+- T1 commit: `b9f8131`.
+- T2 (delegated writer): RED `pytest` -> 2 collection errors (modules
+  missing); GREEN `pytest -q` -> 28 passed; `ruff check` clean; `mypy` ->
+  no issues in 20 files. Added `agora.shared.types` (NonEmptyStr,
+  UtcDatetime normalized to UTC, utc_now) as a tiny shared kernel.
 
 ## Next step
 
-T2 domain models.
+T3 LLM port and FakeLLM.
