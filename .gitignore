@@ -1,0 +1,20 @@
+# Environment
+.env
+.venv/
+
+# Runtime data (SQLite databases, checkpoints)
+data/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Read-only reference repositories (inspiration only)
+references/

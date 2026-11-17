@@ -1,0 +1,87 @@
+# Phase 0 — Foundations
+
+## Objective
+
+Lay the foundations of the Agora multi-agent political debate platform:
+project structure, Poetry and frontend tooling, domain models, `.env`
+configuration, SQLite persistence, basic LangGraph integration with
+`langgraph-checkpoint-sqlite`, a `FakeLLM` adapter, and automated tests.
+
+## Problem / why
+
+Phases 1–6 need a stable, tested skeleton with clear ports-and-adapters
+boundaries so debate logic never couples to an LLM provider, storage, or
+transport. Nothing exists yet (empty repo, only a bare `pyproject.toml`).
+
+## Scope (authorized: Phase 0 only)
+
+In scope: structure, tooling (ruff, mypy, pytest, Vite, Vitest, tsc), domain
+models, settings, SQLite schema + migrations + debate repository, LLM port +
+`FakeLLM`, minimal LangGraph graph with SQLite checkpointer, FastAPI app
+factory with health endpoint, minimal React shell, architecture doc.
+
+Out of scope: LiteLLM, WebSockets, cost gateway, personas repository, RAG,
+Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
+
+## Constraints
+
+- Mandatory stack; no substitutions without approval.
+- Python: type hints, single quotes, 2-space indent, 80-column lines.
+- Code/identifiers/comments/docs in English; UI and prompts in Spanish.
+- No real paid LLM calls in tests. Reference repos under `references/` are
+  read-only and excluded from version control.
+- `.env` is never committed; `.env.example` documents variables.
+
+## Key decisions
+
+- Single root `pyproject.toml` (`src/agora`), frontend in `frontend/`.
+- Domain models: frozen Pydantic v2 models; money as `Decimal`.
+- SQLite via `aiosqlite` (already a dependency of
+  `langgraph-checkpoint-sqlite`) with plain SQL migrations; no ORM.
+- App data and LangGraph checkpoints live in separate SQLite files.
+- LiteLLM, Qdrant and sentence-transformers are deferred to their phases.
+- Delivery strategy: `single-pr` — no remote and no base commit exist yet;
+  the user reviews Phase 0 locally as a whole, work-unit commits keep it
+  reviewable.
+
+## Tasks
+
+- [x] T1 Tooling and configuration: Poetry deps, ruff/mypy/pytest config,
+      `.gitignore`, `.env.example`, `agora.config` settings + tests.
+- [ ] T2 Domain models (debate, personas, verification, billing) + tests.
+- [ ] T3 LLM port (`complete`, `stream`) + `FakeLLM` adapter + tests.
+- [ ] T4 SQLite persistence: connection, migrations, debate repository +
+      tests.
+- [ ] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
+      tests (state recovered by thread id).
+- [ ] T6 FastAPI app factory + `/api/health` + test.
+- [ ] T7 Frontend: Vite + React + TS shell (Spanish UI), Vitest test,
+      `tsc` check.
+- [ ] T8 Architecture documentation (`docs/architecture.md`).
+
+## Acceptance criteria
+
+- `poetry run pytest`, `poetry run ruff check`, `poetry run ruff format
+  --check`, `poetry run mypy` pass.
+- `npm test`, `npm run typecheck`, `npm run build` pass in `frontend/`.
+- App starts (`uvicorn --factory agora.api.app:create_app`) and
+  `/api/health` returns OK.
+
+## Route
+
+- Delegated direct: one bounded writer (Writer trigger: 2+ non-trivial
+  files). Parent spot-checks one verification command.
+
+## Progress / evidence
+
+- T1 (delegated writer): RED `pytest` -> collection error (no
+  `agora.config`); GREEN `pytest -q` -> 4 passed; `ruff check` clean;
+  `ruff format --check` clean (no formatter conflict warnings); `mypy` ->
+  no issues; `poetry check` -> All set. `requires-python` widened to
+  `>=3.12,<4.0` because langchain-core requires an upper bound.
+  `.env.example` could not be written: the writer's permission settings
+  deny `.env*` paths (pending, needs the user/parent).
+
+## Next step
+
+T2 domain models.
