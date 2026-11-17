@@ -80,7 +80,7 @@ history browser, web search (Phases 2–6).
       `MeteredLLMClient`, cost repository.
 - [x] T4 LiteLLM adapter (async, streaming, usage, timeout/API error/
       cancellation mapping, no credential logging) + composition factory.
-- [ ] T5 Deterministic coordinator + mention parsing.
+- [x] T5 Deterministic coordinator + mention parsing.
 - [ ] T6 Orchestration: debate graph, Spanish prompts, `EventSink`,
       `DebateRunner` (start/stop/cancellation, budget pause).
 - [ ] T7 API: REST endpoints + WebSocket protocol, replay, event ordering,
@@ -141,8 +141,13 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   `agora.llm.errors` raised `from None` with safe messages; caplog and
   messages asserted free of the fake API key. RED: collection ImportError
   for `agora.llm.litellm_client`/`factory`. GREEN: `pytest -q` 148
-  passed; ruff/mypy clean.
+  passed; ruff/mypy clean. Commit `2e49f0f`.
+- T5 (W1): commit `feat(orchestration): add deterministic turn
+  coordinator`. Pure package `agora.orchestration.coordinator` (frozen,
+  JSON round-trippable Pydantic state). RED: collection ImportErrors for
+  the package. GREEN: `pytest -q` 175 passed (includes a 500-case seeded
+  random-mention termination test); ruff/mypy clean.
 
 ## Next step
 
-W1 (T1–T5).
+W2 (T6–T7). `.env.example` remains BLOCKED for the user to add.
