@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 
@@ -31,5 +31,19 @@ describe('App', () => {
       'Modo simulación: partidos y portavoces ficticios. Las intervenciones ' +
         'no han sido verificadas con documentos.',
     )
+  })
+
+  it('toggles the local documents panel', () => {
+    render(<App />)
+
+    expect(screen.queryByText('Cargando documentos…')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Documentos' }))
+
+    expect(screen.getByText('Cargando documentos…')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ocultar documentos' }))
+
+    expect(screen.queryByText('Cargando documentos…')).toBeNull()
   })
 })

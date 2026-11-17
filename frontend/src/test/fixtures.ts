@@ -1,6 +1,7 @@
 import type {
   DebateConfig,
   DebateDetail,
+  DocumentOut,
   Intervention,
   Party,
 } from '../api/types.ts'
@@ -159,5 +160,29 @@ export function completed(seq: number, value: Intervention): ServerEvent {
     intervention_id: value.id,
     seq,
     payload: { intervention: value },
+  }
+}
+
+export function document(
+  id: string,
+  filename: string,
+  overrides: Partial<DocumentOut> = {},
+): DocumentOut {
+  return {
+    id,
+    filename,
+    party_id: null,
+    source_type: 'reference',
+    format: 'pdf',
+    status: 'indexed',
+    stale: false,
+    error_code: null,
+    error_message: null,
+    page_count: 3,
+    chunk_count: 7,
+    embedding_space: 'multilingual-e5-small-384',
+    ingested_at: '2026-11-17T09:00:00Z',
+    updated_at: '2026-11-17T09:00:00Z',
+    ...overrides,
   }
 }

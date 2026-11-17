@@ -109,3 +109,61 @@ export interface DebateDetail {
   interventions: Intervention[]
   costs: Costs
 }
+
+export type DocumentFormat = 'pdf' | 'txt' | 'markdown' | 'docx'
+
+export type DocumentStatus = 'pending' | 'indexed' | 'failed' | 'stale'
+
+export type SourceType = 'party_program' | 'reference'
+
+export type DocumentErrorCode =
+  | 'empty'
+  | 'corrupted'
+  | 'unsupported'
+  | 'scanned'
+  | 'too_large'
+  | 'embedding_failed'
+  | 'index_failed'
+
+// A local document of the knowledge base.
+export interface DocumentOut {
+  id: string
+  filename: string
+  party_id: string | null
+  source_type: SourceType
+  format: DocumentFormat
+  status: DocumentStatus
+  // Embedded in another embedding space; needs a reindex.
+  stale: boolean
+  error_code: DocumentErrorCode | null
+  // Spanish explanation of `error_code`.
+  error_message: string | null
+  page_count: number | null
+  chunk_count: number
+  embedding_space: string | null
+  ingested_at: string
+  updated_at: string
+}
+
+export type IngestAction = 'created' | 'updated' | 'unchanged' | 'failed'
+
+export interface DocumentIngestOut {
+  action: IngestAction
+  document: DocumentOut
+}
+
+// One indexed passage of a document.
+export interface ChunkOut {
+  document_id: string
+  chunk_id: string
+  filename: string
+  index: number
+  page: number | null
+  section: string | null
+  text: string
+}
+
+export interface UploadOptions {
+  partyId?: string
+  sourceType?: SourceType
+}

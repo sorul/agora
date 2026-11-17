@@ -202,3 +202,94 @@ button.secondary {
 .cost-note {
   margin: 0 0 0.5rem;
 }
+
+select,
+input[type='file'] {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0.3rem 0.4rem;
+  font: inherit;
+}
+
+button.danger {
+  border-color: var(--danger);
+  background: transparent;
+  color: var(--danger);
+}
+
+.app-header button.toggle {
+  margin-top: 0;
+}
+
+.documents {
+  margin: 1.5rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.upload-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.doc-outcome {
+  margin: 1rem 0 0;
+}
+
+.document-list {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+
+.document-list li {
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.document-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+
+.document-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.25rem 0;
+}
+
+.doc-status {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.doc-status-failed,
+.doc-error {
+  color: var(--danger);
+}
+
+.doc-status-stale,
+.doc-status-pending {
+  padding: 0 0.3rem;
+  background: var(--warning-bg);
+}
+
+.doc-error {
+  margin: 0.25rem 0;
+  font-weight: 600;
+}
+
+.document-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.document-actions button {
+  margin-top: 0;
+  padding: 0.25rem 0.75rem;
+}
