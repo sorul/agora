@@ -87,7 +87,7 @@ history browser, web search (Phases 2–6).
       disconnects.
 - [x] T8 Frontend: setup form, live debate view, status, costs, stop,
       simulation banner; Vitest tests.
-- [ ] T9 Documentation: architecture update, run guide, FakeLLM debate.
+- [x] T9 Documentation: architecture update, run guide, FakeLLM debate.
 
 ## Acceptance criteria
 
@@ -189,8 +189,16 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   2 round.started/completed, 7 interventions, 269 tokens, 7 cost.updated).
   ~2.2k authored lines (about half tests and fixtures) exceed the 400-line
   heuristic; kept as one unit because the view is not usable in parts and
-  delivery is `single-pr`.
+  delivery is `single-pr`. Commit `6d2570d`.
+- T9 (W3, delegated): commit `docs: document Phase 1 architecture and
+  local run`. `docs/architecture.md` rewritten for Phase 1 (flow, module
+  map, cost layer, coordinator, orchestration, REST, WS protocol,
+  settings, factual integrity, frontend, known limitations); new root
+  `README.md` (install, run, UI and curl + WebSocket FakeLLM debate,
+  checks). Passive docs: no RED applicable; structural readback and the
+  documented commands were exercised in the T8 smoke run.
 
 ## Next step
 
-W3 (T8–T9). `.env.example` remains BLOCKED for the user to add.
+Phase 1 tasks complete. Push/PR remain the user's decision.
+`.env.example` remains BLOCKED for the user to add.
