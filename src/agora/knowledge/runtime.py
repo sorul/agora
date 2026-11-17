@@ -8,9 +8,12 @@ download) the embedding model. A failed build is not cached; the next
 call tries again.
 
 The document repository is injected and shares the application's SQLite
-connection. That connection commits per repository method, so every
-mutation (ingest, reindex, remove and the embedding-space reconciliation
-done on first build) runs under the application's database write lock.
+connection. That connection commits per repository method, so each
+repository *write* runs under the application's database write lock
+(`LockedDocumentRepository`). The lock is held only for the SQLite
+statement and its commit, never while extracting or embedding, so an
+upload does not block debate creation. The ingestion service's own lock
+still serializes ingest, reindex and remove against each other.
 """
 
 import asyncio
@@ -25,7 +28,7 @@ from agora.config import Settings
 from agora.knowledge.embeddings import build_embedder
 from agora.knowledge.errors import KnowledgeUnavailableError
 from agora.knowledge.ingestion import IngestionOutcome, IngestionService
-from agora.knowledge.models import Chunk, SourceType
+from agora.knowledge.models import Chunk, Document, SourceType
 from agora.knowledge.policy import (
   build_ingestion_service,
   build_retrieval_service,
@@ -35,6 +38,39 @@ from agora.knowledge.qdrant_index import QdrantVectorIndex, open_qdrant_client
 from agora.knowledge.retrieval import RetrievalService
 
 logger = logging.getLogger(__name__)
+
+
+class LockedDocumentRepository:
+  """A `DocumentRepository` whose writes each hold `write_lock`.
+
+  Reads go straight to the inner repository: they never commit or roll
+  back, so they cannot disturb another writer on the shared connection.
+  """
+
+  def __init__(self, inner: DocumentRepository, write_lock: asyncio.Lock):
+    self._inner = inner
+    self._write_lock = write_lock
+
+  async def save(self, document: Document) -> None:
+    async with self._write_lock:
+      await self._inner.save(document)
+
+  async def get(self, document_id: str) -> Document | None:
+    return await self._inner.get(document_id)
+
+  async def find_by_hash(self, content_hash: str) -> list[Document]:
+    return await self._inner.find_by_hash(content_hash)
+
+  async def list_documents(self) -> list[Document]:
+    return await self._inner.list_documents()
+
+  async def delete(self, document_id: str) -> None:
+    async with self._write_lock:
+      await self._inner.delete(document_id)
+
+  async def mark_stale_except(self, space_id: str) -> int:
+    async with self._write_lock:
+      return await self._inner.mark_stale_except(space_id)
 
 
 @dataclass(frozen=True)
@@ -58,8 +94,7 @@ class KnowledgeRuntime:
     client_factory: Callable[[Path], QdrantClient] | None = None,
   ) -> None:
     self._settings = settings
-    self._repo = repo
-    self._write_lock = write_lock
+    self._repo = LockedDocumentRepository(repo, write_lock)
     self._embedder_factory = embedder_factory
     self._client_factory = client_factory
     self._init_lock = asyncio.Lock()
@@ -87,22 +122,19 @@ class KnowledgeRuntime:
     source_type: SourceType,
   ) -> IngestionOutcome:
     stack = await self._ensure()
-    async with self._write_lock:
-      return await stack.ingestion.ingest(
-        data, filename, party_id=party_id, source_type=source_type
-      )
+    return await stack.ingestion.ingest(
+      data, filename, party_id=party_id, source_type=source_type
+    )
 
   async def reindex(
     self, document_id: str, *, force: bool = False
   ) -> IngestionOutcome:
     stack = await self._ensure()
-    async with self._write_lock:
-      return await stack.ingestion.reindex(document_id, force=force)
+    return await stack.ingestion.reindex(document_id, force=force)
 
   async def remove(self, document_id: str) -> None:
     stack = await self._ensure()
-    async with self._write_lock:
-      await stack.ingestion.remove(document_id)
+    await stack.ingestion.remove(document_id)
 
   async def get_chunk(self, chunk_id: str) -> Chunk | None:
     """A chunk of the active embedding space, or `None`."""
@@ -140,8 +172,7 @@ class KnowledgeRuntime:
         self._settings, self._repo, embedder, index
       )
       retrieval = build_retrieval_service(self._settings, embedder, index)
-      async with self._write_lock:
-        stale = await ingestion.reconcile_embedding_space()
+      stale = await ingestion.reconcile_embedding_space()
     except Exception as error:
       logger.exception('could not initialize the knowledge runtime')
       if client is not None:

@@ -194,6 +194,17 @@ npx tsc -b && npx oxlint`.
   hashing backend. Checks: pytest 377 passed / 1 skipped, ruff check
   clean, ruff format clean, mypy clean (147 files).
 
+- T5 commit: d44ce4c.
+- T5b done (commit `fix(api): release write lock while embedding
+  documents`): `LockedDocumentRepository` wraps the shared-connection
+  document repository and holds the app write lock only around each
+  SQLite write (save/delete/mark_stale_except); `KnowledgeRuntime` no
+  longer holds it for whole ingest/reindex/remove calls, the ingestion
+  service's own lock still serializes them. Test: a debate is created
+  (201) while an upload is blocked mid-embedding (RED on the old code:
+  the create never returned). Checks: pytest 378 passed / 1 skipped,
+  ruff check clean, ruff format clean, mypy clean (147 files).
+
 ## Next step
 
 T6.

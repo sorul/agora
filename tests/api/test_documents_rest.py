@@ -1,7 +1,9 @@
 """REST document management over the real local stack (hashing embedder,
 Qdrant local mode and SQLite under `tmp_path`)."""
 
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import pytest
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from agora.api.app import create_app
 from agora.config import Settings
+from agora.knowledge.embeddings import HashingEmbedder, build_embedder
 from agora.knowledge.models import RetrievalResult
 from agora.knowledge.ports import Embedder
 from agora.knowledge.runtime import KnowledgeRuntime
@@ -258,3 +261,57 @@ def test_unavailable_model_answers_503_and_retries(
   assert _runtime(client).initialized is False
   monkeypatch.undo()
   assert _upload(client, 'a.txt', TXT).status_code == 201
+
+
+class _BlockingEmbedder(HashingEmbedder):
+  """A (local) hashing embedder whose passages block until released."""
+
+  def __init__(self, dimension: int) -> None:
+    super().__init__(dimension)
+    self.entered = threading.Event()
+    self.release = threading.Event()
+
+  def embed_passages(self, texts: Sequence[str]) -> list[list[float]]:
+    self.entered.set()
+    self.release.wait(timeout=10)
+    return super().embed_passages(texts)
+
+
+def test_debate_can_be_created_while_a_document_embeds(
+  client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  holder: list[_BlockingEmbedder] = []
+
+  def blocking(settings: Settings) -> Embedder:
+    embedder = _BlockingEmbedder(build_embedder(settings).dimension)
+    holder.append(embedder)
+    return embedder
+
+  monkeypatch.setattr('agora.knowledge.runtime.build_embedder', blocking)
+  uploads: list[int] = []
+  upload = threading.Thread(
+    target=lambda: uploads.append(_upload(client, 'a.txt', TXT).status_code)
+  )
+  upload.start()
+  try:
+    deadline = time.monotonic() + 10
+    while not holder and time.monotonic() < deadline:
+      time.sleep(0.01)
+    assert holder and holder[0].entered.wait(timeout=10)
+    created: list[int] = []
+    create = threading.Thread(
+      target=lambda: created.append(
+        client.post(
+          '/api/debates',
+          json={'question': '¿Vivienda?', 'party_ids': PARTY_IDS[:2]},
+        ).status_code
+      )
+    )
+    create.start()
+    create.join(timeout=5)
+    assert created == [201]
+  finally:
+    for embedder in holder:
+      embedder.release.set()
+    upload.join(timeout=10)
+  assert uploads == [201]
