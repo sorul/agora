@@ -50,6 +50,7 @@ async def test_complete_reports_word_based_usage() -> None:
 
   response = await llm.complete(make_request('Hola a todos'))
 
+  assert response.usage is not None
   assert response.usage.prompt_tokens == 6
   assert response.usage.completion_tokens == 3
   assert response.usage.total_tokens == 9
@@ -109,4 +110,6 @@ async def test_stream_of_empty_content_only_completes() -> None:
 
   assert len(events) == 1
   assert isinstance(events[0], StreamCompleted)
-  assert events[0].response.usage.completion_tokens == 0
+  usage = events[0].response.usage
+  assert usage is not None
+  assert usage.completion_tokens == 0

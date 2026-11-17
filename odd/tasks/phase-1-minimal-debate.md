@@ -76,7 +76,7 @@ history browser, web search (Phases 2–6).
 - [x] T2 Domain + persistence: config change, personas, rounds,
       participants, debate status reason, cost records; migration 2;
       repositories; fictional fixtures + seeding.
-- [ ] T3 Cost layer: pricing port + LiteLLM price adapter, budget,
+- [x] T3 Cost layer: pricing port + LiteLLM price adapter, budget,
       `MeteredLLMClient`, cost repository.
 - [ ] T4 LiteLLM adapter (async, streaming, usage, timeout/API error/
       cancellation mapping, no credential logging) + composition factory.
@@ -125,6 +125,16 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   than an FK, so legacy v1 rows migrate unchanged. Fixed a latent Phase 0
   bug: `open_database` left the `PRAGMA journal_mode` cursor open, which
   made a later `COMMIT` fail with "SQL statements in progress".
+  Commit `d596527`.
+- T3 (W1): commit `feat(billing): add metered LLM client with budget
+  guard`. Added runtime dep `litellm` 1.109.1; `requires-python` narrowed
+  to `>=3.12,<3.16` because litellm declares `<3.16` and Poetry could not
+  resolve otherwise. litellm is imported only via
+  `agora.llm.litellm_support`, which forces the bundled price map
+  (`LITELLM_LOCAL_MODEL_COST_MAP=True`, no network at import) and silences
+  its logging. `LLMResponse.usage` is now `TokenUsage | None`. RED:
+  collection ImportErrors for `agora.billing.budget/metered/
+  litellm_pricing`. GREEN: `pytest -q` 120 passed; ruff/mypy clean.
 
 ## Next step
 

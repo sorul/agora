@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -38,3 +39,27 @@ def test_app_and_checkpoint_databases_are_separate_files() -> None:
 
 def test_get_settings_returns_settings_instance() -> None:
   assert isinstance(get_settings(), Settings)
+
+
+def test_billing_defaults() -> None:
+  settings = Settings(_env_file=None)
+
+  assert settings.usd_to_eur_rate == Decimal('0.92')
+  assert settings.fake_price_usd_per_1k_tokens == Decimal('0')
+  assert settings.words_to_tokens_factor == Decimal('1.6')
+  assert settings.price_overrides_usd_per_1k_tokens == {}
+
+
+def test_price_overrides_from_environment(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  monkeypatch.setenv(
+    'AGORA_PRICE_OVERRIDES_USD_PER_1K_TOKENS',
+    '{"openai/x": ["0.001", "0.002"]}',
+  )
+
+  settings = Settings(_env_file=None)
+
+  assert settings.price_overrides_usd_per_1k_tokens == {
+    'openai/x': (Decimal('0.001'), Decimal('0.002'))
+  }

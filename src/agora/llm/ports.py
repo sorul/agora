@@ -34,11 +34,14 @@ class LLMRequest(BaseModel):
 
 
 class LLMResponse(BaseModel):
+  """A completed generation. `usage` is `None` when the provider did not
+  report token usage; the cost layer then records its estimate."""
+
   model_config = ConfigDict(frozen=True)
 
   content: str
   model: str
-  usage: TokenUsage
+  usage: TokenUsage | None
 
 
 class TextDelta(BaseModel):

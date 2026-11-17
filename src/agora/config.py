@@ -1,9 +1,11 @@
 """Application settings loaded from the environment and `.env`."""
 
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
@@ -21,6 +23,15 @@ class Settings(BaseSettings):
 
   data_dir: Path = Path('data')
   log_level: LogLevel = 'INFO'
+
+  # Billing. The USD->EUR rate is an approximate, manually maintained value;
+  # override it with AGORA_USD_TO_EUR_RATE.
+  usd_to_eur_rate: Annotated[Decimal, Field(gt=0)] = Decimal('0.92')
+  fake_price_usd_per_1k_tokens: Annotated[Decimal, Field(ge=0)] = Decimal('0')
+  # Average tokens per Spanish word; turns word limits into `max_tokens`.
+  words_to_tokens_factor: Annotated[Decimal, Field(gt=0)] = Decimal('1.6')
+  # Model id -> (input, output) USD per 1k tokens, as JSON in the env var.
+  price_overrides_usd_per_1k_tokens: dict[str, tuple[Decimal, Decimal]] = {}
 
   @property
   def database_path(self) -> Path:
