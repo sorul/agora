@@ -1,5 +1,7 @@
-# Environment
+# Environment (local secrets); only the template is tracked
 .env
+.env.*
+!.env.example
 .venv/
 
 # Runtime data (SQLite databases, checkpoints)

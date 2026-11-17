@@ -12,7 +12,10 @@ async def open_database(path: Path) -> aiosqlite.Connection:
   path.parent.mkdir(parents=True, exist_ok=True)
   conn = await aiosqlite.connect(path)
   await conn.execute('PRAGMA foreign_keys = ON')
-  await conn.execute('PRAGMA journal_mode = WAL')
+  # The journal_mode pragma returns a row; consume and close its cursor so
+  # no statement stays in progress (which would block a later COMMIT).
+  async with conn.execute('PRAGMA journal_mode = WAL') as cursor:
+    await cursor.fetchall()
   return conn
 
 

@@ -1,0 +1,99 @@
+"""Debate events published by orchestration and streamed to clients.
+
+Every event carries a per-debate, strictly increasing `seq` assigned by the
+sink. It keeps increasing across process restarts (see
+`EventSequenceStore`); gaps are allowed. Payloads are JSON-safe
+dictionaries (money as decimal strings, datetimes as ISO 8601 strings) so
+they can be sent over the wire as-is.
+
+Event types and payload fields:
+
+- `debate.status`: `status`, `reason` (or `None`), `message` (Spanish, or
+  `None`).
+- `round.started`: `round_number`.
+- `round.completed`: `round_number`, `status` (`completed`|`cancelled`),
+  `reason` (coordinator end reason, or `None`).
+- `intervention.started`: `intervention_id`, `party_id`, `acronym`,
+  `display_name`, `round_number`, `sequence`, `kind`, `reason`
+  (coordinator selection reason), `addressed_by` (party id or `None`).
+- `intervention.token`: `text`.
+- `intervention.completed`: `intervention` (the persisted intervention,
+  including `truncated`: cut at the word limit). Its `event_seq` is the
+  envelope's `seq` and is not repeated in the payload.
+- `intervention.cancelled`: `reason`; the partial text is discarded.
+- `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
+  `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
+  `estimated_eur` (estimated, incomplete or pending calls) as decimal
+  strings, plus `has_incomplete` (bool).
+- `error`: `code`, `message` (Spanish).
+"""
+
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from agora.shared.types import UtcDatetime, utc_now
+
+EventType = Literal[
+  'debate.status',
+  'round.started',
+  'round.completed',
+  'intervention.started',
+  'intervention.token',
+  'intervention.completed',
+  'intervention.cancelled',
+  'cost.updated',
+  'error',
+]
+
+
+class DebateEvent(BaseModel):
+  """One published event; `envelope()` is its wire representation."""
+
+  model_config = ConfigDict(frozen=True)
+
+  type: EventType
+  debate_id: str
+  intervention_id: str | None = None
+  seq: int
+  payload: dict[str, Any] = Field(default_factory=dict)
+  created_at: UtcDatetime = Field(default_factory=utc_now)
+
+  def envelope(self) -> dict[str, Any]:
+    return {
+      'type': self.type,
+      'debate_id': self.debate_id,
+      'intervention_id': self.intervention_id,
+      'seq': self.seq,
+      'payload': self.payload,
+    }
+
+
+class EventSink(Protocol):
+  """Destination of debate events; assigns `seq` and returns the event."""
+
+  async def publish(
+    self,
+    type: EventType,
+    debate_id: str,
+    payload: dict[str, Any],
+    *,
+    intervention_id: str | None = None,
+  ) -> DebateEvent: ...
+
+
+class EventSequenceStore(Protocol):
+  """Durable high-water mark of the `seq` values handed out per debate.
+
+  Sinks reserve blocks of sequence numbers ahead of use (hi/lo), so every
+  `seq` ever emitted is at most the stored high water and a restarted
+  process continues above it.
+  """
+
+  async def high_water(self, debate_id: str) -> int:
+    """The highest reserved `seq` of the debate, 0 when none."""
+    ...
+
+  async def reserve(self, debate_id: str, count: int) -> int:
+    """Atomically raise the high water by `count`; return the new value."""
+    ...

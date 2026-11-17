@@ -1,0 +1,154 @@
+import json
+from decimal import Decimal
+from pathlib import Path
+
+from agora.debate.models import DebateStatus
+from agora.persistence.sqlite.cost_repository import SqliteCostRepository
+from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.migrations import MIGRATIONS
+
+V1_CONFIG = {
+  'rounds': 2,
+  'max_interventions_per_round': 6,
+  'max_intervention_tokens': 400,
+  'parallel_openings': True,
+  'web_search_enabled': False,
+  'memory_recent_interventions': 10,
+  'memory_summary_enabled': True,
+  'max_cost_eur': '0.5',
+}
+
+
+async def test_upgrades_v1_debates_to_v2(tmp_path: Path) -> None:
+  path = tmp_path / 'agora.db'
+  conn = await open_database(path)
+  await conn.executescript(
+    f'BEGIN;\n{MIGRATIONS[0]}\nPRAGMA user_version = 1;\nCOMMIT;'
+  )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, party_ids, config, status, created_at)'
+    ' VALUES (?, ?, ?, ?, ?, ?)',
+    (
+      'legacy',
+      'Vivienda',
+      json.dumps(['b', 'a']),
+      json.dumps(V1_CONFIG),
+      'created',
+      '2026-06-01T10:00:00+00:00',
+    ),
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    debate = await SqliteDebateRepository(conn).get('legacy')
+    async with conn.execute('PRAGMA user_version') as cursor:
+      version = await cursor.fetchone()
+    async with conn.execute('SELECT config FROM debates') as cursor:
+      row = await cursor.fetchone()
+  finally:
+    await conn.close()
+
+  assert version == (len(MIGRATIONS),)
+  assert debate is not None
+  assert debate.party_ids == ('b', 'a')
+  assert debate.status is DebateStatus.CREATED
+  assert debate.status_reason is None
+  assert debate.config.rounds == 2
+  assert debate.config.max_interventions_per_round == 6
+  assert debate.config.max_words_per_intervention == 250
+  assert str(debate.config.max_cost_eur) == '0.5'
+  assert row is not None
+  assert 'max_intervention_tokens' not in json.loads(row[0])
+
+
+async def test_v2_creates_feature_tables(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    async with conn.execute(
+      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+    ) as cursor:
+      tables = [row[0] for row in await cursor.fetchall()]
+    async with conn.execute('PRAGMA table_info(debates)') as cursor:
+      columns = [row[1] for row in await cursor.fetchall()]
+  finally:
+    await conn.close()
+
+  assert {
+    'parties',
+    'spokespersons',
+    'debate_participants',
+    'rounds',
+    'cost_records',
+  } <= set(tables)
+  assert 'party_ids' not in columns
+  assert 'status_reason' in columns
+
+
+async def test_v3_maps_legacy_cost_rows_to_statuses(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:2], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    "INSERT INTO parties VALUES ('pfn', 'P', 'PFN', 'd', 1), "
+    "('ufs', 'U', 'UFS', 'd', 1)"
+  )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  for estimated, cost in ((0, '0.1'), (1, '0.2')):
+    await conn.execute(
+      'INSERT INTO cost_records (debate_id, agent_id, round_number,'
+      ' intervention_id, purpose, model, prompt_tokens, completion_tokens,'
+      ' cost_eur, estimated, pricing_source, created_at)'
+      " VALUES ('d1', 'pfn', 1, NULL, 'intervention', 'm', 1, 2, ?, ?,"
+      " 'settings', '2026-06-01T10:00:00+00:00')",
+      (cost, estimated),
+    )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    costs = SqliteCostRepository(conn)
+    records = await costs.list_for_debate('d1')
+    by_status = await costs.totals_by_status('d1')
+  finally:
+    await conn.close()
+
+  assert [r.accounting_status for r in records] == ['actual', 'estimated']
+  assert [r.estimated for r in records] == [False, True]
+  assert [r.call_id for r in records] == ['legacy-1', 'legacy-2']
+  assert by_status == {'actual': Decimal('0.1'), 'estimated': Decimal('0.2')}
+
+
+async def test_v5_keeps_older_interventions_loadable(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:3], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.execute(
+    'INSERT INTO interventions (id, debate_id, round_number, sequence,'
+    ' speaker_id, kind, content, addressed_to, citations, created_at)'
+    " VALUES ('i1', 'd1', 1, 1, 'pfn', 'opening', 'Hola', '[]', '[]',"
+    " '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    [old] = await SqliteDebateRepository(conn).list_interventions('d1')
+  finally:
+    await conn.close()
+
+  assert old.truncated is False
+  assert old.event_seq is None

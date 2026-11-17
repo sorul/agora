@@ -1,11 +1,14 @@
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 
+import aiosqlite
 import pytest
 
-from agora.debate.errors import DebateNotFoundError, DuplicateInterventionError
+from agora.debate.errors import (
+  DebateNotFoundError,
+  DuplicateInterventionError,
+  UnknownPartyError,
+)
 from agora.debate.models import (
   Debate,
   DebateConfig,
@@ -15,25 +18,21 @@ from agora.debate.models import (
 )
 from agora.debate.ports import DebateRepository
 from agora.knowledge.models import Citation
-from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from tests.persistence.conftest import DEFAULT_PARTIES, seed_parties
 
 
 @pytest.fixture
-async def repository(tmp_path: Path) -> AsyncIterator[SqliteDebateRepository]:
-  conn = await open_database(tmp_path / 'agora.db')
-  await apply_migrations(conn)
-  try:
-    yield SqliteDebateRepository(conn)
-  finally:
-    await conn.close()
+async def repository(conn: aiosqlite.Connection) -> SqliteDebateRepository:
+  await seed_parties(conn, *DEFAULT_PARTIES)
+  return SqliteDebateRepository(conn)
 
 
 def make_debate() -> Debate:
   return Debate(
     id='debate-1',
     topic='Política de vivienda',
-    party_ids=('psoe', 'pp', 'vox'),
+    party_ids=('mfc', 'pfn', 'ufs'),
     config=DebateConfig(rounds=2, max_cost_eur=Decimal('0.123456789')),
     created_at=datetime(2026, 6, 1, 10, 30, 15, 123456, tzinfo=UTC),
   )
@@ -45,14 +44,14 @@ def make_intervention(sequence: int, **overrides: object) -> Intervention:
     'debate_id': 'debate-1',
     'round_number': 1,
     'sequence': sequence,
-    'speaker_id': 'psoe',
+    'speaker_id': 'pfn',
     'kind': InterventionKind.REPLY,
     'content': f'Intervención {sequence}',
-    'addressed_to': ('pp',),
+    'addressed_to': ('ufs',),
     'citations': (
       Citation(
         document_id='doc-1',
-        source_path='programas/psoe.pdf',
+        source_path='programas/pfn.pdf',
         page=12,
         section='Vivienda',
         excerpt='Parque público',
@@ -88,6 +87,26 @@ async def test_update_status(repository: SqliteDebateRepository) -> None:
   stored = await repository.get('debate-1')
   assert stored is not None
   assert stored.status is DebateStatus.RUNNING
+  assert stored.status_reason is None
+
+
+async def test_update_status_stores_and_replaces_reason(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+
+  await repository.update_status(
+    'debate-1', DebateStatus.PAUSED, reason='budget_exhausted'
+  )
+  paused = await repository.get('debate-1')
+  await repository.update_status('debate-1', DebateStatus.RUNNING)
+  running = await repository.get('debate-1')
+
+  assert paused is not None
+  assert paused.status is DebateStatus.PAUSED
+  assert paused.status_reason == 'budget_exhausted'
+  assert running is not None
+  assert running.status_reason is None
 
 
 async def test_update_status_of_missing_debate_raises(
@@ -143,3 +162,40 @@ async def test_enforces_foreign_key_to_debate(
 ) -> None:
   with pytest.raises(DebateNotFoundError):
     await repository.append_intervention(make_intervention(0))
+
+
+async def test_participants_keep_configured_order(
+  repository: SqliteDebateRepository,
+) -> None:
+  debate = make_debate().model_copy(update={'party_ids': ('ufs', 'mfc')})
+
+  await repository.add(debate)
+
+  stored = await repository.get('debate-1')
+  assert stored is not None
+  assert stored.party_ids == ('ufs', 'mfc')
+
+
+async def test_rejects_unknown_party_without_partial_writes(
+  repository: SqliteDebateRepository,
+) -> None:
+  debate = make_debate().model_copy(update={'party_ids': ('pfn', 'nope')})
+
+  with pytest.raises(UnknownPartyError, match='nope'):
+    await repository.add(debate)
+
+  assert await repository.get('debate-1') is None
+
+
+async def test_round_trips_the_truncated_flag(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+  cut = make_intervention(1, truncated=True)
+  whole = make_intervention(2)
+
+  await repository.append_intervention(cut)
+  await repository.append_intervention(whole)
+
+  assert await repository.list_interventions('debate-1') == [cut, whole]
+  assert [i.truncated for i in [cut, whole]] == [True, False]

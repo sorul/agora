@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -18,6 +18,9 @@ class DebateStatus(StrEnum):
   PAUSED = 'paused'
   STOPPED = 'stopped'
   FINISHED = 'finished'
+  FAILED = 'failed'
+  # Cut off by an unexpected server termination; set at the next startup.
+  INTERRUPTED = 'interrupted'
 
 
 class InterventionKind(StrEnum):
@@ -26,14 +29,24 @@ class InterventionKind(StrEnum):
   MODERATOR = 'moderator'
 
 
+GroundingMode = Literal['simulation']
+"""How interventions are grounded. `simulation` means no documentary
+verification and no citations; Phase 2 adds a documentary mode."""
+
+
 class DebateConfig(BaseModel):
-  """Tunable limits of a debate, validated on construction."""
+  """Tunable limits of a debate, validated on construction.
+
+  Unknown keys (such as the retired `max_intervention_tokens`) are ignored
+  so older stored configurations keep loading.
+  """
 
   model_config = ConfigDict(frozen=True)
 
   rounds: Annotated[int, Field(ge=1)] = 3
-  max_interventions_per_round: Annotated[int, Field(ge=1)] = 6
-  max_intervention_tokens: Annotated[int, Field(ge=50)] = 400
+  max_interventions_per_round: Annotated[int, Field(ge=1)] = 10
+  max_words_per_intervention: Annotated[int, Field(ge=20, le=2000)] = 300
+  grounding_mode: GroundingMode = 'simulation'
   parallel_openings: bool = True
   web_search_enabled: bool = False
   memory_recent_interventions: Annotated[int, Field(ge=1)] = 10
@@ -55,7 +68,13 @@ PartyIds = Annotated[
 
 
 class Debate(BaseModel):
-  """A debate between at least two distinct parties on one topic."""
+  """A debate between at least two distinct parties.
+
+  `topic` holds the initial question put to the participants. `party_ids`
+  is ordered: it is the configured speaking order. `status_reason`
+  explains the latest status change when relevant (for example why a
+  debate was paused or failed).
+  """
 
   model_config = ConfigDict(frozen=True)
 
@@ -64,11 +83,35 @@ class Debate(BaseModel):
   party_ids: PartyIds
   config: DebateConfig = DebateConfig()
   status: DebateStatus = DebateStatus.CREATED
+  status_reason: str | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)
 
 
+class RoundStatus(StrEnum):
+  RUNNING = 'running'
+  COMPLETED = 'completed'
+  CANCELLED = 'cancelled'
+
+
+class Round(BaseModel):
+  """One numbered round of a debate, starting at 1."""
+
+  model_config = ConfigDict(frozen=True)
+
+  debate_id: NonEmptyStr
+  number: Annotated[int, Field(ge=1)]
+  status: RoundStatus = RoundStatus.RUNNING
+  started_at: UtcDatetime = Field(default_factory=utc_now)
+  ended_at: UtcDatetime | None = None
+
+
 class Intervention(BaseModel):
-  """A single statement made during a debate."""
+  """A single statement made during a debate.
+
+  `truncated` is true when the generated text was cut at the debate's
+  word limit. `event_seq` is the `seq` of the `intervention.completed`
+  event that announced it (`None` for older rows or before announcing).
+  """
 
   model_config = ConfigDict(frozen=True)
 
@@ -81,4 +124,6 @@ class Intervention(BaseModel):
   content: str
   addressed_to: tuple[str, ...] = ()
   citations: tuple[Citation, ...] = ()
+  truncated: bool = False
+  event_seq: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)

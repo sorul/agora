@@ -38,4 +38,13 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     await conn.close()
 
   assert version == (len(MIGRATIONS),)
-  assert tables == ['debates', 'interventions']
+  assert tables == [
+    'cost_records',
+    'debate_event_sequences',
+    'debate_participants',
+    'debates',
+    'interventions',
+    'parties',
+    'rounds',
+    'spokespersons',
+  ]

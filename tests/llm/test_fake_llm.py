@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from pydantic import ValidationError
 
@@ -50,6 +52,7 @@ async def test_complete_reports_word_based_usage() -> None:
 
   response = await llm.complete(make_request('Hola a todos'))
 
+  assert response.usage is not None
   assert response.usage.prompt_tokens == 6
   assert response.usage.completion_tokens == 3
   assert response.usage.total_tokens == 9
@@ -109,4 +112,33 @@ async def test_stream_of_empty_content_only_completes() -> None:
 
   assert len(events) == 1
   assert isinstance(events[0], StreamCompleted)
-  assert events[0].response.usage.completion_tokens == 0
+  usage = events[0].response.usage
+  assert usage is not None
+  assert usage.completion_tokens == 0
+
+
+async def test_can_omit_usage() -> None:
+  llm = FakeLLM(['uno dos'], report_usage=False)
+
+  response = await llm.complete(make_request())
+
+  assert response.usage is None
+
+
+async def test_stream_delay_between_chunks() -> None:
+  llm = FakeLLM(['uno dos tres'], chunk_delay_seconds=0.02)
+
+  started = time.monotonic()
+  events = [event async for event in llm.stream(make_request())]
+
+  assert len(events) == 4
+  assert time.monotonic() - started >= 0.05
+
+
+async def test_fixed_size_chunks_may_split_words() -> None:
+  llm = FakeLLM(['Hola mundo'], chunk_chars=3)
+
+  events = [e async for e in llm.stream(make_request())]
+
+  texts = [e.text for e in events if isinstance(e, TextDelta)]
+  assert texts == ['Hol', 'a m', 'und', 'o']

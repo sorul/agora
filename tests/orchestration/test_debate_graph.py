@@ -2,56 +2,59 @@ from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
 
+from agora.config import Settings
+from agora.debate.models import Debate, DebateConfig
 from agora.llm.fake import FakeLLM
+from agora.llm.fake_responder import SpanishDebateResponder
 from agora.orchestration.checkpointing import open_checkpointer
-from agora.orchestration.graph import build_debate_graph
-from agora.orchestration.state import DebateGraphState
+from agora.orchestration.event_bus import EventBus
+from agora.orchestration.graph import recursion_limit
+from agora.orchestration.runner import DebateRunner
+from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.personas.seed import load_fictional_personas, seed_fictional_personas
 
 
-def initial_state() -> DebateGraphState:
-  return {
-    'debate_id': 'debate-1',
-    'topic': 'Política de vivienda',
-    'speaker_ids': ['psoe', 'pp'],
-    'turns': [],
-  }
+def test_recursion_limit_covers_every_turn_of_every_round() -> None:
+  assert recursion_limit(3, 10) == 3 * 24 + 10
+  assert recursion_limit(1, 1) == 16
 
 
-async def test_opening_node_asks_each_speaker_in_order(tmp_path: Path) -> None:
-  llm = FakeLLM(['Apertura del PSOE', 'Apertura del PP'])
-  config: RunnableConfig = {'configurable': {'thread_id': 'debate-1'}}
+async def test_graph_state_is_checkpointed_by_debate_id(tmp_path: Path) -> None:
+  settings = Settings(_env_file=None, data_dir=tmp_path)
+  conn = await open_database(settings.database_path)
+  await apply_migrations(conn)
+  await seed_fictional_personas(SqlitePersonaRepository(conn))
+  party_ids = tuple(p.party.id for p in load_fictional_personas())[:2]
+  await SqliteDebateRepository(conn).add(
+    Debate(
+      id='d1',
+      topic='Tema',
+      party_ids=party_ids,
+      config=DebateConfig(rounds=2, max_words_per_intervention=20),
+    )
+  )
+  await conn.close()
 
-  async with open_checkpointer(tmp_path / 'checkpoints.db') as saver:
-    graph = build_debate_graph(llm).compile(checkpointer=saver)
-    result = await graph.ainvoke(initial_state(), config)
+  async with open_checkpointer(settings.checkpoints_path) as saver:
+    runner = DebateRunner(
+      settings=settings,
+      inner_llm=FakeLLM(responder=SpanishDebateResponder()),
+      sink=EventBus(),
+      checkpointer=saver,
+    )
+    await runner.start('d1')
+    await runner.wait('d1')
 
-  assert result['turns'] == [
-    {'speaker_id': 'psoe', 'kind': 'opening', 'content': 'Apertura del PSOE'},
-    {'speaker_id': 'pp', 'kind': 'opening', 'content': 'Apertura del PP'},
-  ]
-  assert [r.metadata['agent_id'] for r in llm.requests] == ['psoe', 'pp']
-  system = llm.requests[0].messages[0]
-  assert system.role == 'system'
-  assert system.content.startswith('Eres el portavoz ficticio')
-  assert 'Política de vivienda' in llm.requests[0].messages[-1].content
+  config: RunnableConfig = {'configurable': {'thread_id': 'd1'}}
+  async with open_checkpointer(settings.checkpoints_path) as reopened:
+    checkpoint = await reopened.aget_tuple(config)
+    other = await reopened.aget_tuple({'configurable': {'thread_id': 'x'}})
 
-
-async def test_state_is_recovered_from_a_new_checkpointer(
-  tmp_path: Path,
-) -> None:
-  path = tmp_path / 'checkpoints.db'
-  config: RunnableConfig = {'configurable': {'thread_id': 'debate-1'}}
-
-  async with open_checkpointer(path) as saver:
-    graph = build_debate_graph(FakeLLM(['A', 'B'])).compile(checkpointer=saver)
-    await graph.ainvoke(initial_state(), config)
-
-  async with open_checkpointer(path) as reopened:
-    graph = build_debate_graph(FakeLLM()).compile(checkpointer=reopened)
-    snapshot = await graph.aget_state(config)
-    other = await graph.aget_state({'configurable': {'thread_id': 'other'}})
-
-  assert snapshot.values['topic'] == 'Política de vivienda'
-  assert [turn['content'] for turn in snapshot.values['turns']] == ['A', 'B']
-  assert snapshot.next == ()
-  assert other.values == {}
+  assert checkpoint is not None
+  values = checkpoint.checkpoint['channel_values']
+  assert values['done'] is True
+  assert values['coordinator']['round_number'] == 2
+  assert values['next_sequence'] > 2
+  assert other is None

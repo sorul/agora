@@ -18,16 +18,23 @@ def test_citation_page_must_be_positive_when_present() -> None:
 
 
 def test_spokesperson_belongs_to_party() -> None:
-  party = Party(id='psoe', name='Partido Socialista', acronym='PSOE')
+  party = Party(
+    id='pfn',
+    name='Partido Ficticio del Norte',
+    acronym='PFN',
+    description='Datos de prueba ficticios.',
+  )
   spokesperson = Spokesperson(
-    id='sp-psoe',
+    id='sp-pfn',
     party_id=party.id,
     display_name='Portavoz ficticia',
     communication_style='Didáctica',
     rhetorical_traits=('datos', 'empatía'),
   )
 
-  assert spokesperson.party_id == 'psoe'
+  assert spokesperson.party_id == 'pfn'
+  assert spokesperson.model is None
+  assert party.is_fictional is True
   with pytest.raises(ValidationError):
     spokesperson.display_name = 'Otro'  # type: ignore[misc]
 
@@ -61,16 +68,26 @@ def test_cost_record_keeps_decimal_and_rejects_negative_cost() -> None:
   usage = TokenUsage(prompt_tokens=1, completion_tokens=1)
   record = CostRecord(
     debate_id='debate-1',
-    agent_id='psoe',
+    agent_id='pfn',
     round_number=1,
     model='fake',
     usage=usage,
     cost_eur=Decimal('0.0012'),
+    purpose='intervention',
+    pricing_source='settings',
   )
 
   assert record.cost_eur == Decimal('0.0012')
+  assert record.intervention_id is None
+  assert record.estimated is False
   assert record.created_at.tzinfo is UTC
   with pytest.raises(ValidationError):
     CostRecord.model_validate(
       {**record.model_dump(), 'cost_eur': Decimal('-0.01')}
     )
+
+
+@pytest.mark.parametrize('acronym', ['P', 'pfn', 'ABCDEF', 'P-F', 'P1'])
+def test_party_acronym_is_two_to_five_uppercase_letters(acronym: str) -> None:
+  with pytest.raises(ValidationError):
+    Party(id='x', name='Partido Ficticio', acronym=acronym, description='')

@@ -1,8 +1,16 @@
 import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 
-afterEach(cleanup)
+beforeEach(() => {
+  // The setup view loads the catalog; keep it pending for these checks.
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 describe('App', () => {
   it('shows the Spanish product heading and subtitle', () => {
@@ -14,5 +22,14 @@ describe('App', () => {
     expect(
       screen.getByText('Plataforma de debates políticos multiagente'),
     ).toBeDefined()
+  })
+
+  it('always shows the simulation notice', () => {
+    render(<App />)
+
+    expect(screen.getByRole('note').textContent).toBe(
+      'Modo simulación: partidos y portavoces ficticios. Las intervenciones ' +
+        'no han sido verificadas con documentos.',
+    )
   })
 })
