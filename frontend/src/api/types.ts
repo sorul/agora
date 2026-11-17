@@ -8,6 +8,8 @@ export type DebateStatus =
   | 'stopped'
   | 'finished'
   | 'failed'
+  // Left `running` by a crash; reconciled at server startup.
+  | 'interrupted'
 
 export type InterventionKind = 'opening' | 'reply' | 'moderator'
 

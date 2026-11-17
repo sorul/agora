@@ -9,6 +9,7 @@ export const STATUS_LABELS: Record<DebateStatus, string> = {
   stopped: 'Detenido',
   finished: 'Finalizado',
   failed: 'Con errores',
+  interrupted: 'Interrumpido',
 }
 
 export const KIND_LABELS: Record<InterventionKind, string> = {

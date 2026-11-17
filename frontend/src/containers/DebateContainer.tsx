@@ -2,36 +2,37 @@ import { useEffect, useRef } from 'react'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { StopButton } from '../components/StopButton.tsx'
-import type { DebateStatus } from '../api/types.ts'
-import { useDebateSocket } from '../debate/useDebateSocket.ts'
+import {
+  MAX_RECONNECT_ATTEMPTS,
+  useDebateSocket,
+} from '../debate/useDebateSocket.ts'
 import { interventionViews } from '../debate/views.ts'
 
 interface DebateContainerProps {
   debateId: string
 }
 
-const TERMINAL: DebateStatus[] = ['stopped', 'finished', 'failed']
-
 export function DebateContainer({ debateId }: DebateContainerProps) {
-  const { state, connection, start, stop } = useDebateSocket(debateId)
+  const { state, connection, reconnectAttempt, start, stop, retry } =
+    useDebateSocket(debateId)
   const startSent = useRef(false)
   const status = state.debate?.status
 
-  // A freshly created debate is started as soon as its snapshot arrives.
+  // A freshly created debate is started as soon as its snapshot arrives,
+  // once per mount: a reconnect snapshot still `created` never re-sends it.
   useEffect(() => {
     if (connection === 'open' && status === 'created' && !startSent.current) {
-      startSent.current = true
-      start()
+      startSent.current = start()
     }
   }, [connection, status, start])
 
-  const lostConnection =
-    connection === 'closed' && (status === undefined || !TERMINAL.includes(status))
-  const alert =
-    state.error?.message ??
-    (lostConnection
-      ? 'Se perdió la conexión con el servidor. Recarga la página para volver a conectar.'
-      : null)
+  const connectionAlert =
+    connection === 'reconnecting'
+      ? `Se perdió la conexión con el servidor. Reconectando (intento ${reconnectAttempt} de ${MAX_RECONNECT_ATTEMPTS})…`
+      : connection === 'lost'
+        ? 'No se pudo recuperar la conexión con el servidor.'
+        : null
+  const alert = state.error?.message ?? null
 
   return (
     <section className="debate" aria-labelledby="debate-title">
@@ -51,6 +52,16 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
           <StopButton status={state.debate.status} onStop={stop} />
           <InterventionList items={interventionViews(state)} />
         </>
+      )}
+      {connectionAlert && (
+        <div className="alert" role="alert">
+          <p>{connectionAlert}</p>
+          {connection === 'lost' && (
+            <button type="button" onClick={retry}>
+              Reintentar
+            </button>
+          )}
+        </div>
       )}
       {alert && (
         <p className="alert" role="alert">

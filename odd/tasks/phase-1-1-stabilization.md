@@ -64,7 +64,7 @@ paused/interrupted debates, budget extension, history browser, RAG.
 - [x] T2 Word limit enforcement in streaming (+ `truncated` flag).
 - [x] T3 Durable per-debate event sequence (hi/lo, migration).
 - [x] T4 Startup crash recovery (`interrupted` status).
-- [ ] T5 Frontend auto-reconnect with bounded backoff + dedupe.
+- [x] T5 Frontend auto-reconnect with bounded backoff + dedupe.
 - [ ] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
       estimated-cost indicators).
 - [ ] T7 Docs update + `.env.example` blocker + full regression and
@@ -163,8 +163,36 @@ T5–T7 (frontend, docs, e2e).
   runner + fresh "process" on the same files, idempotency over
   running/finished/paused/created, not startable, API startup. GREEN:
   251 passed. Changed test helper: `is_final_status` accepts
-  `interrupted`.
+  `interrupted`. Commit `68b61cb`.
+  Manual evidence (WA): real uvicorn + FakeLLM, SIGKILL mid-stream.
+  Before restart: DB `running`, ledger `[actual 1, pending 1]`, max seq
+  38. After restart: `interrupted` / `server_crash`, rounds
+  `['cancelled']`, 1 intervention kept, ledger `[actual 1, incomplete 1]`,
+  `has_incomplete: True`, snapshot seq 257 > 38, WS `start` →
+  `not_startable`. Verification: ruff/format/mypy clean, 251 pytest
+  passed.
+- T5 (WB, delegated writer; route: delegated direct, 2+ non-trivial
+  files): root cause — `useDebateSocket` reconnected only once and only
+  on close code 1013; any other drop (backend restart, network) left the
+  UI `closed` with "recarga la página"; `send` silently dropped commands
+  on a closed socket. Fix: deterministic backoff 500 ms ×2 capped at 10 s,
+  8 attempts, then `lost` with a manual `retry`; backoff reset on each
+  snapshot; `open` means "snapshot received"; one live socket (stale
+  sockets detached, their events ignored by identity check); no retry on
+  unmount, 4404 or terminal status (`finished`/`stopped`/`failed`/
+  `interrupted`). Stop decision: *not queued* — a stop typed while
+  disconnected may be stale once the snapshot arrives (debate finished,
+  interrupted), so the hook surfaces `stop_not_sent` (cleared by the next
+  snapshot) and the moderator presses stop again with fresh state.
+  `start` returns whether it was sent; the container marks it sent only
+  then, once per mount (no double start). Added `interrupted` to
+  `DebateStatus` (needed for terminal detection; label 'Interrumpido').
+  Shared `test/fakeWebSocket.ts`. RED: 13 of 22 new hook tests failing
+  (no reconnect, no `retry`, stale events applied, stop sent on the stale
+  socket, `start` returned undefined). GREEN: 53 passed; typecheck and
+  lint clean. Changed test: container "reconnects once after 1013" →
+  "reconnects with backoff and resyncs" (behavior change).
 
 ## Next step
 
-WA (T1–T4).
+WB: T6 then T7.

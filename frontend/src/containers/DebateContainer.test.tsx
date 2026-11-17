@@ -6,7 +6,7 @@ import {
   screen,
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ServerEvent } from '../debate/protocol.ts'
+import { FakeWebSocket } from '../test/fakeWebSocket.ts'
 import {
   DEBATE_ID,
   completed,
@@ -18,52 +18,8 @@ import {
 } from '../test/fixtures.ts'
 import { DebateContainer } from './DebateContainer.tsx'
 
-class FakeWebSocket {
-  static readonly OPEN = 1
-  static instances: FakeWebSocket[] = []
-
-  readonly url: string
-  readyState = 0
-  sent: unknown[] = []
-  onopen: (() => void) | null = null
-  onmessage: ((event: { data: string }) => void) | null = null
-  onclose: ((event: { code: number }) => void) | null = null
-  onerror: (() => void) | null = null
-
-  constructor(url: string) {
-    this.url = url
-    FakeWebSocket.instances.push(this)
-  }
-
-  send(data: string) {
-    this.sent.push(JSON.parse(data))
-  }
-
-  close() {
-    this.readyState = 3
-  }
-
-  open() {
-    act(() => {
-      this.readyState = FakeWebSocket.OPEN
-      this.onopen?.()
-    })
-  }
-
-  receive(event: ServerEvent) {
-    act(() => this.onmessage?.({ data: JSON.stringify(event) }))
-  }
-
-  serverClose(code: number) {
-    act(() => {
-      this.readyState = 3
-      this.onclose?.({ code })
-    })
-  }
-}
-
 function latestSocket() {
-  return FakeWebSocket.instances.at(-1)!
+  return FakeWebSocket.latest()
 }
 
 beforeEach(() => {
@@ -74,6 +30,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 function running(seq: number) {
@@ -136,21 +93,68 @@ describe('DebateContainer', () => {
     expect(screen.getByText('Se dirige a: PBE')).toBeDefined()
   })
 
-  it('reconnects once for a fresh snapshot after a slow-client close', () => {
+  it('reconnects with backoff after a close and resyncs from the snapshot', () => {
+    vi.useFakeTimers()
     render(<DebateContainer debateId={DEBATE_ID} />)
     const first = latestSocket()
     first.open()
     first.receive(running(0))
     first.serverClose(1013)
 
-    expect(FakeWebSocket.instances).toHaveLength(2)
-
+    expect(screen.getByRole('alert').textContent).toMatch(
+      /Reconectando \(intento 1 de 8\)/,
+    )
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
     const second = latestSocket()
     second.open()
-    second.serverClose(1013)
+    second.receive(running(5))
 
     expect(FakeWebSocket.instances).toHaveLength(2)
-    expect(screen.getByRole('alert').textContent).toMatch(/conexión/i)
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Detener debate' }))
+    expect(first.sent).toEqual([])
+    expect(second.sent).toEqual([{ type: 'stop' }])
+  })
+
+  it('never starts a debate twice across reconnects', () => {
+    vi.useFakeTimers()
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const first = latestSocket()
+    first.open()
+    first.receive(snapshot(0))
+    first.serverClose(1006)
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    const second = latestSocket()
+    second.open()
+    second.receive(snapshot(1))
+
+    expect(first.sent).toEqual([{ type: 'start' }])
+    expect(second.sent).toEqual([])
+  })
+
+  it('offers a manual retry once reconnecting gives up', () => {
+    vi.useFakeTimers()
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    latestSocket().fail()
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      act(() => {
+        vi.advanceTimersByTime(10_000)
+      })
+      latestSocket().fail()
+    }
+
+    expect(screen.getByRole('alert').textContent).toMatch(
+      /No se pudo recuperar la conexión/,
+    )
+    const created = FakeWebSocket.instances.length
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+
+    expect(FakeWebSocket.instances).toHaveLength(created + 1)
   })
 
   it('shows server errors to the moderator', () => {
