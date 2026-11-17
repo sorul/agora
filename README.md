@@ -16,7 +16,7 @@ using a fake LLM by default: no API keys, no network, no cost.
 | Poetry | 2.x |
 | Node.js + npm | 22.12+ (Vite 8) |
 
-Tested on Linux and WSL2.
+Tested on WSL2 (Linux).
 
 ## Install
 
