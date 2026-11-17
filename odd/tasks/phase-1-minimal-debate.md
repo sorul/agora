@@ -85,7 +85,7 @@ history browser, web search (Phases 2–6).
       `DebateRunner` (start/stop/cancellation, budget pause).
 - [x] T7 API: REST endpoints + WebSocket protocol, replay, event ordering,
       disconnects.
-- [ ] T8 Frontend: setup form, live debate view, status, costs, stop,
+- [x] T8 Frontend: setup form, live debate view, status, costs, stop,
       simulation banner; Vitest tests.
 - [ ] T9 Documentation: architecture update, run guide, FakeLLM debate.
 
@@ -174,7 +174,22 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   tokens, strictly increasing seq; second debate stopped after 5 tokens ->
   `intervention.cancelled`, round 1 `cancelled`, 0 interventions stored.
   Also fixed: a start racing the final status now returns `not_startable`
-  instead of `already_running`.
+  instead of `already_running`. Commit `7e52ca3`.
+- T8 (W3, delegated): commit `feat(frontend): add debate setup and live
+  streaming view`. Container/presentational split: `api/` (DTOs, REST
+  client, `formatEur`), `debate/` (protocol union, pure reducer keyed by
+  intervention id with seq cursor, `useDebateSocket`, label/view mapping),
+  `components/` (presentational), `containers/` (setup, live debate).
+  Vite proxies `/api` and `/ws` (`ws: true`). No new dependencies. RED:
+  `Failed to resolve import "./debateReducer.ts"` (and the component and
+  container modules). GREEN: `npm test` 29 passed; typecheck, build, lint
+  (0 warnings) clean. Smoke through Vite port 5173: `GET /api/parties` and
+  `POST /api/debates` proxied (201); WS via `ws://localhost:5173` ran a
+  3-party x 2-round FakeLLM debate to `finished` (1 snapshot, 2 status,
+  2 round.started/completed, 7 interventions, 269 tokens, 7 cost.updated).
+  ~2.2k authored lines (about half tests and fixtures) exceed the 400-line
+  heuristic; kept as one unit because the view is not usable in parts and
+  delivery is `single-pr`.
 
 ## Next step
 

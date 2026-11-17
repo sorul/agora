@@ -1,0 +1,131 @@
+// WebSocket protocol of `/ws/debates/{id}`, mirrored from
+// `src/agora/api/routes/debate_socket.py` and
+// `src/agora/orchestration/events.py`.
+
+import type {
+  Costs,
+  DebateDetail,
+  DebateStatus,
+  Intervention,
+  InterventionKind,
+} from '../api/types.ts'
+
+export interface InterventionStartedPayload {
+  intervention_id: string
+  party_id: string
+  acronym: string
+  display_name: string
+  round_number: number
+  sequence: number
+  kind: InterventionKind
+  reason: string
+  addressed_by: string | null
+}
+
+export interface LiveInterventionPayload extends InterventionStartedPayload {
+  text: string
+}
+
+export interface SnapshotPayload extends DebateDetail {
+  live_intervention: LiveInterventionPayload | null
+}
+
+interface Envelope<Type extends string, Payload> {
+  type: Type
+  debate_id: string
+  intervention_id: string | null
+  seq: number
+  payload: Payload
+}
+
+export type SnapshotEvent = Envelope<'debate.snapshot', SnapshotPayload>
+export type StatusEvent = Envelope<
+  'debate.status',
+  { status: DebateStatus; reason: string | null; message: string | null }
+>
+export type RoundStartedEvent = Envelope<
+  'round.started',
+  { round_number: number }
+>
+export type RoundCompletedEvent = Envelope<
+  'round.completed',
+  {
+    round_number: number
+    status: 'completed' | 'cancelled'
+    reason: string | null
+  }
+>
+export type InterventionStartedEvent = Envelope<
+  'intervention.started',
+  InterventionStartedPayload
+>
+export type InterventionTokenEvent = Envelope<
+  'intervention.token',
+  { text: string }
+>
+export type InterventionCompletedEvent = Envelope<
+  'intervention.completed',
+  { intervention: Intervention }
+>
+export type InterventionCancelledEvent = Envelope<
+  'intervention.cancelled',
+  { reason: string }
+>
+export type CostUpdatedEvent = Envelope<'cost.updated', Costs>
+
+// Replies to a client message carry `seq: null`.
+export interface ErrorEvent {
+  type: 'error'
+  debate_id: string
+  intervention_id: string | null
+  seq: number | null
+  payload: { code: string; message: string }
+}
+
+export type ServerEvent =
+  | SnapshotEvent
+  | StatusEvent
+  | RoundStartedEvent
+  | RoundCompletedEvent
+  | InterventionStartedEvent
+  | InterventionTokenEvent
+  | InterventionCompletedEvent
+  | InterventionCancelledEvent
+  | CostUpdatedEvent
+  | ErrorEvent
+
+export type ClientCommand = { type: 'start' } | { type: 'stop' }
+
+// Close codes sent by the server.
+export const NOT_FOUND_CLOSE_CODE = 4404
+export const SLOW_CLIENT_CLOSE_CODE = 1013
+
+const SERVER_EVENT_TYPES = new Set<string>([
+  'debate.snapshot',
+  'debate.status',
+  'round.started',
+  'round.completed',
+  'intervention.started',
+  'intervention.token',
+  'intervention.completed',
+  'intervention.cancelled',
+  'cost.updated',
+  'error',
+])
+
+export function parseServerEvent(raw: string): ServerEvent | null {
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof data !== 'object' || data === null) {
+    return null
+  }
+  const { type } = data as { type?: unknown }
+  if (typeof type !== 'string' || !SERVER_EVENT_TYPES.has(type)) {
+    return null
+  }
+  return data as ServerEvent
+}
