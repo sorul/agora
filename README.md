@@ -82,9 +82,8 @@ cd frontend && npm run typecheck && npm test && npm run build && npm run lint
 Settings come from `AGORA_*` environment variables or a local `.env`
 (never committed). Use `AGORA_LLM_BACKEND=litellm` plus a provider key
 (e.g. `OPENAI_API_KEY`) only when you intend real, paid calls; every call
-is budget-guarded per debate. `.env.example` could not be created by the
-tooling; its expected content is in
-[docs/architecture.md](docs/architecture.md#envexample).
+is budget-guarded per debate. Start from the template:
+`cp .env.example .env`.
 
 ## Learn more
 

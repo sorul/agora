@@ -355,26 +355,12 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Truncation is at word level | A truncated intervention may end mid-sentence. |
 | `seq` gaps | After a restart `seq` jumps to the next 256 block. |
 | Reconnect gives up | After 8 failed attempts (about 46 s) the moderator must press **Reintentar**. |
-| `.env.example` missing | See below. |
 
 ### `.env.example`
 
-Creating it is blocked for the agents that built Phase 1 and 1.1 (parent
-and writers) with "File is in a directory that is denied by your
-permission settings". It was not bypassed. Create it manually with:
-
-```text
-# Agora settings (prefix AGORA_).
-AGORA_DATA_DIR=data
-AGORA_LOG_LEVEL=INFO
-
-# LLM provider keys (optional until live models are enabled).
-# OPENAI_API_KEY=
-# ANTHROPIC_API_KEY=
-# GEMINI_API_KEY=
-```
-
-`.env` and `.env.local` are git-ignored; `.env.example` is not.
+Template for local settings (`cp .env.example .env`). It holds no
+credentials. `.env` and `.env.*` are git-ignored; `.env.example` is
+tracked through the `!.env.example` exception.
 
 ## Deferred on purpose
 
