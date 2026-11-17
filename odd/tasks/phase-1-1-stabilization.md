@@ -1,0 +1,111 @@
+# Phase 1.1 — Stabilization and reliability
+
+## Objective
+
+Fix the reliability, persistence, cost-accounting and frontend limitations
+reported at the end of Phase 1, without adding product features and
+without starting Phase 2.
+
+## Scope (authorized: Phase 1.1 only)
+
+Crash recovery at startup, accounting for interrupted LLM calls, strict
+word limits, durable event ordering, WebSocket auto-reconnect, frontend
+error lifecycle, `.env.example` handling. Out of scope: resume of
+paused/interrupted debates, budget extension, history browser, RAG.
+
+## Constraints
+
+- Preserve public interfaces (REST/WS envelope, ports) and DB
+  compatibility; schema changes only through new migrations.
+- Phase 0/1 conventions; no new technologies or services; no paid calls.
+- Do not rewrite history or merge. Branch `fix/phase-1-1-stabilization`
+  stacked on `feat/phase-1-minimal-debate`. Delivery `single-pr`.
+
+## Design decisions (writers may propose a simpler, equally robust
+## alternative, but must justify it in Progress)
+
+- **Call ledger (write-ahead)**: the metered client inserts one cost row
+  per call (`call_id` unique) with status `pending` and the worst-case
+  estimate *before* calling the provider, then updates the same row:
+  `actual` (provider usage), `estimated` (call finished, usage missing),
+  `incomplete` (cancelled, error, timeout or crash; conservative estimate
+  = prompt tokens + tokens of output received so far). One row per call,
+  updated in place, so no double counting. Budget totals count every
+  status. Legacy rows map `estimated` flag → `estimated`, else `actual`.
+- **Crash recovery**: at startup, before serving, every debate still
+  `running` is reconciled in its own transaction: open round → cancelled,
+  `pending` ledger rows → `incomplete`, status → new `interrupted` with
+  reason `server_crash`; checkpoint state is read and compared with
+  persisted interventions, mismatches are logged and recorded in the
+  reason. No generation is resumed. Idempotent (only `running` rows).
+- **Word limit**: prevention first (prompt states the limit; `max_tokens`
+  has headroom so the provider does not cut mid-word) plus a streaming
+  `WordLimiter` in the speak node that never emits beyond word N, stops
+  consuming (closing) the stream once the limit is reached, and marks the
+  intervention `truncated`. Streamed text == persisted text. Unicode-aware
+  `\S+` words, Spanish punctuation kept attached.
+- **Durable event ordering**: hi/lo allocation of per-debate `seq` backed
+  by SQLite (reserve blocks, persist the high-water mark), so `seq` stays
+  monotonic across restarts without one write per token. Interventions
+  store the `seq` of their `intervention.completed` event. Tokens remain
+  ephemeral.
+- **Frontend**: bounded exponential backoff reconnect (single socket,
+  cleanup on unmount/new debate, intentional close stops retries); fresh
+  snapshot on reconnect; dedupe by `seq` and intervention id. Errors
+  classified: connection (auto-cleared on recovery), terminal debate state
+  (derived from status, not dismissable), noncritical (dismissable).
+- **`.env.example`**: blocked by permission policy ("File is in a
+  directory that is denied by your permission settings") for parent and
+  writers. Not bypassed; documented with contents for manual creation.
+
+## Tasks
+
+- [x] T1 Write-ahead LLM call ledger + accounting statuses (migration).
+- [ ] T2 Word limit enforcement in streaming (+ `truncated` flag).
+- [ ] T3 Durable per-debate event sequence (hi/lo, migration).
+- [ ] T4 Startup crash recovery (`interrupted` status).
+- [ ] T5 Frontend auto-reconnect with bounded backoff + dedupe.
+- [ ] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
+      estimated-cost indicators).
+- [ ] T7 Docs update + `.env.example` blocker + full regression and
+      FakeLLM end-to-end (incl. restart and stop).
+
+## Checks
+
+Backend: `poetry run pytest -q`, `ruff check .`, `ruff format --check .`,
+`mypy`. Frontend: `npm run typecheck && npm test && npm run build &&
+npm run lint`. Manual FakeLLM e2e via API and Vite proxy, including stop,
+budget pause and kill -9 + restart.
+
+## Route
+
+Delegated direct: two sequential writers. WA = T1–T4 (backend), WB =
+T5–T7 (frontend, docs, e2e).
+
+## Progress / evidence
+
+- `.env.example`: parent Write attempt denied (exact message above).
+- T1 (WA, delegated writer): root cause — `MeteredLLMClient` only wrote a
+  cost row when `StreamCompleted`/a response arrived; on cancel, error,
+  timeout or early close it released the reservation and recorded
+  nothing, and a crash mid-call left no trace. Fix: write-ahead `pending`
+  row (unique `call_id`, worst case) before the provider call, updated in
+  place to `actual`/`estimated`/`incomplete` (prompt + counted partial
+  output); the guard is settled with the recorded cost (no leaked
+  reservation, guard spend == ledger). Final ledger writes run in their
+  own task awaited through `asyncio.shield` until done, so a (second)
+  cancellation cannot skip them; the cancel is re-raised afterwards.
+  Migration 3 adds `call_id` (legacy `legacy-<id>`, unique index) and
+  `accounting_status` (legacy `estimated` flag → `estimated`, else
+  `actual`). Port adds `save` (upsert) and `totals_by_status`; payloads
+  add `actual_eur`, `estimated_eur`, `has_incomplete` (cost.updated and
+  GET `costs`). RED: 9 new metered tests failing + 1 hanging (no ledger
+  write on cancel); GREEN: 224 passed. Changed tests:
+  `test_cancelled_stream_records_nothing...` replaced (behavior change:
+  now recorded as incomplete), `test_failed_call_releases_reservation`
+  → records prompt as incomplete, real-usage equality test pins the new
+  `call_id`/status fields, runner stop test asserts the incomplete row.
+
+## Next step
+
+WA (T1–T4).

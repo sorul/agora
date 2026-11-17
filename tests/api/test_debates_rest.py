@@ -123,3 +123,6 @@ def test_debate_detail_after_a_run(client: TestClient) -> None:
   assert set(costs['by_agent']) == set(PARTY_IDS[:3])
   assert costs['max_cost_eur'] == '1'
   assert costs['remaining_eur'] == '1'
+  assert costs['actual_eur'] == '0'
+  assert costs['estimated_eur'] == '0'
+  assert costs['has_incomplete'] is False

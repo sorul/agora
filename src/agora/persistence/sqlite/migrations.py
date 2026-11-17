@@ -108,4 +108,19 @@ MIGRATIONS: tuple[str, ...] = (
 
   CREATE INDEX idx_cost_records_debate ON cost_records (debate_id);
   """,
+  # 3: write-ahead LLM call ledger. Each call owns one row (`call_id`)
+  # whose `accounting_status` moves from `pending` to `actual`,
+  # `estimated` or `incomplete`. Legacy rows keep their meaning.
+  """
+  ALTER TABLE cost_records ADD COLUMN call_id TEXT;
+  ALTER TABLE cost_records
+    ADD COLUMN accounting_status TEXT NOT NULL DEFAULT 'actual';
+
+  UPDATE cost_records
+    SET call_id = 'legacy-' || id,
+      accounting_status =
+        CASE WHEN estimated THEN 'estimated' ELSE 'actual' END;
+
+  CREATE UNIQUE INDEX idx_cost_records_call_id ON cost_records (call_id);
+  """,
 )

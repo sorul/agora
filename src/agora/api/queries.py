@@ -29,11 +29,13 @@ async def load_debate_detail(
   interventions = await SqliteDebateRepository(conn).list_interventions(
     debate_id
   )
-  by_agent = await SqliteCostRepository(conn).totals_by_agent(debate_id)
+  costs = SqliteCostRepository(conn)
+  by_agent = await costs.totals_by_agent(debate_id)
+  by_status = await costs.totals_by_status(debate_id)
   return DebateDetailOut(
     debate=DebateOut.of(debate),
     participants=[PartyOut.of(p) for p in participants],
     rounds=[RoundOut.of(r) for r in rounds],
     interventions=[InterventionOut.of(i) for i in interventions],
-    costs=CostsOut.of(by_agent, debate.config.max_cost_eur),
+    costs=CostsOut.of(by_agent, debate.config.max_cost_eur, by_status),
   )

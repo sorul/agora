@@ -35,6 +35,10 @@ def test_start_streams_events_in_order_until_finished(
   assert messages[0]['payload']['status'] == 'running'
   assert 'intervention.token' in types
   assert 'cost.updated' in types
+  cost = next(m for m in messages if m['type'] == 'cost.updated')
+  assert {'actual_eur', 'estimated_eur', 'has_incomplete'} <= set(
+    cost['payload']
+  )
   assert messages[-1]['payload']['status'] == 'finished'
   completed = [m for m in messages if m['type'] == 'intervention.completed']
   started = [m for m in messages if m['type'] == 'intervention.started']

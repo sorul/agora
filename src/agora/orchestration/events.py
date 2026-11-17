@@ -18,7 +18,9 @@ Event types and payload fields:
 - `intervention.completed`: `intervention` (the persisted intervention).
 - `intervention.cancelled`: `reason`; the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
-  `max_cost_eur` (decimal strings).
+  `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
+  `estimated_eur` (estimated, incomplete or pending calls) as decimal
+  strings, plus `has_incomplete` (bool).
 - `error`: `code`, `message` (Spanish).
 """
 

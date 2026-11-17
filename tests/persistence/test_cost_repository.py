@@ -1,3 +1,4 @@
+import sqlite3
 from decimal import Decimal
 
 import aiosqlite
@@ -73,3 +74,64 @@ async def test_totals_are_exact_decimals(costs: SqliteCostRepository) -> None:
 async def test_record_requires_debate(costs: SqliteCostRepository) -> None:
   with pytest.raises(DebateNotFoundError):
     await costs.add(make_record('pfn', '0.1', debate_id='missing'))
+
+
+async def test_save_updates_the_row_of_the_same_call(
+  costs: SqliteCostRepository,
+) -> None:
+  pending = make_record(
+    'pfn', '0.5', call_id='call-1', accounting_status='pending'
+  )
+  await costs.save(pending)
+  final = make_record(
+    'pfn',
+    '0.2',
+    call_id='call-1',
+    accounting_status='incomplete',
+    usage=TokenUsage(prompt_tokens=10, completion_tokens=3),
+  )
+
+  await costs.save(final)
+
+  assert await costs.list_for_debate('debate-1') == [final]
+  assert final.estimated is True
+  assert await costs.total_for_debate('debate-1') == Decimal('0.2')
+
+
+async def test_add_rejects_a_duplicate_call_id(
+  costs: SqliteCostRepository,
+) -> None:
+  await costs.add(make_record('pfn', '0.1', call_id='call-1'))
+
+  with pytest.raises(sqlite3.IntegrityError):
+    await costs.add(make_record('pfn', '0.1', call_id='call-1'))
+
+
+async def test_totals_by_status_include_every_status(
+  costs: SqliteCostRepository,
+) -> None:
+  for status, cost in (
+    ('actual', '0.1'),
+    ('estimated', '0.2'),
+    ('incomplete', '0.03'),
+    ('pending', '0'),
+    ('actual', '0.1'),
+  ):
+    await costs.save(make_record('pfn', cost, accounting_status=status))
+
+  assert await costs.totals_by_status('debate-1') == {
+    'actual': Decimal('0.2'),
+    'estimated': Decimal('0.2'),
+    'incomplete': Decimal('0.03'),
+    'pending': Decimal('0'),
+  }
+  # Budget totals count every status, incomplete and pending included.
+  assert await costs.total_for_debate('debate-1') == Decimal('0.43')
+
+
+def test_legacy_estimated_flag_maps_to_a_status() -> None:
+  assert make_record('pfn', '1', estimated=True).accounting_status == (
+    'estimated'
+  )
+  assert make_record('pfn', '1').accounting_status == 'actual'
+  assert make_record('pfn', '1', accounting_status='pending').estimated

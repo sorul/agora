@@ -34,7 +34,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from agora.billing.budget import BudgetExceededError, BudgetGuard
 from agora.billing.metered import CostUpdate
-from agora.billing.models import format_eur
+from agora.billing.models import CostBreakdown, format_eur
 from agora.config import Settings
 from agora.debate.errors import DebateNotFoundError
 from agora.debate.models import DebateStatus, RoundStatus
@@ -204,6 +204,7 @@ class DebateRunner:
     )
 
     async def publish_cost(update: CostUpdate) -> None:
+      breakdown = CostBreakdown.of(update.by_status)
       await self._sink.publish(
         'cost.updated',
         debate_id,
@@ -212,6 +213,9 @@ class DebateRunner:
           'by_agent': {k: format_eur(v) for k, v in update.by_agent.items()},
           'remaining_eur': format_eur(update.remaining_eur),
           'max_cost_eur': format_eur(budget.max_cost_eur),
+          'actual_eur': format_eur(breakdown.actual_eur),
+          'estimated_eur': format_eur(breakdown.estimated_eur),
+          'has_incomplete': breakdown.has_incomplete,
         },
         intervention_id=update.record.intervention_id,
       )

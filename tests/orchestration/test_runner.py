@@ -197,8 +197,16 @@ async def test_stop_mid_stream_discards_the_partial_intervention(
     'd1'
   )
   assert cancelled[0].intervention_id not in {i.id for i in interventions}
+  # The interrupted call stays in the ledger as an incomplete estimate.
   costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
-  assert cancelled[0].intervention_id not in {c.intervention_id for c in costs}
+  [interrupted] = [
+    c for c in costs if c.intervention_id == cancelled[0].intervention_id
+  ]
+  assert interrupted.accounting_status == 'incomplete'
+  assert interrupted.usage.completion_tokens > 0
+  assert all(c.accounting_status == 'actual' for c in costs[:-1])
+  last_cost = env.bus.of_type('cost.updated')[-1].payload
+  assert last_cost['has_incomplete'] is True
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
   assert rounds[-1].status is RoundStatus.CANCELLED
   assert_no_interleaving(env.bus.events)

@@ -15,7 +15,11 @@ from pydantic import (
   StringConstraints,
 )
 
-from agora.billing.models import format_eur
+from agora.billing.models import (
+  AccountingStatus,
+  CostBreakdown,
+  format_eur,
+)
 from agora.debate.models import Debate, DebateConfig, Intervention, Round
 from agora.personas.models import Participant
 
@@ -177,21 +181,35 @@ class InterventionOut(_Out):
 
 
 class CostsOut(_Out):
+  """Totals include every ledger status; `actual_eur` is the confirmed
+  part and `estimated_eur` the estimated one (estimated, incomplete and
+  pending calls). `has_incomplete` flags interrupted calls."""
+
   total_eur: str
   by_agent: dict[str, str]
   max_cost_eur: str
   remaining_eur: str
+  actual_eur: str = '0'
+  estimated_eur: str = '0'
+  has_incomplete: bool = False
 
   @classmethod
   def of(
-    cls, by_agent: dict[str, Decimal], max_cost_eur: Decimal
+    cls,
+    by_agent: dict[str, Decimal],
+    max_cost_eur: Decimal,
+    by_status: dict[AccountingStatus, Decimal] | None = None,
   ) -> 'CostsOut':
     total = sum(by_agent.values(), Decimal('0'))
+    breakdown = CostBreakdown.of(by_status or {})
     return cls(
       total_eur=format_eur(total),
       by_agent={k: format_eur(v) for k, v in by_agent.items()},
       max_cost_eur=format_eur(max_cost_eur),
       remaining_eur=format_eur(max(max_cost_eur - total, Decimal('0'))),
+      actual_eur=format_eur(breakdown.actual_eur),
+      estimated_eur=format_eur(breakdown.estimated_eur),
+      has_incomplete=breakdown.has_incomplete,
     )
 
 
