@@ -52,7 +52,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
 - [x] T3 LLM port (`complete`, `stream`) + `FakeLLM` adapter + tests.
 - [x] T4 SQLite persistence: connection, migrations, debate repository +
       tests.
-- [ ] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
+- [x] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
       tests (state recovered by thread id).
 - [ ] T6 FastAPI app factory + `/api/health` + test.
 - [ ] T7 Frontend: Vite + React + TS shell (Spanish UI), Vitest test,
@@ -96,7 +96,15 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
   issues in 34 files. Integrity errors are translated to port-level
   `DebateNotFoundError` / `DuplicateInterventionError`
   (`agora/debate/errors.py`) so sqlite3 never leaks past the adapter.
+- T4 commit: `0b547ba`.
+- T5 (delegated writer): APIs verified in installed sources
+  (langgraph 1.2.22 `StateGraph[StateT, ContextT=None, ...]`, `compile(
+  checkpointer=...)`, `aget_state`; langgraph-checkpoint-sqlite 3.1.3
+  `AsyncSqliteSaver.from_conn_string` async context manager + `setup()`).
+  RED `pytest tests/orchestration` -> collection error; GREEN `pytest -q`
+  -> 49 passed, no warnings; `mypy` -> no issues in 40 files. State is a
+  plain TypedDict (`turns` reduced with `operator.add`).
 
 ## Next step
 
-T5 LangGraph graph with SQLite checkpointer.
+T6 FastAPI app factory and health endpoint.
