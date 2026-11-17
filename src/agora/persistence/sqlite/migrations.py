@@ -31,4 +31,81 @@ MIGRATIONS: tuple[str, ...] = (
   CREATE INDEX idx_interventions_debate_sequence
     ON interventions (debate_id, sequence);
   """,
+  # 2: personas catalog, ordered participants (replacing the JSON column),
+  # rounds, cost ledger, status reason, and the token-to-word config limit.
+  # Old `max_intervention_tokens` values become words at ~1.6 tokens/word.
+  """
+  CREATE TABLE parties (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    acronym TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    is_fictional INTEGER NOT NULL
+  );
+
+  CREATE TABLE spokespersons (
+    id TEXT PRIMARY KEY,
+    party_id TEXT NOT NULL UNIQUE
+      REFERENCES parties (id) ON DELETE CASCADE,
+    display_name TEXT NOT NULL,
+    communication_style TEXT NOT NULL,
+    rhetorical_traits TEXT NOT NULL,
+    model TEXT
+  );
+
+  CREATE TABLE debate_participants (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    party_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (debate_id, party_id),
+    UNIQUE (debate_id, position)
+  );
+
+  INSERT INTO debate_participants (debate_id, party_id, position)
+    SELECT debates.id, party.value, CAST(party.key AS INTEGER)
+    FROM debates, json_each(debates.party_ids) AS party;
+
+  ALTER TABLE debates DROP COLUMN party_ids;
+  ALTER TABLE debates ADD COLUMN status_reason TEXT;
+
+  UPDATE debates
+    SET config = json_remove(
+      json_set(
+        config,
+        '$.max_words_per_intervention',
+        max(20, min(2000, CAST(round(
+          json_extract(config, '$.max_intervention_tokens') / 1.6
+        ) AS INTEGER)))
+      ),
+      '$.max_intervention_tokens'
+    )
+    WHERE json_type(config, '$.max_intervention_tokens') IS NOT NULL;
+
+  CREATE TABLE rounds (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    PRIMARY KEY (debate_id, number)
+  );
+
+  CREATE TABLE cost_records (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL,
+    round_number INTEGER NOT NULL,
+    intervention_id TEXT,
+    purpose TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL,
+    completion_tokens INTEGER NOT NULL,
+    cost_eur TEXT NOT NULL,
+    estimated INTEGER NOT NULL,
+    pricing_source TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX idx_cost_records_debate ON cost_records (debate_id);
+  """,
 )

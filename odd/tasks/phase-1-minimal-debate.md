@@ -1,0 +1,131 @@
+# Phase 1 — Minimal multi-agent debate
+
+## Objective
+
+A minimal but functional debate: configurable fictional participants,
+deterministic dynamic turns, LiteLLM behind `LLMClient`, WebSocket token
+streaming, SQLite persistence, stop control, and a mandatory cost/budget
+layer. Fully runnable and testable with `FakeLLM` and no API keys.
+
+## Scope (authorized: Phase 1 only)
+
+Out of scope: RAG/ingestion, Qdrant, embeddings, citations, fact-checker,
+pause/resume, moderator interventions mid-debate, topic change, LLM
+coordinator fallback, parallel openings, summaries, budget extension,
+history browser, web search (Phases 2–6).
+
+## Constraints
+
+- Phase 0 conventions (2-space indent, single quotes, 80 cols, types,
+  English code, Spanish UI/prompts). Do not rewrite Phase 0 commits.
+- No real/paid LLM calls in tests or during development.
+- Never log credentials.
+- Fictional fixtures only: no real party names, no positions attributed to
+  real parties. Debate mode is labelled as a simulation without
+  documentary verification. No citations are generated.
+
+## Design decisions
+
+- **Branch**: `feat/phase-1-minimal-debate`, stacked on
+  `feat/phase-0-foundations` (not merged). Delivery `single-pr`.
+- **Config**: `DebateConfig.max_intervention_tokens` replaced by
+  `max_words_per_intervention` (default 300); LLM `max_tokens` derived via
+  a configurable words-to-tokens factor. `max_interventions_per_round`
+  default 10. Migration rewrites stored config JSON.
+- **Personas**: `Party` gains `description` and `is_fictional`;
+  `Spokesperson` gains optional `model` override. UNIQUE(party_id) on
+  spokespersons enforces one per party. Neutral fictional fixtures in a
+  packaged JSON file, seeded idempotently at startup.
+- **LLM backend**: `AGORA_LLM_BACKEND` = `fake` (default) | `litellm`;
+  `AGORA_DEFAULT_MODEL`; per-spokesperson override. Composition root is
+  the only place that builds an inner client.
+- **Cost layer**: `MeteredLLMClient` implements `LLMClient`, wraps the
+  inner client, and is the only client orchestration receives. Pricing
+  port: LiteLLM price map (USD) + optional overrides; USD→EUR rate from
+  settings. Before each call: worst-case estimate (prompt tokens +
+  `max_tokens` output). If pricing is unknown or the estimate exceeds the
+  remaining budget, raise `BudgetExceededError` → debate `paused` with
+  reason. If usage is missing after a call, record the pre-call estimate
+  flagged `estimated`. Fake backend priced at a configurable rate
+  (default 0).
+- **Coordinator**: pure, LLM-free, rule chain (`moderator_priority`,
+  `pending_reply`, `balance`) returning a decision or `end_round`;
+  extensible with an LLM fallback rule in Phase 5. Round 1 = openings
+  (each participant once, sequential). Mentions are `@ACRONYM` tokens
+  parsed from completed interventions; an addressed party gets a pending
+  reply. Per-agent per-round cap prevents monopolies; no consecutive turns
+  when alternatives exist. A round ends when the cap is reached, or when
+  everyone has spoken and no replies are pending.
+- **Orchestration**: the LangGraph graph (`select_speaker → speak →
+  round_end`, thread id = debate id, explicit `recursion_limit`) runs in an
+  asyncio task owned by a `DebateRunner`, independent of the WebSocket.
+  Nodes publish events through an injected `EventSink`. Stopping cancels
+  the task; a partial intervention is discarded (`intervention.cancelled`);
+  status becomes `stopped`. Graph state stays JSON-only.
+- **WebSocket**: REST `GET /api/parties`, `POST /api/debates`,
+  `GET /api/debates/{id}`; WS `/ws/debates/{id}`. Client sends `start` and
+  `stop`. Server envelope `{type, debate_id, intervention_id?, seq,
+  payload}` with a monotonic per-debate `seq`. On (re)connect, persisted
+  interventions are replayed before live events. Disconnecting never
+  cancels the debate.
+
+## Tasks
+
+- [x] T1 Phase 0 cleanup: `.gitignore` covers `.env.*` (keeping
+      `.env.example`); `.env.example` (BLOCKED: `.env*` writes denied).
+- [x] T2 Domain + persistence: config change, personas, rounds,
+      participants, debate status reason, cost records; migration 2;
+      repositories; fictional fixtures + seeding.
+- [ ] T3 Cost layer: pricing port + LiteLLM price adapter, budget,
+      `MeteredLLMClient`, cost repository.
+- [ ] T4 LiteLLM adapter (async, streaming, usage, timeout/API error/
+      cancellation mapping, no credential logging) + composition factory.
+- [ ] T5 Deterministic coordinator + mention parsing.
+- [ ] T6 Orchestration: debate graph, Spanish prompts, `EventSink`,
+      `DebateRunner` (start/stop/cancellation, budget pause).
+- [ ] T7 API: REST endpoints + WebSocket protocol, replay, event ordering,
+      disconnects.
+- [ ] T8 Frontend: setup form, live debate view, status, costs, stop,
+      simulation banner; Vitest tests.
+- [ ] T9 Documentation: architecture update, run guide, FakeLLM debate.
+
+## Acceptance criteria
+
+Definition of done in the Phase 1 brief: app starts in WSL2, frontend
+talks to FastAPI, debate with 2+ fictional agents, dynamic turns,
+streaming, persistence, limits, stop, budget guard, everything testable
+with `FakeLLM`; backend and frontend checks pass; documented.
+
+## Checks
+
+`poetry run pytest -q`, `poetry run ruff check .`,
+`poetry run ruff format --check .`, `poetry run mypy`;
+`cd frontend && npm run typecheck && npm test && npm run build &&
+npm run lint`; manual end-to-end FakeLLM debate over WebSocket.
+
+## Route
+
+Delegated direct: three sequential bounded writers (Writer trigger: many
+non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
+
+## Progress / evidence
+
+- T1 (inline in W1, mechanical): `02de5f8 chore: ignore all local env
+  files`. `git check-ignore -v .env.local` -> `.gitignore:3:.env.*`;
+  `git check-ignore .env.example` -> exit 1 (not ignored).
+  `.env.example` BLOCKED: writes to `.env*` are denied by permission
+  rules; left for the user.
+- T2 (W1): commit `feat(persistence): store personas, participants,
+  rounds and costs`. RED: collection `ImportError: cannot import name
+  'Round'` and missing `persona_repository`. GREEN: `pytest -q` 87 passed;
+  ruff/mypy clean. Wheel built to scratch contains
+  `agora/personas/fixtures/fictional_parties.json`. Notes: participants
+  live only in `debate_participants` (JSON column dropped in migration 2);
+  unknown parties are rejected by `add()` (`UnknownPartyError`) rather
+  than an FK, so legacy v1 rows migrate unchanged. Fixed a latent Phase 0
+  bug: `open_database` left the `PRAGMA journal_mode` cursor open, which
+  made a later `COMMIT` fail with "SQL statements in progress".
+
+## Next step
+
+W1 (T1–T5).

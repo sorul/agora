@@ -8,7 +8,11 @@ from typing import Any
 import aiosqlite
 from pydantic import TypeAdapter
 
-from agora.debate.errors import DebateNotFoundError, DuplicateInterventionError
+from agora.debate.errors import (
+  DebateNotFoundError,
+  DuplicateInterventionError,
+  UnknownPartyError,
+)
 from agora.debate.models import (
   Debate,
   DebateConfig,
@@ -33,45 +37,83 @@ class SqliteDebateRepository:
     self._conn = conn
 
   async def add(self, debate: Debate) -> None:
-    await self._conn.execute(
-      'INSERT INTO debates (id, topic, party_ids, config, status, created_at)'
-      ' VALUES (?, ?, ?, ?, ?, ?)',
-      (
-        debate.id,
-        debate.topic,
-        json.dumps(list(debate.party_ids)),
-        debate.config.model_dump_json(),
-        debate.status.value,
-        debate.created_at.isoformat(),
-      ),
-    )
+    missing = await self._unknown_parties(debate.party_ids)
+    if missing:
+      raise UnknownPartyError(', '.join(missing))
+    try:
+      await self._conn.execute(
+        'INSERT INTO debates'
+        ' (id, topic, config, status, status_reason, created_at)'
+        ' VALUES (?, ?, ?, ?, ?, ?)',
+        (
+          debate.id,
+          debate.topic,
+          debate.config.model_dump_json(),
+          debate.status.value,
+          debate.status_reason,
+          debate.created_at.isoformat(),
+        ),
+      )
+      await self._conn.executemany(
+        'INSERT INTO debate_participants (debate_id, party_id, position)'
+        ' VALUES (?, ?, ?)',
+        [
+          (debate.id, party_id, position)
+          for position, party_id in enumerate(debate.party_ids)
+        ],
+      )
+    except BaseException:
+      await self._conn.rollback()
+      raise
     await self._conn.commit()
 
   async def get(self, debate_id: str) -> Debate | None:
     async with self._conn.execute(
-      'SELECT id, topic, party_ids, config, status, created_at'
+      'SELECT id, topic, config, status, status_reason, created_at'
       ' FROM debates WHERE id = ?',
       (debate_id,),
     ) as cursor:
       row = await cursor.fetchone()
     if row is None:
       return None
+    async with self._conn.execute(
+      'SELECT party_id FROM debate_participants'
+      ' WHERE debate_id = ? ORDER BY position',
+      (debate_id,),
+    ) as cursor:
+      party_ids = tuple(r[0] for r in await cursor.fetchall())
     return Debate(
       id=row[0],
       topic=row[1],
-      party_ids=tuple(json.loads(row[2])),
-      config=DebateConfig.model_validate_json(row[3]),
-      status=DebateStatus(row[4]),
+      party_ids=party_ids,
+      config=DebateConfig.model_validate_json(row[2]),
+      status=DebateStatus(row[3]),
+      status_reason=row[4],
       created_at=datetime.fromisoformat(row[5]),
     )
 
-  async def update_status(self, debate_id: str, status: DebateStatus) -> None:
+  async def update_status(
+    self,
+    debate_id: str,
+    status: DebateStatus,
+    *,
+    reason: str | None = None,
+  ) -> None:
     cursor = await self._conn.execute(
-      'UPDATE debates SET status = ? WHERE id = ?', (status.value, debate_id)
+      'UPDATE debates SET status = ?, status_reason = ? WHERE id = ?',
+      (status.value, reason, debate_id),
     )
     await self._conn.commit()
     if cursor.rowcount == 0:
       raise DebateNotFoundError(debate_id)
+
+  async def _unknown_parties(self, party_ids: tuple[str, ...]) -> list[str]:
+    placeholders = ', '.join('?' for _ in party_ids)
+    async with self._conn.execute(
+      f'SELECT id FROM parties WHERE id IN ({placeholders})', party_ids
+    ) as cursor:
+      known = {row[0] for row in await cursor.fetchall()}
+    return [party_id for party_id in party_ids if party_id not in known]
 
   async def append_intervention(self, intervention: Intervention) -> None:
     try:

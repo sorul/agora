@@ -24,7 +24,12 @@ class TokenUsage(BaseModel):
 
 
 class CostRecord(BaseModel):
-  """Cost attributed to one agent call within a debate round."""
+  """Cost attributed to one agent call within a debate round.
+
+  `estimated` is true when the provider reported no usage and the pre-call
+  worst-case estimate was recorded instead. `pricing_source` names where
+  the unit price came from (for example `litellm` or `settings`).
+  """
 
   model_config = ConfigDict(frozen=True)
 
@@ -34,4 +39,8 @@ class CostRecord(BaseModel):
   model: NonEmptyStr
   usage: TokenUsage
   cost_eur: Annotated[Decimal, Field(ge=0)]
+  purpose: NonEmptyStr
+  pricing_source: NonEmptyStr
+  intervention_id: str | None = None
+  estimated: bool = False
   created_at: UtcDatetime = Field(default_factory=utc_now)

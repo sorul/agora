@@ -1,20 +1,37 @@
 """Ports of the debate feature, implemented by outbound adapters."""
 
+from datetime import datetime
 from typing import Protocol
 
-from agora.debate.models import Debate, DebateStatus, Intervention
+from agora.debate.models import (
+  Debate,
+  DebateStatus,
+  Intervention,
+  Round,
+  RoundStatus,
+)
 
 
 class DebateRepository(Protocol):
-  """Persistence of debates and their ordered interventions."""
+  """Persistence of debates and their ordered interventions.
+
+  `add` raises `UnknownPartyError` when a party is not registered, so a
+  debate can only involve the parties that were selected from the catalog.
+  """
 
   async def add(self, debate: Debate) -> None: ...
 
   async def get(self, debate_id: str) -> Debate | None: ...
 
   async def update_status(
-    self, debate_id: str, status: DebateStatus
-  ) -> None: ...
+    self,
+    debate_id: str,
+    status: DebateStatus,
+    *,
+    reason: str | None = None,
+  ) -> None:
+    """Set the status and replace the reason (cleared when omitted)."""
+    ...
 
   async def append_intervention(self, intervention: Intervention) -> None: ...
 
@@ -25,3 +42,28 @@ class DebateRepository(Protocol):
     after_sequence: int | None = None,
     limit: int | None = None,
   ) -> list[Intervention]: ...
+
+
+class RoundRepository(Protocol):
+  """Lifecycle of the numbered rounds of a debate."""
+
+  async def start_round(
+    self,
+    debate_id: str,
+    number: int,
+    *,
+    started_at: datetime | None = None,
+  ) -> Round: ...
+
+  async def complete_round(
+    self,
+    debate_id: str,
+    number: int,
+    *,
+    status: RoundStatus = RoundStatus.COMPLETED,
+    ended_at: datetime | None = None,
+  ) -> None:
+    """Close a round as `completed` or `cancelled`."""
+    ...
+
+  async def list_rounds(self, debate_id: str) -> list[Round]: ...
