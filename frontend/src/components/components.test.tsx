@@ -1,6 +1,13 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { formatEur } from '../api/format.ts'
+import { citation } from '../test/fixtures.ts'
 import { DebateStatusBar } from './DebateStatusBar.tsx'
 import { InterventionCard } from './InterventionCard.tsx'
 import { SimulationNotice } from './SimulationNotice.tsx'
@@ -36,6 +43,17 @@ describe('SimulationNotice', () => {
           'intervenciones no han sido verificadas con documentos.',
       ),
     ).toBeDefined()
+  })
+
+  it('explains the documentary mode without claiming fact-checking', () => {
+    render(<SimulationNotice mode="documentary" />)
+
+    expect(screen.getByRole('note').textContent).toBe(
+      'Modo documental: las intervenciones citan documentos locales ' +
+        'indexados. Las afirmaciones marcadas como [sin verificar] no ' +
+        'tienen respaldo documental. No se ha realizado una verificación ' +
+        'independiente de los hechos.',
+    )
   })
 })
 
@@ -227,6 +245,131 @@ describe('InterventionCard', () => {
 
     expect(
       screen.getByText('Intervención recortada al límite de palabras'),
+    ).toBeDefined()
+  })
+})
+
+describe('InterventionCard documentary mode', () => {
+  function card(
+    props: Partial<Parameters<typeof InterventionCard>[0]> = {},
+  ) {
+    return render(
+      <InterventionCard
+        acronym="PAL"
+        displayName="Ana Alfa"
+        partyName="Partido Alfa"
+        roundNumber={1}
+        kind="opening"
+        content="Ampliaremos el autobús [F1]."
+        mentions={[]}
+        mode="documentary"
+        evidenceStatus="supported"
+        {...props}
+      />,
+    )
+  }
+
+  it.each([
+    ['supported', 'Con respaldo documental'],
+    ['unsupported', 'Sin respaldo documental'],
+    ['no_evidence', 'Sin evidencia disponible'],
+  ] as const)('labels %s evidence', (status, label) => {
+    card({ evidenceStatus: status })
+
+    expect(screen.getByText(label)).toBeDefined()
+    expect(screen.queryByText('Declaración simulada')).toBeNull()
+  })
+
+  it('keeps the simulated badge only in simulation mode', () => {
+    card({ mode: 'simulation', evidenceStatus: null })
+
+    expect(screen.getByText('Declaración simulada')).toBeDefined()
+    expect(screen.queryByText(/respaldo documental/)).toBeNull()
+  })
+
+  it('lists citations with the page only when it is known', () => {
+    card({
+      citations: [
+        citation('doc-1:0001', { page: 4 }),
+        citation('doc-2:0003', {
+          document_id: 'doc-2',
+          filename: 'notas.md',
+          page: null,
+          section: 'Movilidad',
+        }),
+      ],
+    })
+
+    const items = within(
+      screen.getByRole('list', { name: 'Fuentes citadas' }),
+    ).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(within(items[0]).getByText('programa.pdf · pág. 4')).toBeDefined()
+    expect(within(items[1]).getByText('notas.md · Movilidad')).toBeDefined()
+    expect(items[1].textContent).not.toMatch(/pág\./)
+  })
+
+  it('highlights claims without documentary support', () => {
+    const { container } = card({
+      content: 'El metro es caro [sin verificar]. Lo ampliaremos [F1].',
+      evidenceStatus: 'supported',
+    })
+
+    const marks = container.querySelectorAll('mark.unverified')
+    expect(marks).toHaveLength(1)
+    expect(marks[0].textContent).toBe('[sin verificar]')
+  })
+
+  it('notes discarded invalid references', () => {
+    card({ invalidMarkers: ['[F9]', '[F12]'] })
+
+    expect(
+      screen.getByText('Referencias no válidas descartadas: [F9], [F12]'),
+    ).toBeDefined()
+  })
+
+  it('requests a passage when a citation is expanded', () => {
+    const onRequestPassage = vi.fn()
+    const first = citation('doc-1:0001')
+    const { rerender } = card({ citations: [first], onRequestPassage })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ver fragmento' }))
+
+    expect(onRequestPassage).toHaveBeenCalledWith(first)
+
+    rerender(
+      <InterventionCard
+        acronym="PAL"
+        displayName="Ana Alfa"
+        partyName="Partido Alfa"
+        roundNumber={1}
+        kind="opening"
+        content="Texto [F1]."
+        mentions={[]}
+        mode="documentary"
+        evidenceStatus="supported"
+        citations={[first]}
+        passages={{
+          'doc-1:0001': {
+            status: 'loaded',
+            chunk: {
+              document_id: 'doc-1',
+              chunk_id: 'doc-1:0001',
+              filename: 'programa.pdf',
+              index: 1,
+              page: 4,
+              section: null,
+              text: 'Texto completo del fragmento.',
+            },
+          },
+        }}
+        onRequestPassage={onRequestPassage}
+      />,
+    )
+
+    expect(screen.getByText('Texto completo del fragmento.')).toBeDefined()
+    expect(
+      screen.getByText('Documento local: programa.pdf · pág. 4'),
     ).toBeDefined()
   })
 })

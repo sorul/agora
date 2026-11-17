@@ -3,8 +3,8 @@
 import type {
   ChunkOut,
   Debate,
-  DebateConfig,
   DebateCreateInput,
+  DebateDefaults,
   DocumentIngestOut,
   DocumentOut,
   Party,
@@ -90,8 +90,8 @@ export function listParties(): Promise<Party[]> {
   return request<Party[]>('/api/parties')
 }
 
-export function getDebateDefaults(): Promise<DebateConfig> {
-  return request<DebateConfig>('/api/debates/defaults')
+export function getDebateDefaults(): Promise<DebateDefaults> {
+  return request<DebateDefaults>('/api/debates/defaults')
 }
 
 export function createDebate(input: DebateCreateInput): Promise<Debate> {

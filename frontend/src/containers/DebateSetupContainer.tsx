@@ -5,7 +5,11 @@ import {
   getDebateDefaults,
   listParties,
 } from '../api/client.ts'
-import type { DebateConfig, DebateCreateInput, Party } from '../api/types.ts'
+import type {
+  DebateCreateInput,
+  DebateDefaults,
+  Party,
+} from '../api/types.ts'
 import { DebateSetupForm } from '../components/DebateSetupForm.tsx'
 
 interface DebateSetupContainerProps {
@@ -15,7 +19,7 @@ interface DebateSetupContainerProps {
 type Catalog =
   | { kind: 'loading' }
   | { kind: 'failed'; message: string }
-  | { kind: 'ready'; parties: Party[]; defaults: DebateConfig }
+  | { kind: 'ready'; parties: Party[]; defaults: DebateDefaults }
 
 function messagesOf(error: unknown): string[] {
   return error instanceof ApiError

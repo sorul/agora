@@ -10,3 +10,14 @@ export function formatEur(amount: string): string {
 export function parseEurInput(value: string): string {
   return value.trim().replace(',', '.')
 }
+
+// `programa.pdf · pág. 4 · Movilidad`; the page only when it is known.
+export function sourceReference(
+  filename: string,
+  page: number | null,
+  section: string | null,
+): string {
+  return [filename, page === null ? null : `pág. ${page}`, section]
+    .filter((part): part is string => part !== null && part !== '')
+    .join(' · ')
+}

@@ -110,7 +110,7 @@ interrupted debates, history browser.
 - [x] **T6 Grounded debate orchestration** — mode, prompts, retrieval in
   speak node, citation parsing/validation, persistence, events, FakeLLM
   grounded responder, diagnostics. Route: delegated.
-- [ ] **T7 Frontend** — document management, mode selector, citation
+- [x] **T7 Frontend** — document management, mode selector, citation
   display, evidence-unavailable states. Route: delegated.
 - [ ] **T8 Docs + end-to-end** — README/architecture/model docs, full
   grounded FakeLLM debate e2e, restart persistence. Route: delegated.
@@ -243,6 +243,30 @@ npx tsc -b && npx oxlint`.
   passed / 1 skipped, ruff check clean, ruff format clean, mypy clean
   (152 files).
 
+- T6 part 2 commit: cdb7568 (T6 = afa290f + cdb7568; T5b = 20ee26b).
+- T7 done in two commits. Part 1 `feat(frontend): add local document
+  management` (48755a4): document client (`listDocuments`,
+  `uploadDocument` with FormData, `reindexDocument`, `deleteDocument`,
+  `getChunk`), `ApiError.duplicateOf` from the 409 object detail,
+  `DocumentsContainer` + `DocumentUploadForm` + `DocumentList` behind a
+  'Documentos' toggle in the header (the debate flow stays mounted),
+  outcome messages per ingest action, duplicate named by filename,
+  confirmed deletion, per-row busy states. Part 2 `feat(frontend): show
+  citations and evidence status`: `GroundingMode`/`EvidenceStatus`/
+  `Citation` types, mode radios from `grounding_modes` with documentary
+  helper text, `grounding_mode` always sent, mode-aware notice (moved from
+  the app header into the setup form and the debate view), evidence badge
+  replaces 'Declaración simulada' in documentary mode, citation list
+  (page only when present) with on-demand passage loading (404 → 'El
+  fragmento ya no está disponible en el índice.'), `[sin verificar]`
+  highlighted with `<mark class="unverified">`, invalid markers note.
+  Citations are listed in stored order, never mapped to `[Fn]`.
+  Test-first: client and documents-container tests RED before code; part
+  2 tests (components, setup, container, reducer/views, app) RED (18
+  failing) before code. Checks: vitest 120 passed, tsc clean, oxlint
+  clean, vite build ok.
+
 ## Next step
 
-T7 (frontend): mode selector, citation display, evidence states.
+T8 (docs + end-to-end): README/architecture/model docs, grounded FakeLLM
+debate e2e, restart persistence.

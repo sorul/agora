@@ -4,6 +4,8 @@ import type {
   DebateStatus,
   DocumentFormat,
   DocumentStatus,
+  EvidenceStatus,
+  GroundingMode,
   IngestAction,
   InterventionKind,
   SourceType,
@@ -87,4 +89,15 @@ export const INGEST_ACTION_LABELS: Record<IngestAction, string> = {
   updated: 'Documento actualizado',
   unchanged: 'Sin cambios: el documento ya estaba indexado',
   failed: 'No se pudo indexar el documento',
+}
+
+export const GROUNDING_MODE_LABELS: Record<GroundingMode, string> = {
+  simulation: 'Simulación',
+  documentary: 'Documental',
+}
+
+export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
+  supported: 'Con respaldo documental',
+  unsupported: 'Sin respaldo documental',
+  no_evidence: 'Sin evidencia disponible',
 }

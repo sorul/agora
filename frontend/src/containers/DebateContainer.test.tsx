@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket } from '../test/fakeWebSocket.ts'
 import {
   DEBATE_ID,
+  citation,
   completed,
   detail,
   intervention,
@@ -261,6 +262,92 @@ describe('DebateContainer', () => {
 
     expect(
       screen.getByText('Intervención recortada al límite de palabras'),
+    ).toBeDefined()
+  })
+})
+
+describe('DebateContainer documentary mode', () => {
+  function documentarySnapshot() {
+    return snapshot(5, {
+      debate: {
+        ...detail().debate,
+        status: 'finished',
+        config: { ...detail().debate.config, grounding_mode: 'documentary' },
+      },
+      interventions: [
+        intervention('i-1', 'Ampliaremos el autobús [F1].', {
+          citations: [citation('doc-1:0001')],
+          evidence_status: 'supported',
+        }),
+      ],
+    })
+  }
+
+  function stubChunk(response: () => Response) {
+    const fetchMock = vi.fn(async () => response())
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  function connect() {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(documentarySnapshot())
+  }
+
+  it('shows the documentary notice and evidence badge', () => {
+    connect()
+
+    expect(screen.getByRole('note').textContent).toMatch(/^Modo documental/)
+    expect(screen.getByText('Con respaldo documental')).toBeDefined()
+    expect(screen.queryByText('Declaración simulada')).toBeNull()
+  })
+
+  it('loads the cited passage from the local index', async () => {
+    const fetchMock = stubChunk(
+      () =>
+        new Response(
+          JSON.stringify({
+            document_id: 'doc-1',
+            chunk_id: 'doc-1:0001',
+            filename: 'programa.pdf',
+            index: 1,
+            page: 4,
+            section: null,
+            text: 'Ampliaremos la red de autobuses urbanos a todos los barrios.',
+          }),
+          { status: 200 },
+        ),
+    )
+    connect()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ver fragmento' }))
+
+    expect(
+      await screen.findByText(
+        'Ampliaremos la red de autobuses urbanos a todos los barrios.',
+      ),
+    ).toBeDefined()
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/documents/doc-1/chunks/' + encodeURIComponent('doc-1:0001'),
+      undefined,
+    )
+  })
+
+  it('explains a passage that is no longer indexed', async () => {
+    stubChunk(
+      () =>
+        new Response(JSON.stringify({ detail: 'Fragmento no encontrado.' }), {
+          status: 404,
+        }),
+    )
+    connect()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ver fragmento' }))
+
+    expect(
+      await screen.findByText('El fragmento ya no está disponible en el índice.'),
     ).toBeDefined()
   })
 })

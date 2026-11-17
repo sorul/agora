@@ -1,5 +1,7 @@
 import type {
+  Citation,
   DebateConfig,
+  DebateDefaults,
   DebateDetail,
   DocumentOut,
   Intervention,
@@ -21,6 +23,11 @@ export const defaults: DebateConfig = {
   web_search_enabled: false,
   grounding_mode: 'simulation',
   memory_recent_interventions: 10,
+}
+
+export const debateDefaults: DebateDefaults = {
+  ...defaults,
+  grounding_modes: ['simulation', 'documentary'],
 }
 
 function party(id: string, acronym: string, name: string, spokesperson: string) {
@@ -146,6 +153,8 @@ export function intervention(
     content,
     addressed_to: [],
     citations: [],
+    evidence_status: null,
+    invalid_citation_markers: [],
     created_at: '2026-11-17T10:01:00Z',
     truncated: false,
     event_seq: null,
@@ -183,6 +192,21 @@ export function document(
     embedding_space: 'multilingual-e5-small-384',
     ingested_at: '2026-11-17T09:00:00Z',
     updated_at: '2026-11-17T09:00:00Z',
+    ...overrides,
+  }
+}
+
+export function citation(
+  chunkId: string,
+  overrides: Partial<Citation> = {},
+): Citation {
+  return {
+    document_id: 'doc-1',
+    chunk_id: chunkId,
+    filename: 'programa.pdf',
+    page: 4,
+    section: null,
+    excerpt: 'Ampliaremos la red de autobuses urbanos.',
     ...overrides,
   }
 }

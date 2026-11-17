@@ -13,6 +13,23 @@ export type DebateStatus =
 
 export type InterventionKind = 'opening' | 'reply' | 'moderator'
 
+// `documentary` grounds interventions in the local indexed documents.
+export type GroundingMode = 'simulation' | 'documentary'
+
+// Validated support of a documentary intervention; `null` in simulation.
+export type EvidenceStatus = 'supported' | 'unsupported' | 'no_evidence'
+
+// A validated reference to a local passage. Citations are deduplicated
+// in first-appearance order: `[F2]` is not necessarily the second one.
+export interface Citation {
+  document_id: string
+  chunk_id: string
+  filename: string
+  page: number | null
+  section: string | null
+  excerpt: string
+}
+
 export interface Spokesperson {
   id: string
   display_name: string
@@ -35,8 +52,13 @@ export interface DebateConfig {
   max_words_per_intervention: number
   max_cost_eur: string
   web_search_enabled: boolean
-  grounding_mode: string
+  grounding_mode: GroundingMode
   memory_recent_interventions: number
+}
+
+// `GET /api/debates/defaults` also lists the selectable modes.
+export interface DebateDefaults extends DebateConfig {
+  grounding_modes: GroundingMode[]
 }
 
 export interface DebateConfigInput {
@@ -44,6 +66,7 @@ export interface DebateConfigInput {
   max_interventions_per_round?: number
   max_words_per_intervention?: number
   max_cost_eur?: string
+  grounding_mode?: GroundingMode
 }
 
 export interface DebateCreateInput {
@@ -80,7 +103,10 @@ export interface Intervention {
   content: string
   // Party ids mentioned with `@ACRONYM`.
   addressed_to: string[]
-  citations: Record<string, unknown>[]
+  citations: Citation[]
+  evidence_status: EvidenceStatus | null
+  // Cited markers that matched no retrieved passage, e.g. `[F9]`.
+  invalid_citation_markers: string[]
   created_at: string
   // Cut at `max_words_per_intervention` while streaming.
   truncated: boolean

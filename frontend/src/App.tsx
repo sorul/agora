@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { SimulationNotice } from './components/SimulationNotice.tsx'
 import { DebateContainer } from './containers/DebateContainer.tsx'
 import { DebateSetupContainer } from './containers/DebateSetupContainer.tsx'
 import { DocumentsContainer } from './containers/DocumentsContainer.tsx'
@@ -27,7 +26,6 @@ function App() {
       <div id="documents-panel" hidden={!showDocuments}>
         {showDocuments && <DocumentsContainer />}
       </div>
-      <SimulationNotice />
       {debateId === null ? (
         <DebateSetupContainer onCreated={setDebateId} />
       ) : (

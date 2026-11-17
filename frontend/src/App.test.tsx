@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
+import { debateDefaults, parties } from './test/fixtures.ts'
 
 beforeEach(() => {
   // The setup view loads the catalog; keep it pending for these checks.
@@ -24,10 +25,16 @@ describe('App', () => {
     ).toBeDefined()
   })
 
-  it('always shows the simulation notice', () => {
+  it('shows the simulation notice on the setup screen', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        Response.json(url === '/api/parties' ? parties : debateDefaults),
+      ),
+    )
     render(<App />)
 
-    expect(screen.getByRole('note').textContent).toBe(
+    expect((await screen.findByRole('note')).textContent).toBe(
       'Modo simulación: partidos y portavoces ficticios. Las intervenciones ' +
         'no han sido verificadas con documentos.',
     )
