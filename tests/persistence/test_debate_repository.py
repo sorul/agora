@@ -51,7 +51,8 @@ def make_intervention(sequence: int, **overrides: object) -> Intervention:
     'citations': (
       Citation(
         document_id='doc-1',
-        source_path='programas/pfn.pdf',
+        chunk_id='doc-1:0000',
+        filename='pfn.pdf',
         page=12,
         section='Vivienda',
         excerpt='Parque público',

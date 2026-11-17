@@ -11,10 +11,14 @@ from agora.verification.models import Claim, ClaimStatus
 
 
 def test_citation_page_must_be_positive_when_present() -> None:
-  Citation(document_id='d', source_path='p.pdf', page=None, excerpt='x')
+  Citation(
+    document_id='d', chunk_id='d:0000', filename='p.pdf', page=None, excerpt='x'
+  )
 
   with pytest.raises(ValidationError):
-    Citation(document_id='d', source_path='p.pdf', page=0, excerpt='x')
+    Citation(
+      document_id='d', chunk_id='d:0000', filename='p.pdf', page=0, excerpt='x'
+    )
 
 
 def test_spokesperson_belongs_to_party() -> None:

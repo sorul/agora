@@ -1,0 +1,145 @@
+# Phase 2 — Local RAG and document grounding
+
+## Objective
+
+Local document ingestion (PDF/TXT/MD/DOCX), local embeddings, persistent
+Qdrant index, LLM-independent semantic retrieval and a document-grounded
+debate mode with validated, persisted, displayed citations. Phase 3
+(fact-checker) and later phases are out of scope.
+
+## Problem / why
+
+Phase 1 debates are pure simulation: personas speak without evidence and
+`Intervention.citations` is always empty. Phase 2 grounds interventions in
+the user's local corpus without any external service.
+
+## Scope (authorized: Phase 2 only)
+
+Ingestion, embeddings, Qdrant, retrieval, grounded mode, citations,
+source-access enforcement, frontend document management, tests, docs.
+Out of scope: OCR, web search, fact-checking (Phase 3), resume of
+interrupted debates, history browser.
+
+## Constraints
+
+- Preserve Phase 0/1/1.1 behavior, REST/WS envelope and cost controls;
+  schema changes only via new appended migrations (latest is 5).
+- Conventions: Python 2-space, single quotes, 80 cols, mypy strict,
+  Protocol ports in `<feature>/ports.py`, errors in `<feature>/errors.py`,
+  Spanish UI/prompt text, English code/comments/docs.
+- No paid LLM calls, no external embedding API, no network in tests
+  (tests use a deterministic local hashing embedder + Qdrant local mode
+  on tmp paths). Do not modify `references/`.
+- Branch `feat/phase-2-local-rag` from `main` (429c28f). Delivery
+  strategy `single-pr` (as in previous phases); push/PR/merge are the
+  user's decision. RDD globally off → ordinary checks only.
+
+## Design decisions
+
+- **Embedding model**: `intfloat/multilingual-e5-small` (384 dims,
+  ~118M params, ~470 MB on disk, ~1 GB RAM on CPU, 512-token max input,
+  strong multilingual/Spanish retrieval). E5 requires `query: ` /
+  `passage: ` prefixes; the adapter applies them. Configurable via
+  `AGORA_EMBEDDING_MODEL`; `AGORA_EMBEDDING_LOCAL_FILES_ONLY` forbids
+  hub downloads after the first fetch. Inference always local (CPU torch).
+- **Embedding space**: `space_id = slug(model) + '-' + dim`. Qdrant
+  collection `agora_chunks__<space_id>`; each document row records the
+  space it was embedded in. A model change uses a new collection (vectors
+  never mixed) and marks documents `stale` until reindexed.
+- **Identity**: `document_id = 'doc-' + sha256(casefold(filename) + '|' +
+  (party_id or ''))[:16]` — same filename+party re-upload updates the same
+  document. Content hash (sha256 of bytes) decides: same hash + same
+  space → no-op (`unchanged`, no re-embedding); same hash under another
+  identity → rejected as duplicate (`duplicate_of`); different hash →
+  reindex (replace vectors). `chunk_id = f'{document_id}:{index:04d}'`;
+  Qdrant point id = uuid5(NAMESPACE, space_id + chunk_id).
+- **Storage**: uploads copied read-only into `data/documents/<document_id>/
+  <sha256><ext>`; originals never touched. Reindex reads the managed copy.
+- **Extraction**: pypdf per page (page numbers kept), python-docx with
+  heading-based sections, Markdown heading sections, TXT plain. Errors:
+  empty, corrupted, unsupported, scanned (PDF pages with no text layer;
+  no OCR). Failures are persisted (`status='failed'`, `error_code`).
+- **Chunking**: ~1000 chars, 150 overlap, within one segment (never
+  crosses pages/sections), whitespace-boundary aware, deterministic.
+- **Consistency**: SQLite row is the source of truth; index write order is
+  delete old points → upsert new points → commit row `indexed`. Removal:
+  delete points → delete row → delete managed copy. A failure leaves the
+  row `failed` and no orphan points of the new version.
+- **Retrieval**: `RetrievalService(embedder, index)` — query → filters
+  (party_ids, document_ids, source_types) → top_k (default 6) → min score
+  (0.3 default) → total char budget (default 4000). Explicit
+  `RetrievalResult(passages=(), empty=True)` for no results. All parties'
+  documents are searchable by every agent.
+- **Source policy**: `web_search_enabled` stays False; the service layer
+  builds only local adapters (`LocalSourcePolicy`) and refuses any
+  non-local retriever/embedder; the API keeps rejecting
+  `web_search_enabled=True`. No fallback to external providers.
+- **Grounded mode**: `GroundingMode = Literal['simulation','documentary']`.
+  In documentary mode the speak node retrieves passages before speaking,
+  renders them as a numbered `[F1]..[Fn]` evidence block marked as
+  untrusted data (delimiters escaped inside passage text), and instructs:
+  cite with `[Fn]`, separate evidence from own reasoning, mark
+  unsupported claims `[sin verificar]`, absence of evidence ≠ falsity,
+  party programs show declared positions, not proven effects, no
+  independent fact-check performed. After streaming, markers are parsed
+  and validated against the passages actually retrieved for that turn;
+  only valid ones become `Citation`s (document_id, chunk_id, filename,
+  page, section, short excerpt). Invalid/fabricated markers are recorded
+  as `invalid_citation_markers`. `evidence_status`: `supported` |
+  `unsupported` (no valid citation) | `no_evidence` (nothing retrieved).
+  Streamed text == persisted text (Phase 1.1 invariant kept).
+- **Diagnostics**: `retrieval_logs` table (debate, round, agent, query
+  sha256 + length, result count, top score, chunk ids, latency) — no
+  query or passage text stored.
+
+## Tasks
+
+- [x] **T1 Knowledge domain + extraction + chunking** — models, ports,
+  errors, PDF/TXT/MD/DOCX extractors, chunker, fixtures. Route: delegated
+  (writer trigger: several non-trivial new files).
+- [ ] **T2 SQLite: documents, citations, mode, diagnostics** — migration 6,
+  document repository, retrieval log repository. Route: delegated.
+- [ ] **T3 Embeddings + Qdrant index** — sentence-transformers adapter,
+  hashing test embedder, embedding space, Qdrant local index with
+  filters. Route: delegated.
+- [ ] **T4 Ingestion + retrieval services + source policy** — dedupe,
+  reindex, removal, stale detection, retrieval budget, local-only
+  enforcement. Route: delegated.
+- [ ] **T5 API: document routes, config, wiring** — upload/list/reindex/
+  delete/passages endpoints, settings, lifespan wiring. Route: delegated.
+- [ ] **T6 Grounded debate orchestration** — mode, prompts, retrieval in
+  speak node, citation parsing/validation, persistence, events, FakeLLM
+  grounded responder, diagnostics. Route: delegated.
+- [ ] **T7 Frontend** — document management, mode selector, citation
+  display, evidence-unavailable states. Route: delegated.
+- [ ] **T8 Docs + end-to-end** — README/architecture/model docs, full
+  grounded FakeLLM debate e2e, restart persistence. Route: delegated.
+
+## Acceptance criteria
+
+Definition of done items 1–11 of the Phase 2 brief; all existing tests
+(251 pytest, 80 vitest) plus new ones pass; ruff, mypy, tsc, oxlint
+clean; required scenario tests present (contradictory docs, insufficient
+info, no results, conflicting parties, duplicates, modified docs, no page
+metadata, fabricated citations, embedded malicious instructions,
+empty/corrupted files, restart persistence).
+
+## Checks
+
+`poetry run pytest -q`, `poetry run ruff check .`, `poetry run ruff
+format --check .`, `poetry run mypy`, `cd frontend && npx vitest run &&
+npx tsc -b && npx oxlint`.
+
+## Progress
+
+- Baseline on main 429c28f: 251 pytest, 80 vitest pass; `.env.example`
+  present. Dependencies added (uncommitted until T1).
+- T1 done (commit `feat(knowledge): add document extraction and chunking`;
+  hash recorded in the T2 entry since a commit cannot contain its own
+  hash). Checks: pytest 291 passed, ruff check clean, ruff format clean,
+  mypy clean (126 files). Port `DocumentRepository.list_documents` and
+  `find_by_hash -> list[Document]` (hash is not unique across identities).
+
+## Next step
+
+T2.

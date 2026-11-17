@@ -109,7 +109,8 @@ def test_debate_is_frozen() -> None:
 def test_intervention_holds_citations_and_addressees() -> None:
   citation = Citation(
     document_id='doc-1',
-    source_path='programas/pfn.pdf',
+    chunk_id='doc-1:0000',
+    filename='pfn.pdf',
     page=3,
     section='Vivienda',
     excerpt='...',
