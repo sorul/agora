@@ -143,3 +143,48 @@ def test_citations_survive_a_restart(settings: Settings) -> None:
   assert after == before
   assert all(i['citations'] for i in after)
   assert chunk.status_code == 200
+
+
+def test_multi_round_documentary_debate_end_to_end(
+  client: TestClient,
+) -> None:
+  upload_programs(client)
+  debate_id = create_debate(
+    client,
+    party_ids=PARTY_IDS[:3],
+    grounding_mode='documentary',
+    rounds=2,
+    max_words_per_intervention=60,
+  )
+
+  messages = run_debate(client, debate_id)
+
+  completed = [
+    m['payload']['intervention']
+    for m in messages
+    if m['type'] == 'intervention.completed'
+  ]
+  assert {p['round_number'] for p in completed} == {1, 2}
+  assert len({p['speaker_id'] for p in completed}) >= 2
+  assert all(
+    p['evidence_status'] in ('supported', 'unsupported', 'no_evidence')
+    for p in completed
+  )
+  detail = client.get(f'/api/debates/{debate_id}').json()
+  assert detail['debate']['status'] == 'finished'
+  assert [r['status'] for r in detail['rounds']] == ['completed', 'completed']
+  stored = detail['interventions']
+  assert [i['id'] for i in stored] == [p['id'] for p in completed]
+  for intervention in stored:
+    assert intervention['evidence_status'] is not None
+    for citation in intervention['citations']:
+      # TXT and Markdown carry no page metadata; the citation says so.
+      assert citation['page'] is None
+      chunk = client.get(
+        f'/api/documents/{citation["document_id"]}/chunks/'
+        f'{citation["chunk_id"]}'
+      )
+      assert chunk.status_code == 200
+      assert ' '.join(citation['excerpt'].split()) in ' '.join(
+        chunk.json()['text'].split()
+      )
