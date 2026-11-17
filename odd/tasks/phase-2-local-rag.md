@@ -300,34 +300,39 @@ npx tsc -b && npx oxlint`.
   + threshold calibration, grounded speak node, migration 6, API, model
   resources, limitations). T8a = fdeefee, T8b = 4bb5400.
 
-## Acceptance checklist
+## Acceptance checklist (Definition of done of the Phase 2 brief)
 
-The brief's Definition of done is not copied in this document; items are
-mapped from its Objective and Scope.
-
-- [x] 1. Local ingestion of PDF/TXT/MD/DOCX — `test_ingests_supported_formats`,
-  `test_upload_each_format_and_list`.
-- [x] 2. Local embeddings, no external API — `SentenceTransformerEmbedder`,
-  gated real-model tests, `test_real_model_is_never_loaded_in_default_runs`.
-- [x] 3. Persistent Qdrant index — `test_index_persists_after_reopening_the_client`,
+- [x] 1. PDF, TXT, Markdown and DOCX can be indexed —
+  `test_ingests_supported_formats`, `test_upload_each_format_and_list`;
+  smoke run with the real model.
+- [x] 2. Embeddings generated locally — `SentenceTransformerEmbedder`
+  (CPU), gated real-model tests (2 passed offline),
+  `test_real_model_is_never_loaded_in_default_runs`,
+  `test_non_loopback_connections_are_refused`.
+- [x] 3. Qdrant persists the vector index —
+  `test_index_persists_after_reopening_the_client`,
   `test_restart_keeps_documents_searchable_without_reembedding`.
-- [x] 4. LLM-independent retrieval with filters, threshold, budget —
-  `tests/knowledge/test_retrieval.py`, calibrated floor 0.82 (T8a).
-- [x] 5. Documentary debate mode — `test_multi_round_documentary_debate_end_to_end`,
+- [x] 4. Semantic retrieval returns relevant passages —
+  `tests/knowledge/test_retrieval.py`; real e5: relevant 0.844 vs
+  unrelated <= 0.752, floor 0.82 (T8a).
+- [x] 5. Agents consult documents across parties —
   `test_contradictory_programs_are_cited_across_parties`.
-- [x] 6. Validated, persisted citations — `test_fabricated_markers_are_recorded_not_cited`,
-  `test_citations_survive_a_restart`.
-- [x] 7. Citations displayed in the UI — T7 vitest (120 passed).
-- [x] 8. Source access local-only, web search rejected —
-  `test_factories_refuse_non_local_adapters`, `test_policy_rejects_web_search`.
-- [x] 9. Required scenario tests present — see T8b coverage map in the
-  final report (contradictory, insufficient info, no results, conflicting
-  parties, duplicates, modified, no page, fabricated, injection,
-  empty/corrupted, restart, simulation unchanged).
-- [x] 10. All checks clean — pytest 431 passed / 2 skipped, ruff, format,
-  mypy, vitest 120, tsc, oxlint.
-- [x] 11. Docs — README, `docs/architecture.md` (knowledge, model,
-  limitations).
+- [x] 6. Grounded interventions include valid citations —
+  `test_documentary_debate_cites_resolvable_passages`,
+  `test_fabricated_markers_are_recorded_not_cited`.
+- [x] 7. Unsupported claims not presented as verified — evidence_status
+  unsupported/no_evidence, `[sin verificar]` rule and highlight,
+  `test_unrelated_question_has_no_evidence`, no fact-check claim in prompts
+  and notices.
+- [x] 8. Frontend document management — DocumentsContainer tests (vitest
+  120 passed).
+- [x] 9. Simulation mode keeps working — `test_simulation_mode_is_unchanged`,
+  all Phase 1.1 tests still pass.
+- [x] 10. Existing and new tests pass — pytest 431 passed / 2 skipped
+  (gated model tests), vitest 120; ruff, format, mypy, tsc, oxlint clean.
+- [x] 11. Complete grounded FakeLLM debate succeeds —
+  `test_multi_round_documentary_debate_end_to_end`; smoke run: 6/6
+  interventions supported.
 
 ## Next step
 
