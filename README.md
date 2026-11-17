@@ -2,11 +2,19 @@
 
 Local platform where fictional spokespeople of Spanish political parties
 debate a question in real time. Phase 1 runs a full multi-agent debate
-with dynamic turns, token streaming, a stop control and a budget guard,
-using a fake LLM by default: no API keys, no network, no cost.
+with dynamic turns, token streaming, a stop control and a budget guard.
+Phase 2 adds a **documentary mode**: spokespeople ground their turns in
+documents you upload (PDF, TXT, Markdown, DOCX), indexed and searched
+entirely on your machine, and every intervention shows validated
+citations. A fake LLM is the default: no API keys, no network, no cost.
 
-> Simulation mode: parties and spokespeople are fictional and statements
-> are not verified against documents.
+| Mode | What speakers use | What the UI shows |
+|------|-------------------|-------------------|
+| `simulation` (default) | Their persona only | "Modo simulación", every statement labelled "Declaración simulada" |
+| `documentary` | Passages retrieved from your local documents | Evidence status per intervention, citations with file/page/section, `[sin verificar]` highlighted |
+
+> Parties and spokespeople are fictional. Documentary mode shows what the
+> documents *declare*; Ágora does not fact-check them (that is Phase 3).
 
 ## Prerequisites
 
@@ -15,6 +23,7 @@ using a fake LLM by default: no API keys, no network, no cost.
 | Python | 3.12–3.15 |
 | Poetry | 2.x |
 | Node.js + npm | 22.12+ (Vite 8) |
+| Disk / RAM for documentary mode | ~0.5 GB for the embedding model, ~1.3 GB RSS for the backend |
 
 Tested on WSL2 (Linux).
 
@@ -37,6 +46,12 @@ AGORA_FAKE_STREAM_DELAY_SECONDS=0.05 \
 # 2. Frontend on http://localhost:5173 (proxies /api and /ws)
 cd frontend && npm run dev
 ```
+
+The embedding model (`intfloat/multilingual-e5-small`, ~471 MB) is
+downloaded from the Hugging Face hub into `data/models/` the **first time
+a document is uploaded**, never at startup. After that first fetch, set
+`AGORA_EMBEDDING_LOCAL_FILES_ONLY=true` to forbid any further hub access;
+inference is always local on the CPU.
 
 ## Run a FakeLLM debate
 
@@ -68,6 +83,38 @@ The socket first sends a `debate.snapshot`, then `round.*`,
 status is `finished`. Send `{"type": "stop"}` to stop it. Debates left
 `running` by a crash become `interrupted` at the next startup.
 
+## Run a documentary debate
+
+1. **Upload documents.** In the UI press **Documentos**, pick a file and
+   (optionally) the party it belongs to. Without the UI:
+
+   ```bash
+   curl -s -F 'file=@programa.pdf' --form-string 'party_id=<party-id>' \
+     localhost:8000/api/documents
+   ```
+
+2. **Create the debate** with mode **Documental** (UI) or
+   `"config": {"grounding_mode": "documentary"}` (API). It needs at least
+   one indexed document, otherwise the API answers `422`.
+3. **Run it** as above. Each completed intervention carries
+   `evidence_status` (`supported`, `unsupported`, `no_evidence`) and its
+   `citations`; open a citation to load the exact passage.
+
+### Document management
+
+| Action | Endpoint | Behaviour |
+|--------|----------|-----------|
+| Upload | `POST /api/documents` (`file`, `party_id?`, `source_type?`) | `201` created/updated, `200` unchanged or failed (failure stored with a Spanish reason), `409` duplicate content under another name, `413` too large, `415` unsupported format |
+| List | `GET /api/documents` | Status, chunk count, embedding space, `stale` flag |
+| Reindex | `POST /api/documents/{id}/reindex` | Re-embeds from the managed copy; `410` if that copy is gone |
+| Delete | `DELETE /api/documents/{id}` | Removes vectors, row and managed copy |
+| Passage | `GET /api/documents/{id}/chunks/{chunk_id}` | The cited text with page/section |
+
+Re-uploading the same file name for the same party updates that document
+(identical bytes are a no-op). Originals are never modified: Ágora keeps
+a read-only copy under `data/documents/`. Scanned PDFs without a text
+layer are rejected (no OCR).
+
 ## Checks
 
 ```bash
@@ -75,6 +122,18 @@ poetry run pytest -q
 poetry run ruff check . && poetry run ruff format --check .
 poetry run mypy
 cd frontend && npm run typecheck && npm test && npm run build && npm run lint
+```
+
+The test suite never touches the network: it uses the fake LLM, a
+deterministic hashing embedder and Qdrant on temporary paths, and a
+suite-wide guard refuses non-loopback sockets and real model loads. The
+real-model tests are opt-in:
+
+```bash
+AGORA_RUN_MODEL_TESTS=1 poetry run pytest -q tests/knowledge/test_embeddings.py
+# Reuse an existing sentence-transformers cache, offline:
+AGORA_RUN_MODEL_TESTS=1 AGORA_TEST_MODELS_DIR=<cache-dir> \
+  AGORA_EMBEDDING_LOCAL_FILES_ONLY=true poetry run pytest -q -k real
 ```
 
 ## Configuration
@@ -85,7 +144,45 @@ Settings come from `AGORA_*` environment variables or a local `.env`
 is budget-guarded per debate. Start from the template:
 `cp .env.example .env`.
 
+Phase 2 settings (all optional):
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `AGORA_EMBEDDING_BACKEND` | `sentence_transformers` | `hashing` is a deterministic dev/test backend with poor semantics |
+| `AGORA_EMBEDDING_MODEL` | `intfloat/multilingual-e5-small` | Local sentence-transformers model |
+| `AGORA_EMBEDDING_LOCAL_FILES_ONLY` | `false` | `true` forbids hub downloads (use after the first fetch) |
+| `AGORA_EMBEDDING_DEVICE` | `cpu` | Torch device |
+| `AGORA_EMBEDDING_BATCH_SIZE` | `32` | Passages per encode batch |
+| `AGORA_HASHING_EMBEDDING_DIMENSION` | `256` | Vector size of the hashing backend |
+| `AGORA_MAX_UPLOAD_BYTES` | `20971520` | Upload limit (20 MiB) |
+| `AGORA_CHUNK_SIZE` | `1000` | Characters per chunk |
+| `AGORA_CHUNK_OVERLAP` | `150` | Overlap between chunks (< chunk size) |
+| `AGORA_RETRIEVAL_TOP_K` | `6` | Passages per turn, at most |
+| `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor, calibrated for e5-small; recalibrate when the model changes |
+| `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence characters per turn (≥ chunk size) |
+
+`AGORA_WEB_SEARCH_ENABLED` exists only to be rejected: web search is not
+implemented. Lines to append to `.env.example`:
+
+```dotenv
+# Phase 2: local documents and embeddings (inference is always local)
+AGORA_EMBEDDING_BACKEND=sentence_transformers
+AGORA_EMBEDDING_MODEL=intfloat/multilingual-e5-small
+# Set to true after the first model download to forbid hub access
+AGORA_EMBEDDING_LOCAL_FILES_ONLY=false
+AGORA_EMBEDDING_DEVICE=cpu
+AGORA_EMBEDDING_BATCH_SIZE=32
+AGORA_MAX_UPLOAD_BYTES=20971520
+AGORA_CHUNK_SIZE=1000
+AGORA_CHUNK_OVERLAP=150
+AGORA_RETRIEVAL_TOP_K=6
+# Calibrated for multilingual-e5-small; recalibrate if the model changes
+AGORA_RETRIEVAL_MIN_SCORE=0.82
+AGORA_RETRIEVAL_MAX_CONTEXT_CHARS=4000
+```
+
 ## Learn more
 
 [docs/architecture.md](docs/architecture.md): modules, cost layer, turn
-rules, WebSocket protocol, settings and known limitations.
+rules, WebSocket protocol, the knowledge pipeline, the embedding model,
+settings and known limitations.

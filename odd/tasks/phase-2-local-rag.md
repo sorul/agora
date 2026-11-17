@@ -113,8 +113,11 @@ interrupted debates, history browser.
   grounded responder, diagnostics. Route: delegated.
 - [x] **T7 Frontend** — document management, mode selector, citation
   display, evidence-unavailable states. Route: delegated.
-- [ ] **T8 Docs + end-to-end** — README/architecture/model docs, full
+- [x] **T8 Docs + end-to-end** — README/architecture/model docs, full
   grounded FakeLLM debate e2e, restart persistence. Route: delegated.
+  - [x] T8a threshold recalibration for e5 (0.3 -> 0.82)
+  - [x] T8b scenario coverage, e2e, offline guard
+  - [x] T8c docs
 
 ## Acceptance criteria
 
@@ -267,7 +270,65 @@ npx tsc -b && npx oxlint`.
   failing) before code. Checks: vitest 120 passed, tsc clean, oxlint
   clean, vite build ok.
 
+- T7 commits: 48755a4 + a65efd6.
+- T8a done (commit `fix(knowledge): calibrate retrieval score threshold
+  for e5`): real-model measurements showed relevant Spanish pairs at
+  0.84–0.87, wrong passages 0.78–0.80, unrelated ≤0.76, so the 0.3 floor
+  filtered nothing. Default `retrieval_min_score` = 0.82 (model-specific,
+  documented). Hashing-based tests already set their own floor (API
+  conftest 0.05, `open_stack` 0.05). Gated tests extended: the real model
+  ranks the relevant passage first and an unrelated query returns an empty
+  `RetrievalResult` through ingestion + Qdrant on tmp_path under the
+  default floor; `AGORA_TEST_MODELS_DIR` selects the model cache. Gated
+  run (local files only, offline): 2 passed (relevant 0.844, wrong
+  0.802/0.788, unrelated ≤0.752). Checks: pytest 424 passed / 2 skipped,
+  ruff, format, mypy clean.
+- T8b done (commit `test: cover phase 2 grounding scenarios end to end`):
+  multi-round (2 rounds, 3 parties) documentary debate over REST + WS,
+  injected-instructions document traced ingestion -> retrieval -> escaped
+  prompt block with only valid citations, suite-wide autouse guard
+  (`tests/conftest.py`) refusing non-loopback sockets and real model loads
+  unless `AGORA_RUN_MODEL_TESTS=1`, guard tests. Manual smoke with the real
+  model + FakeLLM: first upload (model load from cache + 1 chunk) 4.38 s,
+  1 chunk 33 ms, 7 chunks 261 ms, retrieval 19–44 ms (avg 25 ms), 6/6
+  interventions supported with citations, RSS 1.15 GB -> 1.27 GB. Checks:
+  pytest 431 passed / 2 skipped, ruff, format, mypy clean.
+- T8c done (commit `docs: document phase 2 local rag`): README (modes,
+  documentary run, document management, Phase 2 settings, `.env.example`
+  lines for the user to append), architecture (knowledge pipeline,
+  consistency/ordering, embedding space + stale, source policy, retrieval
+  + threshold calibration, grounded speak node, migration 6, API, model
+  resources, limitations). T8a = fdeefee, T8b = 4bb5400.
+
+## Acceptance checklist
+
+The brief's Definition of done is not copied in this document; items are
+mapped from its Objective and Scope.
+
+- [x] 1. Local ingestion of PDF/TXT/MD/DOCX — `test_ingests_supported_formats`,
+  `test_upload_each_format_and_list`.
+- [x] 2. Local embeddings, no external API — `SentenceTransformerEmbedder`,
+  gated real-model tests, `test_real_model_is_never_loaded_in_default_runs`.
+- [x] 3. Persistent Qdrant index — `test_index_persists_after_reopening_the_client`,
+  `test_restart_keeps_documents_searchable_without_reembedding`.
+- [x] 4. LLM-independent retrieval with filters, threshold, budget —
+  `tests/knowledge/test_retrieval.py`, calibrated floor 0.82 (T8a).
+- [x] 5. Documentary debate mode — `test_multi_round_documentary_debate_end_to_end`,
+  `test_contradictory_programs_are_cited_across_parties`.
+- [x] 6. Validated, persisted citations — `test_fabricated_markers_are_recorded_not_cited`,
+  `test_citations_survive_a_restart`.
+- [x] 7. Citations displayed in the UI — T7 vitest (120 passed).
+- [x] 8. Source access local-only, web search rejected —
+  `test_factories_refuse_non_local_adapters`, `test_policy_rejects_web_search`.
+- [x] 9. Required scenario tests present — see T8b coverage map in the
+  final report (contradictory, insufficient info, no results, conflicting
+  parties, duplicates, modified, no page, fabricated, injection,
+  empty/corrupted, restart, simulation unchanged).
+- [x] 10. All checks clean — pytest 431 passed / 2 skipped, ruff, format,
+  mypy, vitest 120, tsc, oxlint.
+- [x] 11. Docs — README, `docs/architecture.md` (knowledge, model,
+  limitations).
+
 ## Next step
 
-T8 (docs + end-to-end): README/architecture/model docs, grounded FakeLLM
-debate e2e, restart persistence.
+Stop: Phase 2 complete; Phase 3 requires explicit authorization.
