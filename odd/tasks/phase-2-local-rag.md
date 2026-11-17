@@ -102,7 +102,7 @@ interrupted debates, history browser.
 - [x] **T3 Embeddings + Qdrant index** — sentence-transformers adapter,
   hashing test embedder, embedding space, Qdrant local index with
   filters. Route: delegated.
-- [ ] **T4 Ingestion + retrieval services + source policy** — dedupe,
+- [x] **T4 Ingestion + retrieval services + source policy** — dedupe,
   reindex, removal, stale detection, retrieval budget, local-only
   enforcement. Route: delegated.
 - [ ] **T5 API: document routes, config, wiring** — upload/list/reindex/
@@ -160,7 +160,23 @@ npx tsc -b && npx oxlint`.
   Real-model test skipped unless `AGORA_RUN_MODEL_TESTS=1`. Checks: pytest
   326 passed / 1 skipped, ruff check clean, ruff format clean, mypy clean
   (137 files).
+- T3 commit: 91dd485.
+- T4 done (commit `feat(knowledge): add ingestion and retrieval
+  services`): `IngestionService` (ingest/reindex/remove/
+  reconcile_embedding_space, asyncio.Lock, read-only managed copies,
+  Spanish `ERROR_MESSAGES`), `RetrievalService` (`retrieve`, `search` ->
+  `RetrievalReport` with latency/top_score), `LocalSourcePolicy` +
+  `build_retrieval_service` / `build_ingestion_service`,
+  `ExternalSourceDisabledError`, `ManagedCopyMissingError`, settings
+  `web_search_enabled` (True rejected) and budget >= chunk_size check.
+  Choices: unsupported extension and oversize uploads are rejected before
+  anything is stored (no row: there is no format to record); duplicates
+  also consider `stale` rows; a failed new version clears the previous
+  points too so the index matches the `failed` row; points of an old
+  embedding space stay in its unused collection. Checks: pytest 362
+  passed / 1 skipped, ruff check clean, ruff format clean, mypy clean
+  (144 files).
 
 ## Next step
 
-T4.
+T5.

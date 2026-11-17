@@ -99,3 +99,14 @@ def test_chunk_overlap_must_be_smaller_than_size() -> None:
 def test_unknown_embedding_backend_is_rejected() -> None:
   with pytest.raises(ValueError):
     Settings(_env_file=None, embedding_backend='openai')  # type: ignore[arg-type]
+
+
+def test_web_search_cannot_be_enabled() -> None:
+  assert Settings(_env_file=None).web_search_enabled is False
+  with pytest.raises(ValueError, match='web search'):
+    Settings(_env_file=None, web_search_enabled=True)
+
+
+def test_context_budget_must_fit_one_chunk() -> None:
+  with pytest.raises(ValueError, match='retrieval_max_context_chars'):
+    Settings(_env_file=None, chunk_size=1000, retrieval_max_context_chars=500)

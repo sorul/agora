@@ -49,3 +49,12 @@ class DuplicateDocumentError(ValueError):
   def __init__(self, duplicate_of: str) -> None:
     super().__init__(f'content already stored as document {duplicate_of}')
     self.duplicate_of = duplicate_of
+
+
+class ManagedCopyMissingError(LookupError):
+  """The managed copy of a stored document is gone; upload it again."""
+
+
+class ExternalSourceDisabledError(PermissionError):
+  """Web search or another non-local source was requested; only the local
+  corpus may be used in this phase."""

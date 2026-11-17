@@ -63,11 +63,20 @@ class Settings(BaseSettings):
   retrieval_top_k: Annotated[int, Field(ge=1, le=50)] = 6
   retrieval_min_score: Annotated[float, Field(ge=-1, le=1)] = 0.3
   retrieval_max_context_chars: Annotated[int, Field(ge=1)] = 4000
+  # Only the local corpus is consulted; web search does not exist yet.
+  web_search_enabled: bool = False
 
   @model_validator(mode='after')
-  def _check_chunking(self) -> Self:
+  def _check_knowledge(self) -> Self:
     if self.chunk_overlap >= self.chunk_size:
       raise ValueError('chunk_overlap must be smaller than chunk_size')
+    if self.retrieval_max_context_chars < self.chunk_size:
+      # Otherwise a single full chunk could never fit the context budget.
+      raise ValueError(
+        'retrieval_max_context_chars must be at least chunk_size'
+      )
+    if self.web_search_enabled:
+      raise ValueError('web search is not implemented in this phase')
     return self
 
   @property
