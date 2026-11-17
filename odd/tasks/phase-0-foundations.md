@@ -49,7 +49,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
 - [x] T1 Tooling and configuration: Poetry deps, ruff/mypy/pytest config,
       `.gitignore`, `.env.example`, `agora.config` settings + tests.
 - [x] T2 Domain models (debate, personas, verification, billing) + tests.
-- [ ] T3 LLM port (`complete`, `stream`) + `FakeLLM` adapter + tests.
+- [x] T3 LLM port (`complete`, `stream`) + `FakeLLM` adapter + tests.
 - [ ] T4 SQLite persistence: connection, migrations, debate repository +
       tests.
 - [ ] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
@@ -86,7 +86,11 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
   missing); GREEN `pytest -q` -> 28 passed; `ruff check` clean; `mypy` ->
   no issues in 20 files. Added `agora.shared.types` (NonEmptyStr,
   UtcDatetime normalized to UTC, utc_now) as a tiny shared kernel.
+- T2 commit: `f2cd6ae`.
+- T3 (delegated writer): RED `pytest tests/llm` -> collection error;
+  GREEN `pytest -q` -> 37 passed; `ruff check` clean; `mypy` -> no issues
+  (includes `client: LLMClient = FakeLLM(...)` structural check).
 
 ## Next step
 
-T3 LLM port and FakeLLM.
+T4 SQLite persistence.
