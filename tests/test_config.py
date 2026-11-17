@@ -63,3 +63,39 @@ def test_price_overrides_from_environment(
   assert settings.price_overrides_usd_per_1k_tokens == {
     'openai/x': (Decimal('0.001'), Decimal('0.002'))
   }
+
+
+def test_knowledge_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+  monkeypatch.delenv('AGORA_DATA_DIR', raising=False)
+
+  settings = Settings(_env_file=None)
+
+  assert settings.embedding_model == 'intfloat/multilingual-e5-small'
+  assert settings.embedding_backend == 'sentence_transformers'
+  assert settings.embedding_local_files_only is False
+  assert settings.embedding_device == 'cpu'
+  assert settings.embedding_batch_size == 32
+  assert settings.chunk_size == 1000
+  assert settings.chunk_overlap == 150
+  assert settings.retrieval_top_k == 6
+  assert settings.retrieval_min_score == 0.3
+  assert settings.retrieval_max_context_chars == 4000
+  assert settings.max_upload_bytes == 20 * 1024 * 1024
+
+
+def test_knowledge_paths_live_under_data_dir(tmp_path: Path) -> None:
+  settings = Settings(_env_file=None, data_dir=tmp_path)
+
+  assert settings.models_dir == tmp_path / 'models'
+  assert settings.qdrant_path == tmp_path / 'qdrant'
+  assert settings.documents_dir == tmp_path / 'documents'
+
+
+def test_chunk_overlap_must_be_smaller_than_size() -> None:
+  with pytest.raises(ValueError, match='chunk_overlap'):
+    Settings(_env_file=None, chunk_size=200, chunk_overlap=200)
+
+
+def test_unknown_embedding_backend_is_rejected() -> None:
+  with pytest.raises(ValueError):
+    Settings(_env_file=None, embedding_backend='openai')  # type: ignore[arg-type]

@@ -99,7 +99,7 @@ interrupted debates, history browser.
   (writer trigger: several non-trivial new files).
 - [x] **T2 SQLite: documents, citations, mode, diagnostics** — migration 6,
   document repository, retrieval log repository. Route: delegated.
-- [ ] **T3 Embeddings + Qdrant index** — sentence-transformers adapter,
+- [x] **T3 Embeddings + Qdrant index** — sentence-transformers adapter,
   hashing test embedder, embedding space, Qdrant local index with
   filters. Route: delegated.
 - [ ] **T4 Ingestion + retrieval services + source policy** — dedupe,
@@ -148,7 +148,19 @@ npx tsc -b && npx oxlint`.
   `config` JSON (no column). Intervention citation read/write deferred to
   T6. Checks: pytest 304 passed, ruff check clean, ruff format clean, mypy
   clean (130 files).
+- T2 commit: a98993d.
+- T3 done (commit `feat(knowledge): add local embeddings and qdrant
+  index`): knowledge settings (embedding backend/model/device/batch,
+  chunking, retrieval budget, upload limit, `models_dir`, `qdrant_path`,
+  `documents_dir`), `SentenceTransformerEmbedder` (lazy, thread-safe, E5
+  prefixes, injectable model factory), `HashingEmbedder` (accent-folded
+  bag of words with Spanish stopwords), `embedding_space_id`,
+  `build_embedder`, `QdrantVectorIndex` + `open_qdrant_client`. Payload
+  indexes are not created: Qdrant local mode ignores them and warns.
+  Real-model test skipped unless `AGORA_RUN_MODEL_TESTS=1`. Checks: pytest
+  326 passed / 1 skipped, ruff check clean, ruff format clean, mypy clean
+  (137 files).
 
 ## Next step
 
-T3.
+T4.
