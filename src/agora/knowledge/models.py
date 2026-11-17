@@ -14,6 +14,20 @@ NonNegativeInt = Annotated[int, Field(ge=0)]
 CITATION_EXCERPT_MAX_CHARS = 300
 """Upper bound of a citation excerpt; callers shorten passages to fit."""
 
+
+def citation_excerpt(text: str, limit: int = CITATION_EXCERPT_MAX_CHARS) -> str:
+  """`text` with collapsed whitespace, cut at a word boundary to fit
+  `limit` characters (an ellipsis marks the cut)."""
+  collapsed = ' '.join(text.split())
+  if len(collapsed) <= limit:
+    return collapsed
+  cut = collapsed[: limit - 1]
+  space = cut.rfind(' ')
+  if space > 0:
+    cut = cut[:space]
+  return cut.rstrip() + '…'
+
+
 SourceType = Literal['party_program', 'reference']
 """`party_program` holds a party's declared positions; `reference` holds
 neutral background material."""

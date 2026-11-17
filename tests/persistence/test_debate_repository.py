@@ -13,6 +13,7 @@ from agora.debate.models import (
   Debate,
   DebateConfig,
   DebateStatus,
+  EvidenceStatus,
   Intervention,
   InterventionKind,
 )
@@ -200,3 +201,87 @@ async def test_round_trips_the_truncated_flag(
 
   assert await repository.list_interventions('debate-1') == [cut, whole]
   assert [i.truncated for i in [cut, whole]] == [True, False]
+
+
+async def test_citations_live_in_their_table_and_keep_order(
+  repository: SqliteDebateRepository, conn: aiosqlite.Connection
+) -> None:
+  await repository.add(make_debate())
+  second = Citation(
+    document_id='doc-2',
+    chunk_id='doc-2:0003',
+    filename='ufs.md',
+    excerpt='Alquiler social',
+  )
+  grounded = make_intervention(
+    1,
+    citations=(*make_intervention(1).citations, second),
+    evidence_status=EvidenceStatus.SUPPORTED,
+    invalid_citation_markers=('[F9]',),
+  )
+
+  await repository.append_intervention(grounded)
+
+  assert await repository.list_interventions('debate-1') == [grounded]
+  async with conn.execute(
+    'SELECT citations, evidence_status, invalid_citation_markers'
+    ' FROM interventions'
+  ) as cursor:
+    assert await cursor.fetchone() == ('[]', 'supported', '["[F9]"]')
+  async with conn.execute(
+    'SELECT position, chunk_id FROM intervention_citations ORDER BY position'
+  ) as cursor:
+    rows = [tuple(row) for row in await cursor.fetchall()]
+  assert rows == [(0, 'doc-1:0000'), (1, 'doc-2:0003')]
+
+
+async def test_simulation_intervention_has_no_evidence_status(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+  plain = make_intervention(1, citations=())
+
+  await repository.append_intervention(plain)
+
+  [stored] = await repository.list_interventions('debate-1')
+  assert stored.evidence_status is None
+  assert stored.invalid_citation_markers == ()
+  assert stored.citations == ()
+
+
+async def test_reads_legacy_json_citations_when_the_table_has_none(
+  repository: SqliteDebateRepository, conn: aiosqlite.Connection
+) -> None:
+  await repository.add(make_debate())
+  legacy = make_intervention(1)
+  await repository.append_intervention(make_intervention(1, citations=()))
+  await conn.execute(
+    'UPDATE interventions SET citations = ? WHERE id = ?',
+    (
+      '[{"document_id": "doc-1", "chunk_id": "doc-1:0000",'
+      ' "filename": "pfn.pdf", "page": 12, "section": "Vivienda",'
+      ' "excerpt": "Parque público"}]',
+      legacy.id,
+    ),
+  )
+  await conn.commit()
+
+  [stored] = await repository.list_interventions('debate-1')
+  assert stored.citations == legacy.citations
+
+
+async def test_failed_citation_insert_rolls_back_the_intervention(
+  repository: SqliteDebateRepository, conn: aiosqlite.Connection
+) -> None:
+  await repository.add(make_debate())
+  await conn.execute(
+    'CREATE TRIGGER no_citations BEFORE INSERT ON intervention_citations'
+    " BEGIN SELECT RAISE(ABORT, 'boom'); END"
+  )
+  await conn.commit()
+
+  # A trigger abort surfaces as a constraint error.
+  with pytest.raises((aiosqlite.Error, DuplicateInterventionError)):
+    await repository.append_intervention(make_intervention(1))
+
+  assert await repository.list_interventions('debate-1') == []

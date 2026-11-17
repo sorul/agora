@@ -205,6 +205,21 @@ npx tsc -b && npx oxlint`.
   the create never returned). Checks: pytest 378 passed / 1 skipped,
   ruff check clean, ruff format clean, mypy clean (147 files).
 
+- T5b commit: 20ee26b.
+- T6 part 1 (commit `feat(debate): persist citations and evidence
+  status`): `GroundingMode` gains `documentary` (`GROUNDING_MODES`),
+  `EvidenceStatus` (supported/unsupported/no_evidence), `Intervention.
+  evidence_status` (None in simulation) and `invalid_citation_markers`;
+  `citation_excerpt` (word-boundary cut, ≤300 chars). Persistence
+  decision: `intervention_citations` is canonical, written in the same
+  transaction as the intervention (any failure rolls both back); new rows
+  keep `'[]'` in the legacy JSON column; reads fall back to the legacy
+  JSON only when the table has no row for that intervention.
+  `InterventionOut` exposes `evidence_status` and
+  `invalid_citation_markers`. Checks: pytest 385 passed / 1 skipped, ruff
+  check clean, ruff format clean, mypy clean (147 files).
+
 ## Next step
 
-T6.
+T6 part 2: retrieval in the speak node, documentary prompts, citation
+validation, API mode validation, FakeLLM grounded responder, tests.

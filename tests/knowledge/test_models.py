@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from agora.knowledge.models import (
+  CITATION_EXCERPT_MAX_CHARS,
   Chunk,
   Citation,
   Document,
@@ -10,6 +11,7 @@ from agora.knowledge.models import (
   RetrievalResult,
   RetrievedPassage,
   chunk_id_for,
+  citation_excerpt,
   content_hash,
   document_id_for,
 )
@@ -111,3 +113,17 @@ def test_retrieval_result_empty_flag_follows_passages() -> None:
   assert RetrievalResult(passages=(passage,)).empty is False
   with pytest.raises(ValidationError):
     RetrievalResult(passages=(passage,), empty=True)
+
+
+def test_citation_excerpt_keeps_short_text_and_collapses_spaces() -> None:
+  assert citation_excerpt('  Vivienda\n pública  ') == 'Vivienda pública'
+
+
+def test_citation_excerpt_cuts_at_a_word_boundary() -> None:
+  text = ' '.join(['palabra'] * 100)
+
+  excerpt = citation_excerpt(text, limit=50)
+
+  assert len(excerpt) <= 50
+  assert excerpt.endswith('palabra…')
+  assert len(citation_excerpt(text)) <= CITATION_EXCERPT_MAX_CHARS

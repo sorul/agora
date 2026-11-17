@@ -47,7 +47,7 @@ def test_debate_config_defaults() -> None:
     ('max_interventions_per_round', 0),
     ('max_words_per_intervention', 19),
     ('max_words_per_intervention', 2001),
-    ('grounding_mode', 'documentary'),
+    ('grounding_mode', 'documental'),
     ('memory_recent_interventions', 0),
     ('max_cost_eur', Decimal('0')),
     ('max_cost_eur', Decimal('-1')),
@@ -178,3 +178,9 @@ def test_round_defaults_and_validation() -> None:
   }
   with pytest.raises(ValidationError):
     Round(debate_id='debate-1', number=0)
+
+
+def test_debate_config_accepts_documentary_mode() -> None:
+  assert DebateConfig(grounding_mode='documentary').grounding_mode == (
+    'documentary'
+  )

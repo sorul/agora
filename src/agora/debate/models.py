@@ -29,9 +29,25 @@ class InterventionKind(StrEnum):
   MODERATOR = 'moderator'
 
 
-GroundingMode = Literal['simulation']
+GroundingMode = Literal['simulation', 'documentary']
 """How interventions are grounded. `simulation` means no documentary
-verification and no citations; Phase 2 adds a documentary mode."""
+verification and no citations. `documentary` retrieves local passages
+before every intervention and validates the `[Fn]` markers it cites."""
+
+GROUNDING_MODES: tuple[GroundingMode, ...] = ('simulation', 'documentary')
+
+
+class EvidenceStatus(StrEnum):
+  """Grounding outcome of a documentary intervention.
+
+  `supported`: at least one valid citation. `unsupported`: passages were
+  retrieved but none was validly cited. `no_evidence`: nothing was
+  retrieved (or retrieval was unavailable) for that turn.
+  """
+
+  SUPPORTED = 'supported'
+  UNSUPPORTED = 'unsupported'
+  NO_EVIDENCE = 'no_evidence'
 
 
 class DebateConfig(BaseModel):
@@ -111,6 +127,9 @@ class Intervention(BaseModel):
   `truncated` is true when the generated text was cut at the debate's
   word limit. `event_seq` is the `seq` of the `intervention.completed`
   event that announced it (`None` for older rows or before announcing).
+  `evidence_status` is `None` in simulation mode. `citations` holds only
+  markers validated against the passages retrieved for that turn;
+  `invalid_citation_markers` keeps the others verbatim (e.g. `'[F9]'`).
   """
 
   model_config = ConfigDict(frozen=True)
@@ -124,6 +143,8 @@ class Intervention(BaseModel):
   content: str
   addressed_to: tuple[str, ...] = ()
   citations: tuple[Citation, ...] = ()
+  evidence_status: EvidenceStatus | None = None
+  invalid_citation_markers: tuple[str, ...] = ()
   truncated: bool = False
   event_seq: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)

@@ -186,7 +186,11 @@ class CitationOut(_Out):
 class InterventionOut(_Out):
   """Same fields as the `intervention.completed` event payload, plus
   `event_seq`: the `seq` of that event (the envelope's `seq`), `None` for
-  older rows or an intervention not announced yet."""
+  older rows or an intervention not announced yet.
+
+  `evidence_status` is `None` in simulation mode, else `supported`,
+  `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
+  markers that matched no passage retrieved for that turn."""
 
   id: str
   debate_id: str
@@ -197,6 +201,8 @@ class InterventionOut(_Out):
   content: str
   addressed_to: list[str]
   citations: list[CitationOut]
+  evidence_status: str | None = None
+  invalid_citation_markers: list[str] = Field(default_factory=list)
   created_at: datetime
   truncated: bool = False
   event_seq: int | None = None
