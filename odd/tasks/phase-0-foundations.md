@@ -50,7 +50,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
       `.gitignore`, `.env.example`, `agora.config` settings + tests.
 - [x] T2 Domain models (debate, personas, verification, billing) + tests.
 - [x] T3 LLM port (`complete`, `stream`) + `FakeLLM` adapter + tests.
-- [ ] T4 SQLite persistence: connection, migrations, debate repository +
+- [x] T4 SQLite persistence: connection, migrations, debate repository +
       tests.
 - [ ] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
       tests (state recovered by thread id).
@@ -90,7 +90,13 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
 - T3 (delegated writer): RED `pytest tests/llm` -> collection error;
   GREEN `pytest -q` -> 37 passed; `ruff check` clean; `mypy` -> no issues
   (includes `client: LLMClient = FakeLLM(...)` structural check).
+- T3 commit: `dbb16f8`.
+- T4 (delegated writer): RED `pytest tests/persistence` -> 2 collection
+  errors; GREEN `pytest -q` -> 47 passed; `ruff check` clean; `mypy` -> no
+  issues in 34 files. Integrity errors are translated to port-level
+  `DebateNotFoundError` / `DuplicateInterventionError`
+  (`agora/debate/errors.py`) so sqlite3 never leaks past the adapter.
 
 ## Next step
 
-T4 SQLite persistence.
+T5 LangGraph graph with SQLite checkpointer.
