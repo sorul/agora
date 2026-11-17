@@ -197,3 +197,17 @@ def test_existing_collection_with_other_dimension_is_rejected(
 
   with pytest.raises(ValueError, match='dimension'):
     QdrantVectorIndex(client, EMBEDDER.space_id, 128)
+
+
+def test_get_chunk_returns_stored_chunk_or_none(client: QdrantClient) -> None:
+  index = _index(client)
+  _add(index, _document('doc-a'), 'uno', 'dos')
+
+  chunk = index.get_chunk('doc-a:0001')
+
+  assert chunk is not None
+  assert chunk.document_id == 'doc-a'
+  assert chunk.text == 'dos'
+  assert chunk.page == 2
+  assert chunk.section is None
+  assert index.get_chunk('doc-a:0009') is None

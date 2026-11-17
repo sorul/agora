@@ -95,6 +95,10 @@ class VectorIndex(Protocol):
     """Best matches first."""
     ...
 
+  def get_chunk(self, chunk_id: str) -> Chunk | None:
+    """The stored chunk with this id, or `None`."""
+    ...
+
   def count(self, document_id: str | None = None) -> int: ...
 
 

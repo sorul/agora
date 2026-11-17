@@ -58,3 +58,8 @@ class ManagedCopyMissingError(LookupError):
 class ExternalSourceDisabledError(PermissionError):
   """Web search or another non-local source was requested; only the local
   corpus may be used in this phase."""
+
+
+class KnowledgeUnavailableError(RuntimeError):
+  """The local knowledge stack (embedding model or vector index) could not
+  be initialized, e.g. the model is not cached and downloads are off."""

@@ -111,6 +111,16 @@ class QdrantVectorIndex:
       _to_passage(point.payload or {}, point.score) for point in response.points
     ]
 
+  def get_chunk(self, chunk_id: str) -> Chunk | None:
+    points = self._client.retrieve(
+      self._collection,
+      ids=[point_id_for(self._space_id, chunk_id)],
+      with_payload=True,
+    )
+    if not points:
+      return None
+    return _to_chunk(points[0].payload or {})
+
   def count(self, document_id: str | None = None) -> int:
     count_filter = (
       None if document_id is None else _match('document_id', [document_id])
@@ -190,16 +200,20 @@ def _to_filter(filters: RetrievalFilters | None) -> models.Filter | None:
   return models.Filter(must=conditions) if conditions else None
 
 
+def _to_chunk(payload: dict[str, Any]) -> Chunk:
+  return Chunk(
+    chunk_id=payload['chunk_id'],
+    document_id=payload['document_id'],
+    index=payload['index'],
+    text=payload['text'],
+    page=payload.get('page'),
+    section=payload.get('section'),
+  )
+
+
 def _to_passage(payload: dict[str, Any], score: float) -> RetrievedPassage:
   return RetrievedPassage(
-    chunk=Chunk(
-      chunk_id=payload['chunk_id'],
-      document_id=payload['document_id'],
-      index=payload['index'],
-      text=payload['text'],
-      page=payload.get('page'),
-      section=payload.get('section'),
-    ),
+    chunk=_to_chunk(payload),
     score=score,
     filename=payload['filename'],
     party_id=payload.get('party_id'),

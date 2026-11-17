@@ -21,6 +21,13 @@ from agora.billing.models import (
   format_eur,
 )
 from agora.debate.models import Debate, DebateConfig, Intervention, Round
+from agora.knowledge.ingestion import IngestionAction
+from agora.knowledge.models import (
+  Chunk,
+  Citation,
+  Document,
+  DocumentStatus,
+)
 from agora.personas.models import Participant
 
 
@@ -161,6 +168,21 @@ class RoundOut(_Out):
     )
 
 
+class CitationOut(_Out):
+  """A validated reference from an intervention to a local passage."""
+
+  document_id: str
+  chunk_id: str
+  filename: str
+  page: int | None
+  section: str | None
+  excerpt: str
+
+  @classmethod
+  def of(cls, citation: Citation) -> 'CitationOut':
+    return cls.model_validate(citation.model_dump(mode='json'))
+
+
 class InterventionOut(_Out):
   """Same fields as the `intervention.completed` event payload, plus
   `event_seq`: the `seq` of that event (the envelope's `seq`), `None` for
@@ -174,7 +196,7 @@ class InterventionOut(_Out):
   kind: str
   content: str
   addressed_to: list[str]
-  citations: list[dict[str, Any]]
+  citations: list[CitationOut]
   created_at: datetime
   truncated: bool = False
   event_seq: int | None = None
@@ -223,3 +245,76 @@ class DebateDetailOut(_Out):
   rounds: list[RoundOut]
   interventions: list[InterventionOut]
   costs: CostsOut
+
+
+class DocumentOut(_Out):
+  """A stored document. `stale` documents were indexed with another
+  embedding model and are not searchable until reindexed."""
+
+  id: str
+  filename: str
+  party_id: str | None
+  source_type: str
+  format: str
+  status: str
+  stale: bool
+  error_code: str | None
+  error_message: str | None
+  page_count: int | None
+  chunk_count: int
+  embedding_space: str | None
+  ingested_at: datetime
+  updated_at: datetime
+
+  @classmethod
+  def of(cls, document: Document) -> 'DocumentOut':
+    return cls(
+      id=document.id,
+      filename=document.filename,
+      party_id=document.party_id,
+      source_type=document.source_type,
+      format=document.format.value,
+      status=document.status.value,
+      stale=document.status is DocumentStatus.STALE,
+      error_code=(
+        None if document.error_code is None else document.error_code.value
+      ),
+      error_message=document.error_message,
+      page_count=document.page_count,
+      chunk_count=document.chunk_count,
+      embedding_space=document.embedding_space,
+      ingested_at=document.ingested_at,
+      updated_at=document.updated_at,
+    )
+
+
+class DocumentIngestOut(_Out):
+  """`action` is `created`, `updated`, `unchanged` or `failed` (the
+  failure is persisted on the document with its code and message)."""
+
+  action: IngestionAction
+  document: DocumentOut
+
+
+class ChunkOut(_Out):
+  """The passage behind a citation, as stored in the local index."""
+
+  document_id: str
+  chunk_id: str
+  filename: str
+  index: int
+  page: int | None
+  section: str | None
+  text: str
+
+  @classmethod
+  def of(cls, chunk: Chunk, filename: str) -> 'ChunkOut':
+    return cls(
+      document_id=chunk.document_id,
+      chunk_id=chunk.chunk_id,
+      filename=filename,
+      index=chunk.index,
+      page=chunk.page,
+      section=chunk.section,
+      text=chunk.text,
+    )

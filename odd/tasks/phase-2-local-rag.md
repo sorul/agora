@@ -105,7 +105,7 @@ interrupted debates, history browser.
 - [x] **T4 Ingestion + retrieval services + source policy** — dedupe,
   reindex, removal, stale detection, retrieval budget, local-only
   enforcement. Route: delegated.
-- [ ] **T5 API: document routes, config, wiring** — upload/list/reindex/
+- [x] **T5 API: document routes, config, wiring** — upload/list/reindex/
   delete/passages endpoints, settings, lifespan wiring. Route: delegated.
 - [ ] **T6 Grounded debate orchestration** — mode, prompts, retrieval in
   speak node, citation parsing/validation, persistence, events, FakeLLM
@@ -176,7 +176,24 @@ npx tsc -b && npx oxlint`.
   embedding space stay in its unused collection. Checks: pytest 362
   passed / 1 skipped, ruff check clean, ruff format clean, mypy clean
   (144 files).
+- T4 commit: 262557f.
+- T5 done (commit `feat(api): add local document management endpoints`):
+  `KnowledgeRuntime` (lazy build under an asyncio.Lock, reconciles the
+  embedding space on first build, failed builds not cached ->
+  `KnowledgeUnavailableError` -> 503, `close()` releases Qdrant;
+  `await runtime.retrieval()` for T6), on `app.state.knowledge`.
+  Repository choice: the runtime gets a `SqliteDocumentRepository` on the
+  shared connection plus the app write lock and runs every mutation under
+  it (an upload therefore blocks debate creation while it embeds).
+  Routes `/api/documents`: list (SQLite only, never builds the runtime),
+  upload (201 created/updated, 200 unchanged/failed, 409 duplicate with
+  `duplicate_of`, 413, 415, 422 unknown party/nameless file, 503),
+  reindex (200, 404, 410 missing copy), delete (204, 404), chunk passage
+  (`VectorIndex.get_chunk`, 404). Filenames reduced to the basename.
+  `CitationOut` types `InterventionOut.citations`. API tests use the
+  hashing backend. Checks: pytest 377 passed / 1 skipped, ruff check
+  clean, ruff format clean, mypy clean (147 files).
 
 ## Next step
 
-T5.
+T6.

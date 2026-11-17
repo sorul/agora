@@ -10,8 +10,13 @@ from agora.config import Settings
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
+  # Hashing embedder: no test ever loads or downloads a real model.
   return Settings(
-    _env_file=None, data_dir=tmp_path / 'data', fake_stream_delay_seconds=0.0
+    _env_file=None,
+    data_dir=tmp_path / 'data',
+    fake_stream_delay_seconds=0.0,
+    embedding_backend='hashing',
+    retrieval_min_score=0.05,
   )
 
 
