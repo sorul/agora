@@ -57,7 +57,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
 - [x] T6 FastAPI app factory + `/api/health` + test.
 - [x] T7 Frontend: Vite + React + TS shell (Spanish UI), Vitest test,
       `tsc` check.
-- [ ] T8 Architecture documentation (`docs/architecture.md`).
+- [x] T8 Architecture documentation (`docs/architecture.md`).
 
 ## Acceptance criteria
 
@@ -117,7 +117,18 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
   as `lint`). Boilerplate assets/README/public removed. RED `vitest run`
   -> 1 failed file (template App); GREEN `npm test` -> 1 passed;
   `npm run typecheck` ok; `npm run build` ok; `npm run lint` exit 0.
+- T7 commit: `c5c8003`.
+- T8 (delegated writer): `docs/architecture.md` written (passive doc,
+  structural readback only; no RED applicable). Final verification:
+  `poetry check` All set; `ruff check .` All checks passed;
+  `ruff format --check .` 50 files already formatted; `mypy` no issues in
+  47 files; `pytest -q` 51 passed; uvicorn + `curl /api/health` ->
+  `{"status":"ok"}` (T6); frontend typecheck ok, `npm test` 1 passed,
+  `npm run build` ok, `npm run lint` exit 0.
+- Pending: `.env.example` (writer permission settings deny `.env*`
+  paths). T8 commit hash recorded in git history (`docs:` commit).
 
 ## Next step
 
-T8 architecture documentation.
+Create `.env.example` (blocked for the writer), then user review of the
+Phase 0 branch; Phase 1 (LiteLLM adapter, cost gateway, WebSockets).
