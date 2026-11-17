@@ -31,9 +31,27 @@ const REASON_LABELS: Record<string, string> = {
   internal_error: 'Se produjo un error interno y el debate se detuvo.',
 }
 
+// Startup recovery records `server_crash`, optionally with a `:detail`
+// suffix (e.g. `server_crash:checkpoint_mismatch`).
+const CRASH_REASON_PREFIX = 'server_crash'
+const CRASH_LABEL =
+  'El debate se interrumpió por un cierre inesperado del servidor.'
+
+// Shown when an ended debate carries neither message nor reason, so the
+// outcome is never left unexplained.
+export const STATUS_EXPLANATIONS: Partial<Record<DebateStatus, string>> = {
+  paused: 'Debate en pausa.',
+  stopped: 'El debate se ha detenido.',
+  failed: 'El debate terminó con errores.',
+  interrupted: CRASH_LABEL,
+}
+
 export function reasonLabel(reason: string | null): string | null {
   if (reason === null) {
     return null
+  }
+  if (reason.startsWith(CRASH_REASON_PREFIX)) {
+    return CRASH_LABEL
   }
   return REASON_LABELS[reason] ?? `Motivo: ${reason}`
 }

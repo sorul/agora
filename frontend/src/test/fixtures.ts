@@ -63,6 +63,9 @@ export function detail(overrides: Partial<DebateDetail> = {}): DebateDetail {
       by_agent: {},
       max_cost_eur: '1',
       remaining_eur: '1',
+      actual_eur: '0',
+      estimated_eur: '0',
+      has_incomplete: false,
     },
     ...overrides,
   }
@@ -143,6 +146,8 @@ export function intervention(
     addressed_to: [],
     citations: [],
     created_at: '2026-11-17T10:01:00Z',
+    truncated: false,
+    event_seq: null,
     ...overrides,
   }
 }

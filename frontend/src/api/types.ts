@@ -82,13 +82,24 @@ export interface Intervention {
   addressed_to: string[]
   citations: Record<string, unknown>[]
   created_at: string
+  // Cut at `max_words_per_intervention` while streaming.
+  truncated: boolean
+  // `seq` of its `intervention.completed` event (REST/snapshot only).
+  event_seq?: number | null
 }
 
+// `total_eur` and `remaining_eur` count every recorded LLM call.
+// `actual_eur` is confirmed by provider usage; `estimated_eur` covers
+// calls without usage (estimated, interrupted or still pending).
 export interface Costs {
   total_eur: string
   by_agent: Record<string, string>
   max_cost_eur: string
   remaining_eur: string
+  actual_eur: string
+  estimated_eur: string
+  // Some call was interrupted (cancelled, failed or cut by a crash).
+  has_incomplete: boolean
 }
 
 export interface DebateDetail {

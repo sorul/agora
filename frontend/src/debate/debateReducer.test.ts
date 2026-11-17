@@ -158,6 +158,9 @@ describe('debateReducer', () => {
           by_agent: { 'p-alfa': '0.0123' },
           remaining_eur: '0.9877',
           max_cost_eur: '1',
+          actual_eur: '0.0123',
+          estimated_eur: '0',
+          has_incomplete: false,
         },
       },
       {
@@ -217,4 +220,54 @@ describe('debateReducer', () => {
     expect(after.live).toEqual({})
     expect(after.interventions.map((i) => i.content)).toEqual(['x y'])
   })
+
+  it('dismisses a noncritical error on request', () => {
+    const state = apply([snapshot(3), notRunning()])
+
+    const after = debateReducer(state, { type: 'dismissError' })
+
+    expect(after.error).toBeNull()
+    expect(after.cursor).toBe(3)
+  })
+
+  it('clears a noncritical error on the next status change', () => {
+    const state = apply([
+      snapshot(3),
+      notRunning(),
+      {
+        type: 'debate.status',
+        debate_id: DEBATE_ID,
+        intervention_id: null,
+        seq: 4,
+        payload: { status: 'running', reason: null, message: null },
+      },
+    ])
+
+    expect(state.error).toBeNull()
+  })
+
+  it('clears errors when a fresh snapshot arrives', () => {
+    const state = apply([snapshot(3), notRunning(), snapshot(9)])
+
+    expect(state.error).toBeNull()
+  })
+
+  it('keeps the truncated flag of a completed intervention', () => {
+    const state = apply([
+      snapshot(0),
+      completed(1, intervention('i-1', 'Uno dos', { truncated: true })),
+    ])
+
+    expect(state.interventions[0]?.truncated).toBe(true)
+  })
 })
+
+function notRunning(): ServerEvent {
+  return {
+    type: 'error',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq: null,
+    payload: { code: 'not_running', message: 'El debate no está en marcha.' },
+  }
+}

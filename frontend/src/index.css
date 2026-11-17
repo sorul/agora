@@ -184,3 +184,21 @@ button.secondary {
   content: '● ';
   color: var(--accent);
 }
+
+.alert p {
+  margin: 0 0 0.5rem;
+}
+
+.alert button.secondary {
+  margin-top: 0;
+}
+
+.cost-note,
+.truncated {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.cost-note {
+  margin: 0 0 0.5rem;
+}

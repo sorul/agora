@@ -1,6 +1,10 @@
 import { formatEur } from '../api/format.ts'
 import type { Costs, DebateStatus } from '../api/types.ts'
-import { STATUS_LABELS, reasonLabel } from '../debate/labels.ts'
+import {
+  STATUS_EXPLANATIONS,
+  STATUS_LABELS,
+  reasonLabel,
+} from '../debate/labels.ts'
 
 interface DebateStatusBarProps {
   status: DebateStatus
@@ -11,8 +15,17 @@ interface DebateStatusBarProps {
   costs: Costs | null
 }
 
-// Statuses whose reason is worth explaining to the moderator.
-const EXPLAINED: DebateStatus[] = ['paused', 'stopped', 'failed']
+// Statuses whose outcome is always explained to the moderator.
+const EXPLAINED: DebateStatus[] = ['paused', 'stopped', 'failed', 'interrupted']
+
+// Confirmed cost first; the estimated part is labelled, never merged in.
+function costText(costs: Costs): string {
+  const estimated =
+    Number(costs.estimated_eur) > 0
+      ? ` (estimado: ${formatEur(costs.estimated_eur)})`
+      : ''
+  return `${formatEur(costs.actual_eur)}${estimated} / ${formatEur(costs.max_cost_eur)}`
+}
 
 export function DebateStatusBar({
   status,
@@ -23,7 +36,7 @@ export function DebateStatusBar({
   costs,
 }: DebateStatusBarProps) {
   const explanation = EXPLAINED.includes(status)
-    ? (message ?? reasonLabel(reason))
+    ? (message ?? reasonLabel(reason) ?? STATUS_EXPLANATIONS[status] ?? null)
     : null
   return (
     <section className="status-bar" aria-label="Estado del debate">
@@ -40,13 +53,14 @@ export function DebateStatusBar({
         </div>
         <div>
           <dt>Coste acumulado / presupuesto</dt>
-          <dd>
-            {costs === null
-              ? '—'
-              : `${formatEur(costs.total_eur)} / ${formatEur(costs.max_cost_eur)}`}
-          </dd>
+          <dd>{costs === null ? '—' : costText(costs)}</dd>
         </div>
       </dl>
+      {costs?.has_incomplete && (
+        <p className="cost-note">
+          Incluye llamadas interrumpidas con coste estimado
+        </p>
+      )}
       {explanation && (
         <p className="status-reason" role="status">
           {explanation}

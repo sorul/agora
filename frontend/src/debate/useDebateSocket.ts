@@ -193,6 +193,15 @@ export function useDebateSocket(debateId: string) {
     }
   }, [send])
   const retry = useCallback(() => retryRef.current(), [])
+  const dismissError = useCallback(() => dispatch({ type: 'dismissError' }), [])
 
-  return { state, connection, reconnectAttempt, start, stop, retry }
+  return {
+    state,
+    connection,
+    reconnectAttempt,
+    start,
+    stop,
+    retry,
+    dismissError,
+  }
 }

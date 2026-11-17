@@ -65,7 +65,7 @@ paused/interrupted debates, budget extension, history browser, RAG.
 - [x] T3 Durable per-debate event sequence (hi/lo, migration).
 - [x] T4 Startup crash recovery (`interrupted` status).
 - [x] T5 Frontend auto-reconnect with bounded backoff + dedupe.
-- [ ] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
+- [x] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
       estimated-cost indicators).
 - [ ] T7 Docs update + `.env.example` blocker + full regression and
       FakeLLM end-to-end (incl. restart and stop).
@@ -191,8 +191,28 @@ T5–T7 (frontend, docs, e2e).
   (no reconnect, no `retry`, stale events applied, stop sent on the stale
   socket, `start` returned undefined). GREEN: 53 passed; typecheck and
   lint clean. Changed test: container "reconnects once after 1013" →
-  "reconnects with backoff and resyncs" (behavior change).
+  "reconnects with backoff and resyncs" (behavior change). Commit
+  `9c2afb0`.
+- T6 (WB, delegated direct): root cause — one `error` slot for every
+  kind of problem, never cleared except by a snapshot and never
+  dismissable; terminal states only explained when a reason/message
+  existed; no `interrupted`/`server_crash` text; cost showed `total_eur`
+  as if confirmed; `truncated` ignored. Fix: pure `debate/alerts.ts`
+  classifies `connection` (reconnecting/lost, `stop_not_sent`; not
+  dismissable, gone once a snapshot arrives), `blocking`
+  (`debate_not_found`; not dismissable) and `notice` (rejected commands;
+  'Cerrar' dispatches `dismissError`; also cleared by the next
+  `debate.status` or snapshot). Terminal states stay derived from the
+  status in the status bar, always explained (`STATUS_EXPLANATIONS`
+  fallback), never dismissable. `reasonLabel` matches `server_crash*` by
+  prefix. Costs: confirmed `actual_eur` first, `(estimado: …)` only when
+  `estimated_eur` > 0, note 'Incluye llamadas interrumpidas con coste
+  estimado' when `has_incomplete`. Truncated interventions show
+  'Intervención recortada al límite de palabras'. Types mirror the new
+  fields (`Costs.actual_eur/estimated_eur/has_incomplete`,
+  `Intervention.truncated/event_seq`). RED: 13 failing tests + missing
+  `alerts.ts` suite; GREEN: 80 passed; typecheck and lint clean.
 
 ## Next step
 
-WB: T6 then T7.
+WB: T7.

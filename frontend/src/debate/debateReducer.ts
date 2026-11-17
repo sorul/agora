@@ -6,6 +6,7 @@
 // - `intervention.cancelled` discards the partial text.
 // - `intervention.completed` replaces the live text with the persisted
 //   intervention.
+// - A snapshot or a status change clears the latest error.
 
 import type {
   Costs,
@@ -30,12 +31,15 @@ export interface DebateState {
   costs: Costs | null
   // Spanish explanation of the latest status change, when the server sent one.
   statusMessage: string | null
+  // Latest server or client error. Cleared by `dismissError`, by the next
+  // snapshot and by the next status change (see `alerts.ts`).
   error: { code: string; message: string } | null
 }
 
 export type DebateAction =
   | { type: 'event'; event: ServerEvent }
   | { type: 'error'; code: string; message: string }
+  | { type: 'dismissError' }
 
 export const initialDebateState: DebateState = {
   cursor: null,
@@ -56,6 +60,9 @@ export function debateReducer(
 ): DebateState {
   if (action.type === 'error') {
     return { ...state, error: { code: action.code, message: action.message } }
+  }
+  if (action.type === 'dismissError') {
+    return state.error === null ? state : { ...state, error: null }
   }
   const { event } = action
   if (event.type === 'error') {
@@ -102,6 +109,8 @@ function applyLive(
         ...state,
         debate: { ...state.debate, status, status_reason: reason },
         statusMessage: message,
+        // The debate moved on, so an earlier command error is stale.
+        error: null,
       }
     }
     case 'round.started': {

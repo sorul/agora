@@ -13,6 +13,9 @@ const costs = {
   by_agent: {},
   max_cost_eur: '1',
   remaining_eur: '0.9877',
+  actual_eur: '0.0123',
+  estimated_eur: '0',
+  has_incomplete: false,
 }
 
 describe('formatEur', () => {
@@ -91,6 +94,85 @@ describe('DebateStatusBar', () => {
   })
 })
 
+describe('DebateStatusBar phase 1.1', () => {
+  function bar(props: Partial<Parameters<typeof DebateStatusBar>[0]> = {}) {
+    render(
+      <DebateStatusBar
+        status="running"
+        reason={null}
+        message={null}
+        currentRound={1}
+        totalRounds={3}
+        costs={costs}
+        {...props}
+      />,
+    )
+  }
+
+  it('labels an interrupted debate and explains the crash', () => {
+    bar({ status: 'interrupted', reason: 'server_crash' })
+
+    expect(screen.getByText('Interrumpido')).toBeDefined()
+    expect(
+      screen.getByText(
+        'El debate se interrumpió por un cierre inesperado del servidor.',
+      ),
+    ).toBeDefined()
+  })
+
+  it('matches crash reasons by prefix', () => {
+    bar({ status: 'interrupted', reason: 'server_crash:checkpoint_mismatch' })
+
+    expect(screen.getByRole('status').textContent).toMatch(
+      /cierre inesperado del servidor/,
+    )
+  })
+
+  it.each([
+    ['failed', /terminó con errores/],
+    ['stopped', /se ha detenido/],
+    ['paused', /en pausa/i],
+    ['interrupted', /cierre inesperado/],
+  ] as const)('always explains a %s debate', (status, text) => {
+    bar({ status })
+
+    expect(screen.getByRole('status').textContent).toMatch(text)
+  })
+
+  it('separates the confirmed cost from the estimated one', () => {
+    bar({
+      costs: {
+        ...costs,
+        total_eur: '0.0163',
+        actual_eur: '0.0123',
+        estimated_eur: '0.0040',
+        remaining_eur: '0.9837',
+      },
+    })
+
+    expect(
+      screen.getByText('0,0123 € (estimado: 0,0040 €) / 1 €'),
+    ).toBeDefined()
+    expect(screen.queryByText(/llamadas interrumpidas/)).toBeNull()
+  })
+
+  it('notes interrupted calls whose cost is estimated', () => {
+    bar({
+      costs: {
+        ...costs,
+        actual_eur: '0',
+        estimated_eur: '0.0123',
+        has_incomplete: true,
+      },
+    })
+
+    expect(screen.getByText('0 € (estimado: 0,0123 €) / 1 €')).toBeDefined()
+    expect(
+      screen.getByText('Incluye llamadas interrumpidas con coste estimado'),
+    ).toBeDefined()
+  })
+})
+
 describe('StopButton', () => {
   it('is only rendered while the debate is running', () => {
     const onStop = vi.fn()
@@ -126,5 +208,25 @@ describe('InterventionCard', () => {
     expect(screen.getByText('Ronda 1 · Réplica')).toBeDefined()
     expect(screen.getByText('Se dirige a: PBE')).toBeDefined()
     expect(screen.getByText('Hablando…')).toBeDefined()
+    expect(screen.queryByText(/recortada/)).toBeNull()
+  })
+
+  it('flags an intervention cut at the word limit', () => {
+    render(
+      <InterventionCard
+        acronym="PAL"
+        displayName="Ana Alfa"
+        partyName="Partido Alfa"
+        roundNumber={1}
+        kind="opening"
+        content="Una dos tres"
+        mentions={[]}
+        truncated
+      />,
+    )
+
+    expect(
+      screen.getByText('Intervención recortada al límite de palabras'),
+    ).toBeDefined()
   })
 })

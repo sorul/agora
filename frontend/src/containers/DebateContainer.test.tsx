@@ -172,4 +172,95 @@ describe('DebateContainer', () => {
 
     expect(screen.getByRole('alert').textContent).toBe('El debate no existe.')
   })
+
+  it('lets the moderator dismiss a noncritical server error', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(running(0))
+    socket.receive({
+      type: 'error',
+      debate_id: DEBATE_ID,
+      intervention_id: null,
+      seq: null,
+      payload: { code: 'not_running', message: 'El debate no está en marcha.' },
+    })
+
+    expect(screen.getByRole('alert').textContent).toMatch(/no está en marcha/)
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps an unknown debate alert without a dismiss button', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive({
+      type: 'error',
+      debate_id: DEBATE_ID,
+      intervention_id: null,
+      seq: null,
+      payload: { code: 'debate_not_found', message: 'El debate no existe.' },
+    })
+    socket.serverClose(4404)
+
+    expect(screen.queryByRole('button', { name: 'Cerrar' })).toBeNull()
+  })
+
+  it('clears the connection alert only once the snapshot arrives', () => {
+    vi.useFakeTimers()
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const first = latestSocket()
+    first.open()
+    first.receive(running(0))
+    first.serverClose(1006)
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    const second = latestSocket()
+    second.open()
+
+    expect(screen.getByRole('alert').textContent).toMatch(/Reconectando/)
+
+    second.receive(running(4))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows a stop that could not be sent until the snapshot is back', () => {
+    vi.useFakeTimers()
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const first = latestSocket()
+    first.open()
+    first.receive(running(0))
+    first.serverClose(1006)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Detener debate' }))
+    expect(
+      screen.getAllByRole('alert').map((a) => a.textContent).join(' '),
+    ).toMatch(/No se pudo enviar la orden de detener/)
+
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    latestSocket().open()
+    latestSocket().receive(running(4))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('marks truncated interventions from the snapshot', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(
+      snapshot(4, {
+        debate: { ...detail().debate, status: 'finished' },
+        interventions: [intervention('i-1', 'Uno dos', { truncated: true })],
+      }),
+    )
+
+    expect(
+      screen.getByText('Intervención recortada al límite de palabras'),
+    ).toBeDefined()
+  })
 })

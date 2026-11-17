@@ -10,6 +10,7 @@ interface InterventionCardProps {
   content: string
   mentions: string[]
   streaming?: boolean
+  truncated?: boolean
 }
 
 export function InterventionCard({
@@ -21,6 +22,7 @@ export function InterventionCard({
   content,
   mentions,
   streaming = false,
+  truncated = false,
 }: InterventionCardProps) {
   return (
     <article className="intervention" aria-busy={streaming}>
@@ -37,6 +39,11 @@ export function InterventionCard({
           <span className="mentions">{`Se dirige a: ${mentions.join(', ')}`}</span>
         )}
         {streaming && <span className="streaming">Hablando…</span>}
+        {truncated && (
+          <span className="truncated">
+            Intervención recortada al límite de palabras
+          </span>
+        )}
       </footer>
     </article>
   )

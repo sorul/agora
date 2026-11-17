@@ -2,10 +2,8 @@ import { useEffect, useRef } from 'react'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { StopButton } from '../components/StopButton.tsx'
-import {
-  MAX_RECONNECT_ATTEMPTS,
-  useDebateSocket,
-} from '../debate/useDebateSocket.ts'
+import { debateAlerts } from '../debate/alerts.ts'
+import { useDebateSocket } from '../debate/useDebateSocket.ts'
 import { interventionViews } from '../debate/views.ts'
 
 interface DebateContainerProps {
@@ -13,8 +11,15 @@ interface DebateContainerProps {
 }
 
 export function DebateContainer({ debateId }: DebateContainerProps) {
-  const { state, connection, reconnectAttempt, start, stop, retry } =
-    useDebateSocket(debateId)
+  const {
+    state,
+    connection,
+    reconnectAttempt,
+    start,
+    stop,
+    retry,
+    dismissError,
+  } = useDebateSocket(debateId)
   const startSent = useRef(false)
   const status = state.debate?.status
 
@@ -26,13 +31,11 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     }
   }, [connection, status, start])
 
-  const connectionAlert =
-    connection === 'reconnecting'
-      ? `Se perdió la conexión con el servidor. Reconectando (intento ${reconnectAttempt} de ${MAX_RECONNECT_ATTEMPTS})…`
-      : connection === 'lost'
-        ? 'No se pudo recuperar la conexión con el servidor.'
-        : null
-  const alert = state.error?.message ?? null
+  const alerts = debateAlerts({
+    error: state.error,
+    connection,
+    reconnectAttempt,
+  })
 
   return (
     <section className="debate" aria-labelledby="debate-title">
@@ -53,21 +56,25 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
           <InterventionList items={interventionViews(state)} />
         </>
       )}
-      {connectionAlert && (
-        <div className="alert" role="alert">
-          <p>{connectionAlert}</p>
-          {connection === 'lost' && (
+      {alerts.map((alert) => (
+        <div
+          key={`${alert.kind}:${alert.message}`}
+          className={`alert alert-${alert.kind}`}
+          role="alert"
+        >
+          <p>{alert.message}</p>
+          {alert.canRetry && (
             <button type="button" onClick={retry}>
               Reintentar
             </button>
           )}
+          {alert.dismissable && (
+            <button type="button" className="secondary" onClick={dismissError}>
+              Cerrar
+            </button>
+          )}
         </div>
-      )}
-      {alert && (
-        <p className="alert" role="alert">
-          {alert}
-        </p>
-      )}
+      ))}
     </section>
   )
 }

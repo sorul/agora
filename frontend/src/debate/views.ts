@@ -14,6 +14,7 @@ export interface InterventionView {
   // Acronyms of the parties addressed with `@ACRONYM`.
   mentions: string[]
   streaming: boolean
+  truncated: boolean
 }
 
 export function interventionViews(state: DebateState): InterventionView[] {
@@ -30,6 +31,7 @@ export function interventionViews(state: DebateState): InterventionView[] {
       content: i.content,
       mentions: i.addressed_to.map((id) => byId.get(id)?.acronym ?? id),
       streaming: false,
+      truncated: i.truncated,
     }
   })
   const live = Object.values(state.live)
@@ -44,6 +46,7 @@ export function interventionViews(state: DebateState): InterventionView[] {
       content: l.text,
       mentions: [],
       streaming: true,
+      truncated: false,
     }))
   return [...stored, ...live]
 }
