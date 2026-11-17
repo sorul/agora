@@ -39,6 +39,9 @@ class Settings(BaseSettings):
   fake_price_usd_per_1k_tokens: Annotated[Decimal, Field(ge=0)] = Decimal('0')
   # Average tokens per Spanish word; turns word limits into `max_tokens`.
   words_to_tokens_factor: Annotated[Decimal, Field(gt=0)] = Decimal('1.6')
+  # Extra `max_tokens` over the word limit, so the provider rarely cuts a
+  # word in half; the streaming word limiter enforces the exact limit.
+  max_tokens_headroom_factor: Annotated[Decimal, Field(ge=1)] = Decimal('1.25')
   # Model id -> (input, output) USD per 1k tokens, as JSON in the env var.
   price_overrides_usd_per_1k_tokens: dict[str, tuple[Decimal, Decimal]] = {}
 

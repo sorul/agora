@@ -15,7 +15,8 @@ Event types and payload fields:
   `display_name`, `round_number`, `sequence`, `kind`, `reason`
   (coordinator selection reason), `addressed_by` (party id or `None`).
 - `intervention.token`: `text`.
-- `intervention.completed`: `intervention` (the persisted intervention).
+- `intervention.completed`: `intervention` (the persisted intervention,
+  including `truncated`: cut at the word limit).
 - `intervention.cancelled`: `reason`; the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
   `max_cost_eur`, `actual_eur` (confirmed by provider usage) and

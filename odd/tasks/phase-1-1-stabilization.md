@@ -61,7 +61,7 @@ paused/interrupted debates, budget extension, history browser, RAG.
 ## Tasks
 
 - [x] T1 Write-ahead LLM call ledger + accounting statuses (migration).
-- [ ] T2 Word limit enforcement in streaming (+ `truncated` flag).
+- [x] T2 Word limit enforcement in streaming (+ `truncated` flag).
 - [ ] T3 Durable per-debate event sequence (hi/lo, migration).
 - [ ] T4 Startup crash recovery (`interrupted` status).
 - [ ] T5 Frontend auto-reconnect with bounded backoff + dedupe.
@@ -105,6 +105,24 @@ T5–T7 (frontend, docs, e2e).
   now recorded as incomplete), `test_failed_call_releases_reservation`
   → records prompt as incomplete, real-usage equality test pins the new
   `call_id`/status fields, runner stop test asserts the incomplete row.
+  Commit `6cee2f7`.
+- T2 (WA): root cause — the limit was only requested in the prompt and
+  approximated through `max_tokens`; the speak node forwarded every delta
+  and persisted `StreamCompleted.content`, so a verbose model exceeded it
+  (or got cut mid-word by `max_tokens`). Fix: pure
+  `orchestration/word_limit.WordLimiter` (`\S+` words, Unicode
+  whitespace, punctuation attached, leading/trailing whitespace held
+  back) filters deltas in the speak node; once word N+1 starts the node
+  stops and closes the stream (T1 records it `incomplete` with partial
+  output, or `actual` if usage already arrived) and marks the
+  intervention `truncated`. Persisted content is the limiter's text, so
+  streamed == persisted. Prevention: prompt states the limit (verified,
+  `prompts.py`), `max_tokens` gets `AGORA_MAX_TOKENS_HEADROOM_FACTOR`
+  (default 1.25). Migration 4 adds `interventions.truncated` (default 0).
+  `FakeLLM(chunk_chars=n)` emits fixed-size deltas that split words.
+  RED: 4 runner tests failing (no `truncated`, over-limit content,
+  `max_tokens` 48); GREEN: 237 passed. Changed test: runner metadata test
+  now expects `max_tokens == 60` (headroom).
 
 ## Next step
 

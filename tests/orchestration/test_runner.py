@@ -152,7 +152,8 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   assert request.metadata['purpose'] == 'intervention'
   assert request.metadata['agent_acronym'] == 'PFN'
   assert request.metadata['max_words'] == '30'
-  assert request.max_tokens == 48
+  # ceil(30 words * 1.6 tokens/word * 1.25 headroom)
+  assert request.max_tokens == 60
 
   checkpoint = await env.saver.aget_tuple({'configurable': {'thread_id': 'd1'}})
   assert checkpoint is not None
@@ -327,3 +328,59 @@ async def test_shutdown_stops_every_debate(env: Env) -> None:
 async def test_stop_of_an_idle_debate_returns_false(env: Env) -> None:
   await env.create()
   assert await env.runner(fake_llm()).stop('d1') is False
+
+
+def verbose_llm(*, chunk_chars: int | None = None) -> FakeLLM:
+  """Ignores the word limit, like a model that talks too much."""
+  words = ' '.join(f'¿palabra{n}?' for n in range(60))
+  return FakeLLM(responder=lambda _: words, chunk_chars=chunk_chars)
+
+
+@pytest.mark.parametrize('chunk_chars', [None, 3])
+async def test_interventions_are_cut_at_the_word_limit(
+  env: Env, chunk_chars: int | None
+) -> None:
+  await env.create(rounds=1, max_words_per_intervention=20)
+  runner = env.runner(verbose_llm(chunk_chars=chunk_chars))
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  assert (await env.debate()).status is DebateStatus.FINISHED
+  interventions = await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  )
+  assert interventions
+  for intervention in interventions:
+    assert intervention.truncated is True
+    assert intervention.content.split() == [f'¿palabra{n}?' for n in range(20)]
+    tokens = [
+      e.payload['text']
+      for e in env.bus.of_type('intervention.token')
+      if e.intervention_id == intervention.id
+    ]
+    assert ''.join(tokens) == intervention.content
+  completed = env.bus.of_type('intervention.completed')
+  assert all(e.payload['intervention']['truncated'] for e in completed)
+  costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
+  # The stream was closed early, before the provider reported usage.
+  assert {c.accounting_status for c in costs} == {'incomplete'}
+  assert all(c.usage.completion_tokens >= 20 for c in costs)
+
+
+async def test_an_answer_within_the_limit_is_not_truncated(env: Env) -> None:
+  await env.create(rounds=1, max_words_per_intervention=20)
+  words = ' '.join(['palabra'] * 20) + '\n'
+  runner = env.runner(FakeLLM(responder=lambda _: words))
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  interventions = await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  )
+  assert interventions
+  assert all(i.truncated is False for i in interventions)
+  assert all(i.content == words.strip() for i in interventions)
+  costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
+  assert {c.accounting_status for c in costs} == {'actual'}

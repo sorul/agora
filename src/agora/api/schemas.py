@@ -174,6 +174,7 @@ class InterventionOut(_Out):
   addressed_to: list[str]
   citations: list[dict[str, Any]]
   created_at: datetime
+  truncated: bool = False
 
   @classmethod
   def of(cls, intervention: Intervention) -> 'InterventionOut':

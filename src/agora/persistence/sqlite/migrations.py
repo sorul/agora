@@ -123,4 +123,9 @@ MIGRATIONS: tuple[str, ...] = (
 
   CREATE UNIQUE INDEX idx_cost_records_call_id ON cost_records (call_id);
   """,
+  # 4: interventions cut at the word limit while streaming.
+  """
+  ALTER TABLE interventions
+    ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;
+  """,
 )

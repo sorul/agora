@@ -133,3 +133,12 @@ async def test_stream_delay_between_chunks() -> None:
 
   assert len(events) == 4
   assert time.monotonic() - started >= 0.05
+
+
+async def test_fixed_size_chunks_may_split_words() -> None:
+  llm = FakeLLM(['Hola mundo'], chunk_chars=3)
+
+  events = [e async for e in llm.stream(make_request())]
+
+  texts = [e.text for e in events if isinstance(e, TextDelta)]
+  assert texts == ['Hol', 'a m', 'und', 'o']

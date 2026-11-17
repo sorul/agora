@@ -185,3 +185,17 @@ async def test_rejects_unknown_party_without_partial_writes(
     await repository.add(debate)
 
   assert await repository.get('debate-1') is None
+
+
+async def test_round_trips_the_truncated_flag(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+  cut = make_intervention(1, truncated=True)
+  whole = make_intervention(2)
+
+  await repository.append_intervention(cut)
+  await repository.append_intervention(whole)
+
+  assert await repository.list_interventions('debate-1') == [cut, whole]
+  assert [i.truncated for i in [cut, whole]] == [True, False]

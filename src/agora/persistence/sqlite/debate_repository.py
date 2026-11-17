@@ -26,7 +26,7 @@ _CITATIONS = TypeAdapter(tuple[Citation, ...])
 
 _INTERVENTION_COLUMNS = (
   'id, debate_id, round_number, sequence, speaker_id, kind, content, '
-  'addressed_to, citations, created_at'
+  'addressed_to, citations, created_at, truncated'
 )
 
 
@@ -119,7 +119,7 @@ class SqliteDebateRepository:
     try:
       await self._conn.execute(
         f'INSERT INTO interventions ({_INTERVENTION_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
           intervention.id,
           intervention.debate_id,
@@ -131,6 +131,7 @@ class SqliteDebateRepository:
           json.dumps(list(intervention.addressed_to)),
           _CITATIONS.dump_json(intervention.citations).decode(),
           intervention.created_at.isoformat(),
+          int(intervention.truncated),
         ),
       )
     except sqlite3.IntegrityError as error:
@@ -174,4 +175,5 @@ def _to_intervention(row: sqlite3.Row | tuple[Any, ...]) -> Intervention:
     addressed_to=tuple(json.loads(row[7])),
     citations=_CITATIONS.validate_json(row[8]),
     created_at=datetime.fromisoformat(row[9]),
+    truncated=bool(row[10]),
   )

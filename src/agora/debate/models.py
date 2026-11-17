@@ -104,7 +104,11 @@ class Round(BaseModel):
 
 
 class Intervention(BaseModel):
-  """A single statement made during a debate."""
+  """A single statement made during a debate.
+
+  `truncated` is true when the generated text was cut at the debate's
+  word limit.
+  """
 
   model_config = ConfigDict(frozen=True)
 
@@ -117,4 +121,5 @@ class Intervention(BaseModel):
   content: str
   addressed_to: tuple[str, ...] = ()
   citations: tuple[Citation, ...] = ()
+  truncated: bool = False
   created_at: UtcDatetime = Field(default_factory=utc_now)

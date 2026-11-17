@@ -10,9 +10,16 @@ Every status change is persisted first and published afterwards. The
 intervention being generated is mirrored in `DebateContext.live` so late
 subscribers can see its partial text; that partial text is never
 persisted.
+
+The word limit is enforced while streaming: a `WordLimiter` filters the
+deltas, so no token beyond the last allowed word is ever published, and
+the stream is closed as soon as the next word starts (the intervention is
+then marked `truncated`). The persisted content is exactly the published
+text. `max_tokens` keeps some headroom over the word limit so providers
+rarely cut a word in half.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
@@ -28,7 +35,7 @@ from agora.debate.models import (
   InterventionKind,
 )
 from agora.debate.ports import DebateRepository, RoundRepository
-from agora.llm.ports import LLMClient, LLMRequest, StreamCompleted, TextDelta
+from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
 from agora.orchestration.coordinator import (
   CoordinatorState,
   EndRound,
@@ -42,6 +49,7 @@ from agora.orchestration.coordinator import (
 from agora.orchestration.events import EventSink
 from agora.orchestration.prompts import TurnContext, build_intervention_messages
 from agora.orchestration.state import DebateGraphState
+from agora.orchestration.word_limit import WordLimiter
 from agora.personas.models import Participant
 
 
@@ -86,6 +94,7 @@ class DebateContext:
   sink: EventSink
   default_model: str
   words_to_tokens: Decimal
+  max_tokens_headroom: Decimal = Decimal('1.25')
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -196,7 +205,8 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       ),
       model=speaker.spokesperson.model or ctx.default_model,
       max_tokens=max_tokens_for_words(
-        config.max_words_per_intervention, ctx.words_to_tokens
+        config.max_words_per_intervention,
+        ctx.words_to_tokens * ctx.max_tokens_headroom,
       ),
       metadata={
         'debate_id': ctx.debate_id,
@@ -215,20 +225,26 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       live.started_payload(),
       intervention_id=live.intervention_id,
     )
-    content: str | None = None
-    async for event in ctx.llm.stream(request):
-      if isinstance(event, TextDelta):
-        live.text += event.text
-        await ctx.sink.publish(
-          'intervention.token',
-          ctx.debate_id,
-          {'text': event.text},
-          intervention_id=live.intervention_id,
-        )
-      elif isinstance(event, StreamCompleted):
-        content = event.response.content
-    if content is None:
-      content = live.text
+    limiter = WordLimiter(config.max_words_per_intervention)
+    events = ctx.llm.stream(request)
+    try:
+      async for event in events:
+        if not isinstance(event, TextDelta):
+          continue
+        text = limiter.feed(event.text)
+        if text:
+          live.text += text
+          await ctx.sink.publish(
+            'intervention.token',
+            ctx.debate_id,
+            {'text': text},
+            intervention_id=live.intervention_id,
+          )
+        if limiter.truncated:
+          break
+    finally:
+      await _close(events)
+    content = limiter.text
     addressed_to = parse_mentions(
       content, coordinator.participants, speaker.party.id
     )
@@ -241,6 +257,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       kind=live.kind,
       content=content,
       addressed_to=addressed_to,
+      truncated=limiter.truncated,
     )
     await ctx.debates.append_intervention(intervention)
     ctx.live = None
@@ -314,6 +331,13 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   )
   graph.add_edge('finish', END)
   return graph
+
+
+async def _close(events: AsyncIterator[StreamEvent]) -> None:
+  """Close a stream early so the provider stops and the cost is settled."""
+  aclose = getattr(events, 'aclose', None)
+  if aclose is not None:
+    await aclose()
 
 
 def _coordinator(state: DebateGraphState) -> CoordinatorState:

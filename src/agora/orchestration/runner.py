@@ -236,6 +236,7 @@ class DebateRunner:
       sink=self._sink,
       default_model=self._settings.default_model,
       words_to_tokens=self._settings.words_to_tokens_factor,
+      max_tokens_headroom=self._settings.max_tokens_headroom_factor,
     )
 
   async def _run(

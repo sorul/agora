@@ -31,6 +31,9 @@ class FakeLLM:
   Token usage is approximated by whitespace-separated word counts;
   `report_usage=False` omits it, like a provider that reports none.
   `chunk_delay_seconds` paces streamed words for realistic local demos.
+  Deltas are one word (plus its trailing whitespace) each, or fixed
+  `chunk_chars`-character slices that may split words, as real providers
+  do. Scripted responses and responders are not held to any word limit.
   """
 
   def __init__(
@@ -41,7 +44,11 @@ class FakeLLM:
     model: str = 'fake-llm',
     chunk_delay_seconds: float = 0.0,
     report_usage: bool = True,
+    chunk_chars: int | None = None,
   ) -> None:
+    if chunk_chars is not None and chunk_chars < 1:
+      raise ValueError('chunk_chars must be at least 1')
+    self._chunk_chars = chunk_chars
     self._script: deque[str] = deque(responses)
     self._responder = responder
     self._model = model
@@ -56,12 +63,18 @@ class FakeLLM:
   async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
     self.requests.append(request)
     response = self._respond(request)
-    for part in _WORD_BOUNDARY.split(response.content):
+    for part in self._chunks(response.content):
       if part:
         if self._chunk_delay > 0:
           await asyncio.sleep(self._chunk_delay)
         yield TextDelta(text=part)
     yield StreamCompleted(response=response)
+
+  def _chunks(self, content: str) -> list[str]:
+    if self._chunk_chars is None:
+      return _WORD_BOUNDARY.split(content)
+    size = self._chunk_chars
+    return [content[i : i + size] for i in range(0, len(content), size)]
 
   def _respond(self, request: LLMRequest) -> LLMResponse:
     content = self._next_content(request)
