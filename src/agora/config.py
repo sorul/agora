@@ -61,7 +61,12 @@ class Settings(BaseSettings):
   chunk_size: Annotated[int, Field(ge=100, le=8000)] = 1000
   chunk_overlap: Annotated[int, Field(ge=0)] = 150
   retrieval_top_k: Annotated[int, Field(ge=1, le=50)] = 6
-  retrieval_min_score: Annotated[float, Field(ge=-1, le=1)] = 0.3
+  # Cosine floor calibrated for multilingual-e5-small (Spanish): relevant
+  # query-passage pairs score ~0.84-0.87, on-topic but wrong passages
+  # ~0.78-0.80 and unrelated text ~0.76, since E5 scores are compressed
+  # into a high band. The value is model-specific: recalibrate it whenever
+  # AGORA_EMBEDDING_MODEL changes (the hashing dev backend needs ~0.05).
+  retrieval_min_score: Annotated[float, Field(ge=-1, le=1)] = 0.82
   retrieval_max_context_chars: Annotated[int, Field(ge=1)] = 4000
   # Only the local corpus is consulted; web search does not exist yet.
   web_search_enabled: bool = False

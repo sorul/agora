@@ -78,7 +78,7 @@ def test_knowledge_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
   assert settings.chunk_size == 1000
   assert settings.chunk_overlap == 150
   assert settings.retrieval_top_k == 6
-  assert settings.retrieval_min_score == 0.3
+  assert settings.retrieval_min_score == 0.82
   assert settings.retrieval_max_context_chars == 4000
   assert settings.max_upload_bytes == 20 * 1024 * 1024
 

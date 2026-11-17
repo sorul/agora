@@ -13,7 +13,16 @@ from agora.knowledge.embeddings import (
   build_embedder,
   embedding_space_id,
 )
+from agora.knowledge.policy import (
+  build_ingestion_service,
+  build_retrieval_service,
+)
 from agora.knowledge.ports import Embedder
+from agora.knowledge.qdrant_index import QdrantVectorIndex, open_qdrant_client
+from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.document_repository import (
+  SqliteDocumentRepository,
+)
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -167,16 +176,95 @@ def test_build_embedder_returns_local_backends(tmp_path: Path) -> None:
   assert model.model_name == 'intfloat/multilingual-e5-small'
 
 
-@pytest.mark.skipif(
+requires_model = pytest.mark.skipif(
   os.environ.get('AGORA_RUN_MODEL_TESTS') != '1',
   reason='downloads/loads the real model; set AGORA_RUN_MODEL_TESTS=1',
 )
-def test_real_e5_model_ranks_relevant_passage_first() -> None:
-  embedder = build_embedder(Settings(_env_file=None))
-  housing, jobs = embedder.embed_passages(
+
+
+@pytest.fixture(scope='module')
+def real_embedder() -> SentenceTransformerEmbedder:
+  """The configured real model; `AGORA_TEST_MODELS_DIR` may point at an
+  existing sentence-transformers cache (e.g. with local files only)."""
+  settings = Settings(_env_file=None)
+  models_dir = os.environ.get('AGORA_TEST_MODELS_DIR')
+  return SentenceTransformerEmbedder(
+    settings.embedding_model,
+    cache_folder=Path(models_dir) if models_dir else settings.models_dir,
+    local_files_only=settings.embedding_local_files_only,
+    device=settings.embedding_device,
+    batch_size=settings.embedding_batch_size,
+  )
+
+
+@requires_model
+def test_real_e5_model_ranks_relevant_passage_first(
+  real_embedder: SentenceTransformerEmbedder,
+) -> None:
+  housing, jobs = real_embedder.embed_passages(
     ['Construiremos vivienda pública en alquiler.', 'Subiremos el salario.']
   )
-  query = embedder.embed_query('política de vivienda')
+  query = real_embedder.embed_query('política de vivienda')
 
-  assert embedder.dimension == 384
+  assert real_embedder.dimension == 384
   assert _cosine(query, housing) > _cosine(query, jobs)
+
+
+REAL_PROGRAMS = (
+  (
+    'vivienda.txt',
+    'Construiremos cincuenta mil viviendas públicas en alquiler asequible '
+    'para jóvenes y limitaremos el precio del alquiler en zonas tensionadas.',
+  ),
+  (
+    'empleo.txt',
+    'Reduciremos la jornada laboral a treinta y cinco horas semanales sin '
+    'reducir el salario y subiremos el salario mínimo.',
+  ),
+  (
+    'sanidad.txt',
+    'Reforzaremos la atención primaria con más médicos de familia y '
+    'reduciremos las listas de espera quirúrgicas a menos de dos meses.',
+  ),
+)
+
+
+@requires_model
+async def test_real_model_retrieval_under_the_default_threshold(
+  real_embedder: SentenceTransformerEmbedder, tmp_path: Path
+) -> None:
+  settings = Settings(_env_file=None, data_dir=tmp_path)
+  conn = await open_database(settings.database_path)
+  await apply_migrations(conn)
+  client = open_qdrant_client(settings.qdrant_path)
+  try:
+    index = QdrantVectorIndex(
+      client, real_embedder.space_id, real_embedder.dimension
+    )
+    ingestion = build_ingestion_service(
+      settings, SqliteDocumentRepository(conn), real_embedder, index
+    )
+    retrieval = build_retrieval_service(settings, real_embedder, index)
+    for name, text in REAL_PROGRAMS:
+      outcome = await ingestion.ingest(
+        text.encode(), name, party_id=None, source_type='party_program'
+      )
+      assert outcome.document.status == 'indexed'
+
+    relevant = await retrieval.search(
+      '¿Qué proponen sobre el precio del alquiler de la vivienda?'
+    )
+    unrelated = await retrieval.search(
+      '¿Quién ganó el partido de fútbol del domingo?'
+    )
+  finally:
+    client.close()
+    await conn.close()
+
+  assert not relevant.result.empty
+  assert relevant.result.passages[0].filename == 'vivienda.txt'
+  assert relevant.result.passages[0].score >= settings.retrieval_min_score
+  # Candidates exist, but none reaches the calibrated floor.
+  assert unrelated.candidate_count == len(REAL_PROGRAMS)
+  assert unrelated.result.empty
+  assert unrelated.result.passages == ()

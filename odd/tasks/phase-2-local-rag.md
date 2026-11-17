@@ -67,7 +67,8 @@ interrupted debates, history browser.
   row `failed` and no orphan points of the new version.
 - **Retrieval**: `RetrievalService(embedder, index)` — query → filters
   (party_ids, document_ids, source_types) → top_k (default 6) → min score
-  (0.3 default) → total char budget (default 4000). Explicit
+  (0.82 default, calibrated for e5-small in T8a; model-specific) → total
+  char budget (default 4000). Explicit
   `RetrievalResult(passages=(), empty=True)` for no results. All parties'
   documents are searchable by every agent.
 - **Source policy**: `web_search_enabled` stays False; the service layer
