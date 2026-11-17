@@ -44,3 +44,10 @@ class CostRecord(BaseModel):
   intervention_id: str | None = None
   estimated: bool = False
   created_at: UtcDatetime = Field(default_factory=utc_now)
+
+
+def format_eur(value: Decimal) -> str:
+  """Plain decimal string for an amount: no exponent, no trailing zeros."""
+  if not value:
+    return '0'
+  return format(value.normalize(), 'f')

@@ -34,6 +34,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from agora.billing.budget import BudgetExceededError, BudgetGuard
 from agora.billing.metered import CostUpdate
+from agora.billing.models import format_eur
 from agora.config import Settings
 from agora.debate.errors import DebateNotFoundError
 from agora.debate.models import DebateStatus, RoundStatus
@@ -70,6 +71,9 @@ _STOP_MESSAGES: dict[StopReason, str] = {
 }
 
 
+_ACTIVE = (DebateStatus.CREATED, DebateStatus.RUNNING)
+
+
 class DebateAlreadyRunningError(RuntimeError):
   """The debate already has a running task."""
 
@@ -80,10 +84,6 @@ class DebateNotStartableError(ValueError):
   def __init__(self, debate_id: str, status: DebateStatus) -> None:
     super().__init__(f'debate {debate_id} is {status.value}')
     self.status = status
-
-
-def _money(value: Decimal) -> str:
-  return format(value.normalize(), 'f') if value else '0'
 
 
 class _Run:
@@ -128,7 +128,12 @@ class DebateRunner:
     Raises `DebateNotFoundError`, `DebateAlreadyRunningError` or
     `DebateNotStartableError`.
     """
-    if debate_id in self._runs:
+    current = self._runs.get(debate_id)
+    if current is not None:
+      ctx = current.context
+      # A run that already recorded its outcome is only winding down.
+      if ctx is not None and ctx.status not in _ACTIVE:
+        raise DebateNotStartableError(debate_id, ctx.status)
       raise DebateAlreadyRunningError(debate_id)
     run = _Run()
     self._runs[debate_id] = run
@@ -203,10 +208,10 @@ class DebateRunner:
         'cost.updated',
         debate_id,
         {
-          'total_eur': _money(update.total_eur),
-          'by_agent': {k: _money(v) for k, v in update.by_agent.items()},
-          'remaining_eur': _money(update.remaining_eur),
-          'max_cost_eur': _money(budget.max_cost_eur),
+          'total_eur': format_eur(update.total_eur),
+          'by_agent': {k: format_eur(v) for k, v in update.by_agent.items()},
+          'remaining_eur': format_eur(update.remaining_eur),
+          'max_cost_eur': format_eur(budget.max_cost_eur),
         },
         intervention_id=update.record.intervention_id,
       )
@@ -350,13 +355,13 @@ class DebateRunner:
 
 
 def _budget_message(error: BudgetExceededError) -> str:
-  remaining = _money(max(error.remaining_eur, Decimal('0')))
+  remaining = format_eur(max(error.remaining_eur, Decimal('0')))
   if error.reason == 'pricing_unavailable' or error.estimate_eur is None:
     return (
       'Debate en pausa: no se conoce el precio del modelo, así que no se '
       f'puede garantizar el límite de coste (quedan {remaining} €).'
     )
-  estimate = _money(error.estimate_eur.quantize(Decimal('0.000001')))
+  estimate = format_eur(error.estimate_eur.quantize(Decimal('0.000001')))
   return (
     'Debate en pausa: el presupuesto restante '
     f'({remaining} €) no cubre el coste estimado de la siguiente '

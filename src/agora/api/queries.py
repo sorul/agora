@@ -1,0 +1,39 @@
+"""Read models assembled from the repositories for REST and WebSocket."""
+
+import aiosqlite
+
+from agora.api.schemas import (
+  CostsOut,
+  DebateDetailOut,
+  DebateOut,
+  InterventionOut,
+  PartyOut,
+  RoundOut,
+)
+from agora.persistence.sqlite.cost_repository import SqliteCostRepository
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+
+
+async def load_debate_detail(
+  conn: aiosqlite.Connection, debate_id: str
+) -> DebateDetailOut | None:
+  debate = await SqliteDebateRepository(conn).get(debate_id)
+  if debate is None:
+    return None
+  participants = await SqlitePersonaRepository(conn).list_participants_for(
+    debate.party_ids
+  )
+  rounds = await SqliteRoundRepository(conn).list_rounds(debate_id)
+  interventions = await SqliteDebateRepository(conn).list_interventions(
+    debate_id
+  )
+  by_agent = await SqliteCostRepository(conn).totals_by_agent(debate_id)
+  return DebateDetailOut(
+    debate=DebateOut.of(debate),
+    participants=[PartyOut.of(p) for p in participants],
+    rounds=[RoundOut.of(r) for r in rounds],
+    interventions=[InterventionOut.of(i) for i in interventions],
+    costs=CostsOut.of(by_agent, debate.config.max_cost_eur),
+  )

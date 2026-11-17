@@ -88,6 +88,7 @@ class DebateContext:
   words_to_tokens: Decimal
   live: LiveIntervention | None = None
   open_round: int | None = None
+  status: DebateStatus = DebateStatus.CREATED
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -106,6 +107,7 @@ class DebateContext:
   ) -> None:
     """Persist the status, then publish it."""
     await self.debates.update_status(self.debate_id, status, reason=reason)
+    self.status = status
     await self.sink.publish(
       'debate.status',
       self.debate_id,

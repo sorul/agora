@@ -1,0 +1,203 @@
+"""HTTP/WebSocket schemas, kept apart from the domain models.
+
+Money is always a decimal string in euros; datetimes are ISO 8601.
+"""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Any
+
+from pydantic import (
+  AfterValidator,
+  BaseModel,
+  ConfigDict,
+  Field,
+  StringConstraints,
+)
+
+from agora.billing.models import format_eur
+from agora.debate.models import Debate, DebateConfig, Intervention, Round
+from agora.personas.models import Participant
+
+
+class _Out(BaseModel):
+  model_config = ConfigDict(frozen=True)
+
+
+class SpokespersonOut(_Out):
+  id: str
+  display_name: str
+  communication_style: str
+  rhetorical_traits: list[str]
+
+
+class PartyOut(_Out):
+  id: str
+  name: str
+  acronym: str
+  description: str
+  is_fictional: bool
+  spokesperson: SpokespersonOut
+
+  @classmethod
+  def of(cls, participant: Participant) -> 'PartyOut':
+    party, spokesperson = participant.party, participant.spokesperson
+    return cls(
+      id=party.id,
+      name=party.name,
+      acronym=party.acronym,
+      description=party.description,
+      is_fictional=party.is_fictional,
+      spokesperson=SpokespersonOut(
+        id=spokesperson.id,
+        display_name=spokesperson.display_name,
+        communication_style=spokesperson.communication_style,
+        rhetorical_traits=list(spokesperson.rhetorical_traits),
+      ),
+    )
+
+
+class DebateConfigOut(_Out):
+  rounds: int
+  max_interventions_per_round: int
+  max_words_per_intervention: int
+  max_cost_eur: str
+  web_search_enabled: bool
+  grounding_mode: str
+  memory_recent_interventions: int
+
+  @classmethod
+  def of(cls, config: DebateConfig) -> 'DebateConfigOut':
+    return cls(
+      rounds=config.rounds,
+      max_interventions_per_round=config.max_interventions_per_round,
+      max_words_per_intervention=config.max_words_per_intervention,
+      max_cost_eur=format_eur(config.max_cost_eur),
+      web_search_enabled=config.web_search_enabled,
+      grounding_mode=config.grounding_mode,
+      memory_recent_interventions=config.memory_recent_interventions,
+    )
+
+
+class DebateConfigIn(BaseModel):
+  """Optional overrides; omitted fields keep the `DebateConfig` default.
+
+  Limits are validated by `DebateConfig` itself so they are defined once.
+  """
+
+  model_config = ConfigDict(extra='forbid')
+
+  rounds: int | None = None
+  max_interventions_per_round: int | None = None
+  max_words_per_intervention: int | None = None
+  max_cost_eur: Decimal | None = None
+  web_search_enabled: bool | None = None
+  grounding_mode: str | None = None
+  memory_recent_interventions: int | None = None
+
+  def overrides(self) -> dict[str, Any]:
+    return self.model_dump(exclude_none=True)
+
+
+def _unique(values: list[str]) -> list[str]:
+  if len(set(values)) != len(values):
+    raise ValueError('party_ids must be unique')
+  return values
+
+
+class DebateCreateIn(BaseModel):
+  model_config = ConfigDict(extra='forbid')
+
+  question: Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+  ]
+  party_ids: Annotated[
+    list[Annotated[str, StringConstraints(min_length=1)]],
+    Field(min_length=2),
+    AfterValidator(_unique),
+  ]
+  config: DebateConfigIn = Field(default_factory=DebateConfigIn)
+
+
+class DebateOut(_Out):
+  id: str
+  question: str
+  party_ids: list[str]
+  status: str
+  status_reason: str | None
+  created_at: datetime
+  config: DebateConfigOut
+
+  @classmethod
+  def of(cls, debate: Debate) -> 'DebateOut':
+    return cls(
+      id=debate.id,
+      question=debate.topic,
+      party_ids=list(debate.party_ids),
+      status=debate.status.value,
+      status_reason=debate.status_reason,
+      created_at=debate.created_at,
+      config=DebateConfigOut.of(debate.config),
+    )
+
+
+class RoundOut(_Out):
+  number: int
+  status: str
+  started_at: datetime
+  ended_at: datetime | None
+
+  @classmethod
+  def of(cls, round_: Round) -> 'RoundOut':
+    return cls(
+      number=round_.number,
+      status=round_.status.value,
+      started_at=round_.started_at,
+      ended_at=round_.ended_at,
+    )
+
+
+class InterventionOut(_Out):
+  """Same fields as the `intervention.completed` event payload."""
+
+  id: str
+  debate_id: str
+  round_number: int
+  sequence: int
+  speaker_id: str
+  kind: str
+  content: str
+  addressed_to: list[str]
+  citations: list[dict[str, Any]]
+  created_at: datetime
+
+  @classmethod
+  def of(cls, intervention: Intervention) -> 'InterventionOut':
+    return cls.model_validate(intervention.model_dump(mode='json'))
+
+
+class CostsOut(_Out):
+  total_eur: str
+  by_agent: dict[str, str]
+  max_cost_eur: str
+  remaining_eur: str
+
+  @classmethod
+  def of(
+    cls, by_agent: dict[str, Decimal], max_cost_eur: Decimal
+  ) -> 'CostsOut':
+    total = sum(by_agent.values(), Decimal('0'))
+    return cls(
+      total_eur=format_eur(total),
+      by_agent={k: format_eur(v) for k, v in by_agent.items()},
+      max_cost_eur=format_eur(max_cost_eur),
+      remaining_eur=format_eur(max(max_cost_eur - total, Decimal('0'))),
+    )
+
+
+class DebateDetailOut(_Out):
+  debate: DebateOut
+  participants: list[PartyOut]
+  rounds: list[RoundOut]
+  interventions: list[InterventionOut]
+  costs: CostsOut

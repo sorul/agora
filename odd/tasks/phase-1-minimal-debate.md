@@ -83,7 +83,7 @@ history browser, web search (Phases 2–6).
 - [x] T5 Deterministic coordinator + mention parsing.
 - [x] T6 Orchestration: debate graph, Spanish prompts, `EventSink`,
       `DebateRunner` (start/stop/cancellation, budget pause).
-- [ ] T7 API: REST endpoints + WebSocket protocol, replay, event ordering,
+- [x] T7 API: REST endpoints + WebSocket protocol, replay, event ordering,
       disconnects.
 - [ ] T8 Frontend: setup form, live debate view, status, costs, stop,
       simulation banner; Vitest tests.
@@ -158,7 +158,24 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   189 passed; ruff/format/mypy clean. Found and fixed: a task cancelled
   before its first step skips its body, so `start` yields once after
   `create_task` (otherwise the connection leaked and pytest hung).
+  Commit `6b2b555`.
+- T7 (W2): commit `feat(api): expose debates over REST and WebSocket`.
+  `GET /api/parties`, `GET /api/debates/defaults`, `POST /api/debates`
+  (422 on <2/duplicate/unknown parties, invalid config, web search on),
+  `GET /api/debates/{id}`; WS `/ws/debates/{id}` (subscribe, then
+  `debate.snapshot` with `seq` cursor and live partial, then live events
+  deduplicated by intervention id; `start`/`stop`; invalid message ->
+  `error` with `seq: null`; unknown id -> error then close 4404; overflow
+  -> close 1013). Request handlers share one connection and serialize the
+  only write (debate creation) with a lock; runs use private connections.
+  RED: 20 API tests failed (routes missing). GREEN: `pytest -q` 210 passed
+  (4 consecutive runs); ruff/format/mypy clean. Manual uvicorn run
+  (fake backend): 3 parties x 2 rounds finished with 6 interventions, 212
+  tokens, strictly increasing seq; second debate stopped after 5 tokens ->
+  `intervention.cancelled`, round 1 `cancelled`, 0 interventions stored.
+  Also fixed: a start racing the final status now returns `not_startable`
+  instead of `already_running`.
 
 ## Next step
 
-W2 (T6–T7). `.env.example` remains BLOCKED for the user to add.
+W3 (T8–T9). `.env.example` remains BLOCKED for the user to add.
