@@ -63,7 +63,7 @@ paused/interrupted debates, budget extension, history browser, RAG.
 - [x] T1 Write-ahead LLM call ledger + accounting statuses (migration).
 - [x] T2 Word limit enforcement in streaming (+ `truncated` flag).
 - [x] T3 Durable per-debate event sequence (hi/lo, migration).
-- [ ] T4 Startup crash recovery (`interrupted` status).
+- [x] T4 Startup crash recovery (`interrupted` status).
 - [ ] T5 Frontend auto-reconnect with bounded backoff + dedupe.
 - [ ] T6 Frontend error lifecycle (+ `interrupted` label, truncated and
       estimated-cost indicators).
@@ -143,6 +143,27 @@ T5–T7 (frontend, docs, e2e).
   concurrent publishers, durable store, API restart cursor, reconnect
   mid-debate without duplicates, legacy rows. GREEN: 247 passed. Changed
   test: migration idempotency table list gains `debate_event_sequences`.
+  Commit `8ded967`.
+- T4 (WA): root cause — only a clean shutdown records an outcome
+  (`stopped`/`server_shutdown`); after `kill -9` the debate stayed
+  `running` forever with a `running` round and (with T1) `pending` ledger
+  rows (RED: API test `'running' == 'interrupted'`). Fix:
+  `DebateStatus.INTERRUPTED`; `orchestration/recovery.py`
+  (`RecoveryStore` port, `reconcile_interrupted_debates`) run in the app
+  lifespan before serving; `persistence/sqlite/recovery_repository.py`
+  does one transaction per debate guarded by `status = 'running'`
+  (idempotent): running rounds → `cancelled`, pending rows →
+  `incomplete` (keeping the worst case), status → `interrupted`. The
+  checkpoint's `next_sequence` is compared with the max persisted
+  sequence; a mismatch is logged (ids and numbers only) and the reason
+  becomes `server_crash:checkpoint_mismatch` (else `server_crash`). A
+  `debate.status` event with the Spanish message is published (it also
+  advances the durable seq). Never resumes; `start` → `not_startable`.
+  No migration needed (status is TEXT). Tests: abandoned mid-stream
+  runner + fresh "process" on the same files, idempotency over
+  running/finished/paused/created, not startable, API startup. GREEN:
+  251 passed. Changed test helper: `is_final_status` accepts
+  `interrupted`.
 
 ## Next step
 

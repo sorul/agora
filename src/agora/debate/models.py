@@ -19,6 +19,8 @@ class DebateStatus(StrEnum):
   STOPPED = 'stopped'
   FINISHED = 'finished'
   FAILED = 'failed'
+  # Cut off by an unexpected server termination; set at the next startup.
+  INTERRUPTED = 'interrupted'
 
 
 class InterventionKind(StrEnum):

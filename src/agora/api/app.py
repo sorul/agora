@@ -12,12 +12,16 @@ from agora.config import Settings, get_settings
 from agora.llm.factory import build_inner_llm
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.event_bus import EventBus
+from agora.orchestration.recovery import reconcile_interrupted_debates
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.event_sequence_store import (
   SqliteEventSequenceStore,
 )
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.recovery_repository import (
+  SqliteRecoveryRepository,
+)
 from agora.personas.seed import seed_fictional_personas
 
 
@@ -26,7 +30,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
   Startup opens and migrates the database, seeds the fictional personas,
   opens the LangGraph checkpointer and builds the event bus (with durable
-  per-debate sequence numbers) and the debate runner. Shutdown stops
+  per-debate sequence numbers), reconciles debates an unexpected
+  termination left `running` (they become `interrupted`, see
+  `orchestration.recovery`) and builds the debate runner. Shutdown stops
   running debates (reason `server_shutdown`) before closing the
   checkpointer and the database.
   """
@@ -47,6 +53,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       sequences = await open_database(resolved.database_path)
       stack.push_async_callback(sequences.close)
       bus = EventBus(sequence_store=SqliteEventSequenceStore(sequences))
+      # Before serving: debates a crash left `running` become `interrupted`.
+      await reconcile_interrupted_debates(
+        SqliteRecoveryRepository(database), checkpointer, bus
+      )
       runner = DebateRunner(
         settings=resolved,
         inner_llm=build_inner_llm(resolved),

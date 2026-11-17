@@ -41,4 +41,4 @@ def read_until(
 def is_final_status(message: dict[str, Any]) -> bool:
   return message['type'] == 'debate.status' and message['payload'][
     'status'
-  ] in ('finished', 'stopped', 'paused', 'failed')
+  ] in ('finished', 'stopped', 'paused', 'failed', 'interrupted')
