@@ -81,7 +81,7 @@ history browser, web search (Phases 2–6).
 - [x] T4 LiteLLM adapter (async, streaming, usage, timeout/API error/
       cancellation mapping, no credential logging) + composition factory.
 - [x] T5 Deterministic coordinator + mention parsing.
-- [ ] T6 Orchestration: debate graph, Spanish prompts, `EventSink`,
+- [x] T6 Orchestration: debate graph, Spanish prompts, `EventSink`,
       `DebateRunner` (start/stop/cancellation, budget pause).
 - [ ] T7 API: REST endpoints + WebSocket protocol, replay, event ordering,
       disconnects.
@@ -146,7 +146,18 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   coordinator`. Pure package `agora.orchestration.coordinator` (frozen,
   JSON round-trippable Pydantic state). RED: collection ImportErrors for
   the package. GREEN: `pytest -q` 175 passed (includes a 500-case seeded
-  random-mention termination test); ruff/mypy clean.
+  random-mention termination test); ruff/mypy clean. Commit `dd154d2`.
+- T6 (W2): commit `feat(orchestration): run dynamic debates with
+  streaming and stop`. Graph `initialize -> select_speaker -> speak |
+  end_round -> finish` with JSON-only state, thread id = debate id,
+  `recursion_limit = rounds*(max_per_round*2+4)+10`. `EventBus` (per-debate
+  seq, bounded queues, overflowing subscriber dropped), Spanish prompts,
+  `DebateRunner` (one task and one private SQLite connection per debate;
+  rollback before recording a stop/pause/failure). RED: collection
+  `ModuleNotFoundError: agora.orchestration.runner`. GREEN: `pytest -q`
+  189 passed; ruff/format/mypy clean. Found and fixed: a task cancelled
+  before its first step skips its body, so `start` yields once after
+  `create_task` (otherwise the connection leaked and pytest hung).
 
 ## Next step
 

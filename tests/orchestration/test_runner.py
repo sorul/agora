@@ -1,0 +1,321 @@
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+import pytest
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+from agora.config import Settings
+from agora.debate.models import (
+  Debate,
+  DebateConfig,
+  DebateStatus,
+  RoundStatus,
+)
+from agora.llm.errors import LLMProviderError
+from agora.llm.fake import FakeLLM
+from agora.llm.fake_responder import SpanishDebateResponder
+from agora.llm.ports import LLMRequest, LLMResponse, StreamEvent
+from agora.orchestration.checkpointing import open_checkpointer
+from agora.orchestration.event_bus import EventBus
+from agora.orchestration.events import DebateEvent, EventType
+from agora.orchestration.runner import (
+  DebateAlreadyRunningError,
+  DebateNotStartableError,
+  DebateRunner,
+)
+from agora.persistence.sqlite.cost_repository import SqliteCostRepository
+from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.personas.seed import load_fictional_personas, seed_fictional_personas
+
+PARTY_IDS = tuple(p.party.id for p in load_fictional_personas())
+
+
+class RecordingBus(EventBus):
+  def __init__(self) -> None:
+    super().__init__()
+    self.events: list[DebateEvent] = []
+
+  async def publish(
+    self,
+    type: EventType,
+    debate_id: str,
+    payload: dict[str, Any],
+    *,
+    intervention_id: str | None = None,
+  ) -> DebateEvent:
+    event = await super().publish(
+      type, debate_id, payload, intervention_id=intervention_id
+    )
+    self.events.append(event)
+    return event
+
+  def of_type(self, type: EventType) -> list[DebateEvent]:
+    return [e for e in self.events if e.type == type]
+
+
+@dataclass
+class Env:
+  conn: aiosqlite.Connection
+  saver: AsyncSqliteSaver
+  bus: RecordingBus
+  settings: Settings
+
+  def runner(self, inner: Any) -> DebateRunner:
+    return DebateRunner(
+      settings=self.settings,
+      inner_llm=inner,
+      sink=self.bus,
+      checkpointer=self.saver,
+    )
+
+  async def create(self, debate_id: str = 'd1', **config: Any) -> Debate:
+    debate = Debate(
+      id=debate_id,
+      topic='¿Cómo mejorar el acceso a la vivienda?',
+      party_ids=config.pop('party_ids', PARTY_IDS),
+      config=DebateConfig(**config),
+    )
+    await SqliteDebateRepository(self.conn).add(debate)
+    return debate
+
+  async def debate(self, debate_id: str = 'd1') -> Debate:
+    debate = await SqliteDebateRepository(self.conn).get(debate_id)
+    assert debate is not None
+    return debate
+
+
+@pytest.fixture
+async def env(tmp_path: Path) -> AsyncIterator[Env]:
+  settings = Settings(_env_file=None, data_dir=tmp_path)
+  conn = await open_database(settings.database_path)
+  await apply_migrations(conn)
+  await seed_fictional_personas(SqlitePersonaRepository(conn))
+  async with open_checkpointer(settings.checkpoints_path) as saver:
+    yield Env(conn, saver, RecordingBus(), settings)
+  await conn.close()
+
+
+def fake_llm(*, delay: float = 0.0) -> FakeLLM:
+  return FakeLLM(responder=SpanishDebateResponder(), chunk_delay_seconds=delay)
+
+
+async def test_full_debate_runs_to_completion(env: Env) -> None:
+  await env.create(
+    rounds=2, max_interventions_per_round=6, max_words_per_intervention=30
+  )
+  llm = fake_llm()
+  runner = env.runner(llm)
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.FINISHED
+  interventions = await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  )
+  sequences = [i.sequence for i in interventions]
+  assert sequences == list(range(1, len(interventions) + 1))
+  for number in (1, 2):
+    in_round = [i for i in interventions if i.round_number == number]
+    assert 0 < len(in_round) <= 6
+  assert all(len(i.content.split()) <= 30 for i in interventions)
+  assert all(i.citations == () for i in interventions)
+  rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
+  assert [r.status for r in rounds] == [RoundStatus.COMPLETED] * 2
+
+  started = env.bus.of_type('intervention.started')
+  assert any(e.payload['reason'] == 'pending_reply' for e in started)
+  assert any(e.payload['addressed_by'] for e in started)
+  assert len(env.bus.of_type('intervention.completed')) == len(interventions)
+
+  seqs = [e.seq for e in env.bus.events]
+  assert seqs == sorted(set(seqs))
+  assert_no_interleaving(env.bus.events)
+  assert env.bus.events[-1].type == 'debate.status'
+  assert env.bus.events[-1].payload['status'] == 'finished'
+
+  costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
+  assert len(costs) == len(interventions) == len(llm.requests)
+  assert {c.intervention_id for c in costs} == {i.id for i in interventions}
+  assert len(env.bus.of_type('cost.updated')) == len(costs)
+
+  request = llm.requests[0]
+  assert request.metadata['purpose'] == 'intervention'
+  assert request.metadata['agent_acronym'] == 'PFN'
+  assert request.metadata['max_words'] == '30'
+  assert request.max_tokens == 48
+
+  checkpoint = await env.saver.aget_tuple({'configurable': {'thread_id': 'd1'}})
+  assert checkpoint is not None
+  assert not runner.is_running('d1')
+
+
+def assert_no_interleaving(events: list[DebateEvent]) -> None:
+  current: str | None = None
+  for event in events:
+    if event.type == 'intervention.started':
+      assert current is None
+      current = event.intervention_id
+    elif event.type == 'intervention.token':
+      assert event.intervention_id == current
+    elif event.type in ('intervention.completed', 'intervention.cancelled'):
+      assert event.intervention_id == current
+      current = None
+  assert current is None
+
+
+async def test_stop_mid_stream_discards_the_partial_intervention(
+  env: Env,
+) -> None:
+  await env.create(max_words_per_intervention=40)
+  runner = env.runner(fake_llm(delay=0.01))
+
+  async with env.bus.subscribe('d1') as subscription:
+    await runner.start('d1')
+    async for event in subscription:
+      if event.type == 'intervention.token':
+        break
+  stopped = await runner.stop('d1')
+
+  assert stopped is True
+  assert not runner.is_running('d1')
+  debate = await env.debate()
+  assert debate.status is DebateStatus.STOPPED
+  assert debate.status_reason == 'moderator_stop'
+  cancelled = env.bus.of_type('intervention.cancelled')
+  assert len(cancelled) == 1
+  interventions = await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  )
+  assert cancelled[0].intervention_id not in {i.id for i in interventions}
+  costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
+  assert cancelled[0].intervention_id not in {c.intervention_id for c in costs}
+  rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
+  assert rounds[-1].status is RoundStatus.CANCELLED
+  assert_no_interleaving(env.bus.events)
+  assert env.bus.events[-1].payload == {
+    'status': 'stopped',
+    'reason': 'moderator_stop',
+    'message': 'El moderador ha detenido el debate.',
+  }
+  assert runner.live('d1') is None
+
+
+async def test_budget_exhaustion_pauses_without_exceeding_it(
+  env: Env,
+) -> None:
+  env.settings = env.settings.model_copy(
+    update={'fake_price_usd_per_1k_tokens': Decimal('1')}
+  )
+  await env.create(
+    rounds=3, max_cost_eur=Decimal('1.0'), max_words_per_intervention=30
+  )
+  llm = fake_llm()
+  runner = env.runner(llm)
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.PAUSED
+  assert debate.status_reason == 'budget_exhausted'
+  costs = SqliteCostRepository(env.conn)
+  assert await costs.total_for_debate('d1') <= Decimal('1.0')
+  interventions = await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  )
+  assert len(interventions) >= 1
+  assert len(llm.requests) == len(interventions)
+  error = env.bus.of_type('error')[-1]
+  assert error.payload['code'] == 'budget_exhausted'
+  assert 'presupuesto' in error.payload['message']
+  assert env.bus.of_type('debate.status')[-1].payload['status'] == 'paused'
+  assert_no_interleaving(env.bus.events)
+
+
+async def test_unknown_model_price_pauses_before_any_call(env: Env) -> None:
+  env.settings = env.settings.model_copy(
+    update={'default_model': 'modelo-inexistente-xyz'}
+  )
+  await env.create()
+  llm = fake_llm()
+  runner = env.runner(llm)
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.PAUSED
+  assert debate.status_reason == 'pricing_unavailable'
+  assert llm.requests == []
+  assert env.bus.of_type('error')[-1].payload['code'] == 'pricing_unavailable'
+
+
+class FailingLLM:
+  async def complete(self, request: LLMRequest) -> LLMResponse:
+    raise LLMProviderError('fallo del proveedor', model='x')
+
+  async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
+    raise LLMProviderError('fallo del proveedor', model='x')
+    yield  # pragma: no cover
+
+
+async def test_llm_error_fails_the_debate(env: Env) -> None:
+  await env.create()
+  runner = env.runner(FailingLLM())
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.FAILED
+  assert debate.status_reason == 'llm_provider_error'
+  rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
+  assert rounds[-1].status is RoundStatus.CANCELLED
+  assert env.bus.of_type('error')[-1].payload['code'] == 'llm_provider_error'
+  assert len(env.bus.of_type('intervention.cancelled')) == 1
+
+
+async def test_start_is_rejected_while_running_or_after_the_end(
+  env: Env,
+) -> None:
+  await env.create(max_words_per_intervention=40)
+  runner = env.runner(fake_llm(delay=0.01))
+
+  await runner.start('d1')
+  with pytest.raises(DebateAlreadyRunningError):
+    await runner.start('d1')
+  await runner.stop('d1')
+  with pytest.raises(DebateNotStartableError):
+    await runner.start('d1')
+
+
+async def test_shutdown_stops_every_debate(env: Env) -> None:
+  await env.create('d1', max_words_per_intervention=40)
+  await env.create('d2', max_words_per_intervention=40)
+  runner = env.runner(fake_llm(delay=0.01))
+  await runner.start('d1')
+  await runner.start('d2')
+  await asyncio.sleep(0.05)
+
+  await runner.shutdown()
+
+  for debate_id in ('d1', 'd2'):
+    debate = await env.debate(debate_id)
+    assert debate.status is DebateStatus.STOPPED
+    assert debate.status_reason == 'server_shutdown'
+    assert not runner.is_running(debate_id)
+
+
+async def test_stop_of_an_idle_debate_returns_false(env: Env) -> None:
+  await env.create()
+  assert await env.runner(fake_llm()).stop('d1') is False

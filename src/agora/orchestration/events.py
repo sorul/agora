@@ -1,0 +1,76 @@
+"""Debate events published by orchestration and streamed to clients.
+
+Every event carries a per-debate, strictly increasing `seq` assigned by the
+sink. Payloads are JSON-safe dictionaries (money as decimal strings,
+datetimes as ISO 8601 strings) so they can be sent over the wire as-is.
+
+Event types and payload fields:
+
+- `debate.status`: `status`, `reason` (or `None`), `message` (Spanish, or
+  `None`).
+- `round.started`: `round_number`.
+- `round.completed`: `round_number`, `status` (`completed`|`cancelled`),
+  `reason` (coordinator end reason, or `None`).
+- `intervention.started`: `intervention_id`, `party_id`, `acronym`,
+  `display_name`, `round_number`, `sequence`, `kind`, `reason`
+  (coordinator selection reason), `addressed_by` (party id or `None`).
+- `intervention.token`: `text`.
+- `intervention.completed`: `intervention` (the persisted intervention).
+- `intervention.cancelled`: `reason`; the partial text is discarded.
+- `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
+  `max_cost_eur` (decimal strings).
+- `error`: `code`, `message` (Spanish).
+"""
+
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from agora.shared.types import UtcDatetime, utc_now
+
+EventType = Literal[
+  'debate.status',
+  'round.started',
+  'round.completed',
+  'intervention.started',
+  'intervention.token',
+  'intervention.completed',
+  'intervention.cancelled',
+  'cost.updated',
+  'error',
+]
+
+
+class DebateEvent(BaseModel):
+  """One published event; `envelope()` is its wire representation."""
+
+  model_config = ConfigDict(frozen=True)
+
+  type: EventType
+  debate_id: str
+  intervention_id: str | None = None
+  seq: int
+  payload: dict[str, Any] = Field(default_factory=dict)
+  created_at: UtcDatetime = Field(default_factory=utc_now)
+
+  def envelope(self) -> dict[str, Any]:
+    return {
+      'type': self.type,
+      'debate_id': self.debate_id,
+      'intervention_id': self.intervention_id,
+      'seq': self.seq,
+      'payload': self.payload,
+    }
+
+
+class EventSink(Protocol):
+  """Destination of debate events; assigns `seq` and returns the event."""
+
+  async def publish(
+    self,
+    type: EventType,
+    debate_id: str,
+    payload: dict[str, Any],
+    *,
+    intervention_id: str | None = None,
+  ) -> DebateEvent: ...

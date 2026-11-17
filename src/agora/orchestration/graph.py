@@ -1,50 +1,320 @@
-"""Minimal debate graph: one opening statement per speaker."""
+"""Dynamic debate graph.
+
+`initialize → select_speaker → (speak → select_speaker)* → end_round →
+(select_speaker … | finish)`. The deterministic coordinator decides each
+turn. Nodes close over a `DebateContext` holding the runtime dependencies
+(repositories, the metered LLM client, the event sink), so the graph state
+itself stays JSON-only and checkpointable under thread id = debate id.
+
+Every status change is persisted first and published afterwards. The
+intervention being generated is mirrored in `DebateContext.live` so late
+subscribers can see its partial text; that partial text is never
+persisted.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Literal
+from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from agora.llm.ports import ChatMessage, LLMClient, LLMRequest
-from agora.orchestration.state import DebateGraphState, Turn
-
-# Placeholder prompt; personas and party programmes arrive in later phases.
-OPENING_SYSTEM_PROMPT = (
-  'Eres el portavoz ficticio de un partido político español en un debate '
-  'público. Defiende las posiciones de tu partido con respeto, claridad y '
-  'brevedad, sin hacerte pasar por ninguna persona real.'
+from agora.billing.budget import max_tokens_for_words
+from agora.debate.models import (
+  Debate,
+  DebateStatus,
+  Intervention,
+  InterventionKind,
 )
+from agora.debate.ports import DebateRepository, RoundRepository
+from agora.llm.ports import LLMClient, LLMRequest, StreamCompleted, TextDelta
+from agora.orchestration.coordinator import (
+  CoordinatorState,
+  EndRound,
+  ParticipantRef,
+  SpeakerSelected,
+  decide,
+  parse_mentions,
+  record_turn,
+  start_round,
+)
+from agora.orchestration.events import EventSink
+from agora.orchestration.prompts import TurnContext, build_intervention_messages
+from agora.orchestration.state import DebateGraphState
+from agora.personas.models import Participant
 
 
-def build_debate_graph(llm: LLMClient) -> StateGraph[DebateGraphState]:
+@dataclass
+class LiveIntervention:
+  """The intervention currently being streamed (in memory only)."""
+
+  intervention_id: str
+  party_id: str
+  acronym: str
+  display_name: str
+  round_number: int
+  sequence: int
+  kind: InterventionKind
+  reason: str
+  addressed_by: str | None
+  text: str = ''
+
+  def started_payload(self) -> dict[str, Any]:
+    return {
+      'intervention_id': self.intervention_id,
+      'party_id': self.party_id,
+      'acronym': self.acronym,
+      'display_name': self.display_name,
+      'round_number': self.round_number,
+      'sequence': self.sequence,
+      'kind': self.kind.value,
+      'reason': self.reason,
+      'addressed_by': self.addressed_by,
+    }
+
+
+@dataclass
+class DebateContext:
+  """Runtime dependencies and in-memory progress of one debate run."""
+
+  debate: Debate
+  participants: Sequence[Participant]
+  debates: DebateRepository
+  rounds: RoundRepository
+  llm: LLMClient
+  sink: EventSink
+  default_model: str
+  words_to_tokens: Decimal
+  live: LiveIntervention | None = None
+  open_round: int | None = None
+  by_party: dict[str, Participant] = field(init=False)
+
+  def __post_init__(self) -> None:
+    self.by_party = {p.party.id: p for p in self.participants}
+
+  @property
+  def debate_id(self) -> str:
+    return self.debate.id
+
+  async def set_status(
+    self,
+    status: DebateStatus,
+    *,
+    reason: str | None = None,
+    message: str | None = None,
+  ) -> None:
+    """Persist the status, then publish it."""
+    await self.debates.update_status(self.debate_id, status, reason=reason)
+    await self.sink.publish(
+      'debate.status',
+      self.debate_id,
+      {'status': status.value, 'reason': reason, 'message': message},
+    )
+
+  async def begin_round(self, number: int) -> None:
+    await self.rounds.start_round(self.debate_id, number)
+    self.open_round = number
+    await self.sink.publish(
+      'round.started', self.debate_id, {'round_number': number}
+    )
+
+
+def recursion_limit(rounds: int, max_interventions_per_round: int) -> int:
+  """Super-step budget: two steps per turn plus round and debate overhead."""
+  return rounds * (max_interventions_per_round * 2 + 4) + 10
+
+
+def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   """Return the uncompiled graph; callers compile it with a checkpointer."""
+  config = ctx.debate.config
 
-  async def opening(state: DebateGraphState) -> dict[str, list[Turn]]:
-    turns: list[Turn] = []
-    for speaker_id in state['speaker_ids']:
-      response = await llm.complete(
-        LLMRequest(
-          messages=(
-            ChatMessage(role='system', content=OPENING_SYSTEM_PROMPT),
-            ChatMessage(
-              role='user',
-              content=(
-                f'Tema del debate: {state["topic"]}. '
-                f'Haz tu declaración inicial como portavoz de {speaker_id}.'
-              ),
-            ),
+  async def initialize(state: DebateGraphState) -> dict[str, Any]:
+    await ctx.set_status(DebateStatus.RUNNING)
+    await ctx.begin_round(1)
+    coordinator = CoordinatorState(
+      participants=tuple(
+        ParticipantRef(party_id=p.party.id, acronym=p.party.acronym)
+        for p in ctx.participants
+      ),
+      round_number=1,
+      max_interventions_per_round=config.max_interventions_per_round,
+    )
+    return {'coordinator': coordinator.model_dump(mode='json')}
+
+  async def select_speaker(state: DebateGraphState) -> dict[str, Any]:
+    decision = decide(_coordinator(state))
+    return {'decision': decision.model_dump(mode='json')}
+
+  async def speak(state: DebateGraphState) -> dict[str, Any]:
+    coordinator = _coordinator(state)
+    decision = SpeakerSelected.model_validate(state['decision'])
+    speaker = ctx.by_party[decision.party_id]
+    addressed_by = None
+    if decision.reason == 'pending_reply':
+      addressed_by = next(
+        (
+          p.requested_by
+          for p in coordinator.pending_replies
+          if p.party_id == decision.party_id
+        ),
+        None,
+      )
+    is_opening = decision.reason == 'opening'
+    sequence = state['next_sequence']
+    live = LiveIntervention(
+      intervention_id=uuid4().hex,
+      party_id=speaker.party.id,
+      acronym=speaker.party.acronym,
+      display_name=speaker.spokesperson.display_name,
+      round_number=coordinator.round_number,
+      sequence=sequence,
+      kind=InterventionKind.OPENING if is_opening else InterventionKind.REPLY,
+      reason=decision.reason,
+      addressed_by=addressed_by,
+    )
+    recent = await ctx.debates.list_interventions(
+      ctx.debate_id,
+      after_sequence=max(0, sequence - 1 - config.memory_recent_interventions),
+    )
+    request = LLMRequest(
+      messages=build_intervention_messages(
+        question=ctx.debate.topic,
+        speaker=speaker,
+        participants=ctx.participants,
+        recent=recent,
+        turn=TurnContext(
+          round_number=coordinator.round_number,
+          is_opening=is_opening,
+          addressed_by=(
+            None if addressed_by is None else ctx.by_party[addressed_by]
           ),
-          metadata={'agent_id': speaker_id, 'purpose': 'opening'},
+        ),
+        max_words=config.max_words_per_intervention,
+      ),
+      model=speaker.spokesperson.model or ctx.default_model,
+      max_tokens=max_tokens_for_words(
+        config.max_words_per_intervention, ctx.words_to_tokens
+      ),
+      metadata={
+        'debate_id': ctx.debate_id,
+        'agent_id': speaker.party.id,
+        'agent_acronym': speaker.party.acronym,
+        'purpose': 'intervention',
+        'round_number': str(coordinator.round_number),
+        'intervention_id': live.intervention_id,
+        'max_words': str(config.max_words_per_intervention),
+      },
+    )
+    ctx.live = live
+    await ctx.sink.publish(
+      'intervention.started',
+      ctx.debate_id,
+      live.started_payload(),
+      intervention_id=live.intervention_id,
+    )
+    content: str | None = None
+    async for event in ctx.llm.stream(request):
+      if isinstance(event, TextDelta):
+        live.text += event.text
+        await ctx.sink.publish(
+          'intervention.token',
+          ctx.debate_id,
+          {'text': event.text},
+          intervention_id=live.intervention_id,
         )
-      )
-      turns.append(
-        {
-          'speaker_id': speaker_id,
-          'kind': 'opening',
-          'content': response.content,
-        }
-      )
-    return {'turns': turns}
+      elif isinstance(event, StreamCompleted):
+        content = event.response.content
+    if content is None:
+      content = live.text
+    addressed_to = parse_mentions(
+      content, coordinator.participants, speaker.party.id
+    )
+    intervention = Intervention(
+      id=live.intervention_id,
+      debate_id=ctx.debate_id,
+      round_number=coordinator.round_number,
+      sequence=sequence,
+      speaker_id=speaker.party.id,
+      kind=live.kind,
+      content=content,
+      addressed_to=addressed_to,
+    )
+    await ctx.debates.append_intervention(intervention)
+    ctx.live = None
+    await ctx.sink.publish(
+      'intervention.completed',
+      ctx.debate_id,
+      {'intervention': intervention.model_dump(mode='json')},
+      intervention_id=intervention.id,
+    )
+    updated = record_turn(coordinator, speaker.party.id, addressed_to)
+    return {
+      'coordinator': updated.model_dump(mode='json'),
+      'decision': None,
+      'next_sequence': sequence + 1,
+    }
+
+  async def end_round(state: DebateGraphState) -> dict[str, Any]:
+    coordinator = _coordinator(state)
+    decision = EndRound.model_validate(state['decision'])
+    number = coordinator.round_number
+    await ctx.rounds.complete_round(ctx.debate_id, number)
+    ctx.open_round = None
+    await ctx.sink.publish(
+      'round.completed',
+      ctx.debate_id,
+      {
+        'round_number': number,
+        'status': 'completed',
+        'reason': decision.reason,
+      },
+    )
+    if number >= config.rounds:
+      return {'decision': None, 'done': True}
+    await ctx.begin_round(number + 1)
+    return {
+      'coordinator': start_round(coordinator, number + 1).model_dump(
+        mode='json'
+      ),
+      'decision': None,
+    }
+
+  async def finish(state: DebateGraphState) -> dict[str, Any]:
+    await ctx.set_status(DebateStatus.FINISHED)
+    return {}
+
+  def after_select(state: DebateGraphState) -> Literal['speak', 'end_round']:
+    decision = state['decision'] or {}
+    return (
+      'speak' if decision.get('kind') == 'speaker_selected' else 'end_round'
+    )
+
+  def after_round(
+    state: DebateGraphState,
+  ) -> Literal['select_speaker', 'finish']:
+    return 'finish' if state['done'] else 'select_speaker'
 
   graph = StateGraph(DebateGraphState)
-  graph.add_node('opening', opening)
-  graph.add_edge(START, 'opening')
-  graph.add_edge('opening', END)
+  graph.add_node('initialize', initialize)
+  graph.add_node('select_speaker', select_speaker)
+  graph.add_node('speak', speak)
+  graph.add_node('end_round', end_round)
+  graph.add_node('finish', finish)
+  graph.add_edge(START, 'initialize')
+  graph.add_edge('initialize', 'select_speaker')
+  graph.add_conditional_edges(
+    'select_speaker', after_select, ['speak', 'end_round']
+  )
+  graph.add_edge('speak', 'select_speaker')
+  graph.add_conditional_edges(
+    'end_round', after_round, ['select_speaker', 'finish']
+  )
+  graph.add_edge('finish', END)
   return graph
+
+
+def _coordinator(state: DebateGraphState) -> CoordinatorState:
+  if state['coordinator'] is None:
+    raise RuntimeError('the debate graph was not initialized')
+  return CoordinatorState.model_validate(state['coordinator'])
