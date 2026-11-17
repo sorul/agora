@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from pydantic import ValidationError
 
@@ -113,3 +115,21 @@ async def test_stream_of_empty_content_only_completes() -> None:
   usage = events[0].response.usage
   assert usage is not None
   assert usage.completion_tokens == 0
+
+
+async def test_can_omit_usage() -> None:
+  llm = FakeLLM(['uno dos'], report_usage=False)
+
+  response = await llm.complete(make_request())
+
+  assert response.usage is None
+
+
+async def test_stream_delay_between_chunks() -> None:
+  llm = FakeLLM(['uno dos tres'], chunk_delay_seconds=0.02)
+
+  started = time.monotonic()
+  events = [event async for event in llm.stream(make_request())]
+
+  assert len(events) == 4
+  assert time.monotonic() - started >= 0.05

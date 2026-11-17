@@ -78,7 +78,7 @@ history browser, web search (Phases 2–6).
       repositories; fictional fixtures + seeding.
 - [x] T3 Cost layer: pricing port + LiteLLM price adapter, budget,
       `MeteredLLMClient`, cost repository.
-- [ ] T4 LiteLLM adapter (async, streaming, usage, timeout/API error/
+- [x] T4 LiteLLM adapter (async, streaming, usage, timeout/API error/
       cancellation mapping, no credential logging) + composition factory.
 - [ ] T5 Deterministic coordinator + mention parsing.
 - [ ] T6 Orchestration: debate graph, Spanish prompts, `EventSink`,
@@ -135,6 +135,13 @@ non-trivial files): W1 = T1–T5, W2 = T6–T7, W3 = T8–T9.
   its logging. `LLMResponse.usage` is now `TokenUsage | None`. RED:
   collection ImportErrors for `agora.billing.budget/metered/
   litellm_pricing`. GREEN: `pytest -q` 120 passed; ruff/mypy clean.
+  Commit `7d74744`.
+- T4 (W1): commit `feat(llm): add LiteLLM adapter and client factory`.
+  Tests mock `litellm.acompletion` only (no network). Errors map to
+  `agora.llm.errors` raised `from None` with safe messages; caplog and
+  messages asserted free of the fake API key. RED: collection ImportError
+  for `agora.llm.litellm_client`/`factory`. GREEN: `pytest -q` 148
+  passed; ruff/mypy clean.
 
 ## Next step
 

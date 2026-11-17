@@ -9,6 +9,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+LLMBackend = Literal['fake', 'litellm']
 
 
 class Settings(BaseSettings):
@@ -23,6 +24,14 @@ class Settings(BaseSettings):
 
   data_dir: Path = Path('data')
   log_level: LogLevel = 'INFO'
+
+  # LLM. `fake` needs no keys or network; `litellm` reads provider keys
+  # (e.g. OPENAI_API_KEY) from the environment itself.
+  llm_backend: LLMBackend = 'fake'
+  default_model: str = 'fake/debate'
+  llm_timeout_seconds: Annotated[float, Field(gt=0)] = 60.0
+  llm_temperature: Annotated[float, Field(ge=0, le=2)] | None = 0.7
+  fake_stream_delay_seconds: Annotated[float, Field(ge=0)] = 0.0
 
   # Billing. The USD->EUR rate is an approximate, manually maintained value;
   # override it with AGORA_USD_TO_EUR_RATE.

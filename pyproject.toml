@@ -67,3 +67,7 @@ warn_required_dynamic_aliases = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+  # Emitted by pydantic while building litellm's own types; not actionable.
+  "ignore:Item .* is using the `ReadOnly` qualifier:UserWarning",
+]
