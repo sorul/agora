@@ -55,7 +55,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
 - [x] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
       tests (state recovered by thread id).
 - [x] T6 FastAPI app factory + `/api/health` + test.
-- [ ] T7 Frontend: Vite + React + TS shell (Spanish UI), Vitest test,
+- [x] T7 Frontend: Vite + React + TS shell (Spanish UI), Vitest test,
       `tsc` check.
 - [ ] T8 Architecture documentation (`docs/architecture.md`).
 
@@ -111,7 +111,13 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
   agora.api.app:create_app --port 8765` -> startup complete,
   `curl /api/health` -> `{"status":"ok"}` (200), clean shutdown, `agora.db`
   created.
+- T6 commit: `d7293cf`.
+- T7 (delegated writer): `npm create vite@latest -- --template react-ts`
+  (Vite 8.3.8, React 19, TypeScript 7.0.2, oxlint instead of ESLint — kept
+  as `lint`). Boilerplate assets/README/public removed. RED `vitest run`
+  -> 1 failed file (template App); GREEN `npm test` -> 1 passed;
+  `npm run typecheck` ok; `npm run build` ok; `npm run lint` exit 0.
 
 ## Next step
 
-T7 frontend shell.
+T8 architecture documentation.
