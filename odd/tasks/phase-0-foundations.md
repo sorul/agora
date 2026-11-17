@@ -54,7 +54,7 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
       tests.
 - [x] T5 Basic LangGraph graph with `AsyncSqliteSaver` checkpointer +
       tests (state recovered by thread id).
-- [ ] T6 FastAPI app factory + `/api/health` + test.
+- [x] T6 FastAPI app factory + `/api/health` + test.
 - [ ] T7 Frontend: Vite + React + TS shell (Spanish UI), Vitest test,
       `tsc` check.
 - [ ] T8 Architecture documentation (`docs/architecture.md`).
@@ -104,7 +104,14 @@ Qdrant, sentence-transformers, fact-checker, moderation (Phases 1–6).
   RED `pytest tests/orchestration` -> collection error; GREEN `pytest -q`
   -> 49 passed, no warnings; `mypy` -> no issues in 40 files. State is a
   plain TypedDict (`turns` reduced with `operator.add`).
+- T5 commit: `d8228c7`.
+- T6 (delegated writer): RED `pytest tests/api` -> collection error;
+  GREEN `pytest -q` -> 51 passed; `mypy` -> no issues in 47 files.
+  Runtime: `AGORA_DATA_DIR=<scratch> uvicorn --factory
+  agora.api.app:create_app --port 8765` -> startup complete,
+  `curl /api/health` -> `{"status":"ok"}` (200), clean shutdown, `agora.db`
+  created.
 
 ## Next step
 
-T6 FastAPI app factory and health endpoint.
+T7 frontend shell.
