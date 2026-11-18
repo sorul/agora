@@ -25,6 +25,7 @@ FINDING_FIELDS = {
   'status',
   'explanation',
   'uncertainty',
+  'flags',
   'from_cache',
   'verified_at',
   'evidence',
@@ -37,6 +38,8 @@ EVIDENCE_FIELDS = {
   'party_id',
   'excerpt',
   'relation',
+  'publication_date',
+  'document_version',
 }
 
 

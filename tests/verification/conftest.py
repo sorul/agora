@@ -150,6 +150,9 @@ class Corpus:
   async def get(self, document_id: str) -> Document | None:
     return self.documents.get(document_id)
 
+  async def list_documents(self) -> list[Document]:
+    return list(self.documents.values())
+
   def service(self) -> RetrievalService:
     return RetrievalService(
       self, self, top_k=6, min_score=0.5, max_context_chars=10_000

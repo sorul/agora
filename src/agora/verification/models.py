@@ -13,6 +13,8 @@ Predictions, opinions and rhetoric are always `not_verifiable`.
 import hashlib
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any, Self
@@ -59,6 +61,39 @@ class EvidenceRelation(StrEnum):
   SUPPORTS = 'supports'
   CONTRADICTS = 'contradicts'
   CONTEXT = 'context'
+
+
+class VerdictFlag(StrEnum):
+  """Deterministic review flags about the temporal context of a verdict.
+
+  `temporal_conflict`: supporting and contradicting evidence come from
+  different versions (or dates) of one source or party, which may record
+  different historical positions; the verdict is never `supported` or
+  `contradicted` then. `undated_source`: every decisive passage comes from
+  a document without publication date. `multiple_versions`: a decisive
+  passage comes from a source with other versions in the corpus (the
+  newest is never preferred automatically, nor an older one deemed
+  false). The last two raise the uncertainty to at least `medium`.
+  """
+
+  TEMPORAL_CONFLICT = 'temporal_conflict'
+  UNDATED_SOURCE = 'undated_source'
+  MULTIPLE_VERSIONS = 'multiple_versions'
+
+
+@dataclass(frozen=True)
+class SourceContext:
+  """Temporal metadata of a passage's document, read from SQLite when
+  the claim is verified. `has_versions`: other documents of the corpus
+  are versions of the same source."""
+
+  publication_date: date | None = None
+  effective_date: date | None = None
+  document_version: str | None = None
+  source_title: str | None = None
+  source_key: str | None = None
+  party_id: str | None = None
+  has_versions: bool = False
 
 
 class RoundVerificationStatus(StrEnum):
@@ -166,7 +201,10 @@ class Claim(BaseModel):
 
 class EvidenceRef(BaseModel):
   """A retrieved passage the verdict relies on, under its per-claim
-  marker (`E1..En`)."""
+  marker (`E1..En`). `publication_date` and `document_version` are a
+  snapshot of the document's metadata when it was verified (`None` when
+  unknown, and for evidence stored before they existed), so a historical
+  verdict stays explainable after the metadata is edited."""
 
   model_config = ConfigDict(frozen=True)
 
@@ -177,6 +215,8 @@ class EvidenceRef(BaseModel):
   party_id: NonEmptyStr | None = None
   excerpt: Annotated[str, Field(max_length=CITATION_EXCERPT_MAX_CHARS)]
   relation: EvidenceRelation
+  publication_date: date | None = None
+  document_version: str | None = None
 
 
 def _check_evidence(
@@ -197,7 +237,8 @@ def _check_evidence(
 
 class ClaimVerdict(BaseModel):
   """Assessment of one claim. `from_cache` marks a reused verdict;
-  `cache_key` is `None` for deterministic `not_verifiable` verdicts."""
+  `cache_key` is `None` for deterministic `not_verifiable` verdicts.
+  `flags` are deterministic review flags (see `VerdictFlag`)."""
 
   model_config = ConfigDict(frozen=True)
 
@@ -206,6 +247,7 @@ class ClaimVerdict(BaseModel):
   explanation: Annotated[str, Field(max_length=EXPLANATION_MAX_CHARS)]
   uncertainty: Uncertainty
   evidence: tuple[EvidenceRef, ...] = ()
+  flags: tuple[VerdictFlag, ...] = ()
   model: str | None = None
   cache_key: str | None = None
   from_cache: bool = False
@@ -228,6 +270,7 @@ class CachedVerdict(BaseModel):
   explanation: Annotated[str, Field(max_length=EXPLANATION_MAX_CHARS)]
   uncertainty: Uncertainty
   evidence: tuple[EvidenceRef, ...] = ()
+  flags: tuple[VerdictFlag, ...] = ()
   model: NonEmptyStr
   created_at: UtcDatetime = Field(default_factory=utc_now)
 

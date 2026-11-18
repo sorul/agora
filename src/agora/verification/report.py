@@ -4,7 +4,9 @@ The same dictionary is the `round.verified` event payload and an entry of
 the REST detail's `verifications`, so live and stored views never
 diverge. Every finding carries its short reference (`ref`, `V-…`) and
 its correction state (`resolution`: `open`, `acknowledged` or
-`corrected`, with `resolved_by_intervention_id` and `resolved_at`);
+`corrected`, with `resolved_by_intervention_id` and `resolved_at`),
+its deterministic temporal review `flags` and, per evidence passage, the
+document's `publication_date` / `document_version` when verified;
 later changes arrive as `claim.resolved` events (`resolution_report`).
 Money is a decimal string in euros (or `None` when unknown);
 datetimes are ISO 8601 strings.
@@ -49,6 +51,7 @@ def finding_report(item: VerifiedClaim) -> dict[str, Any]:
     'status': None if verdict is None else verdict.status.value,
     'explanation': None if verdict is None else verdict.explanation,
     'uncertainty': None if verdict is None else verdict.uncertainty.value,
+    'flags': [] if verdict is None else [f.value for f in verdict.flags],
     'from_cache': False if verdict is None else verdict.from_cache,
     'verified_at': _iso(None if verdict is None else verdict.verified_at),
     'evidence': [

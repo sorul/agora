@@ -93,6 +93,11 @@ class VerificationRepository(Protocol):
 
 
 class DocumentLookup(Protocol):
-  """Document metadata (content hash, embedding space) for cache keys."""
+  """Document metadata from SQLite: content hash and embedding space for
+  cache keys, temporal metadata and source versions for verdicts."""
 
   async def get(self, document_id: str) -> Document | None: ...
+
+  async def list_documents(self) -> list[Document]:
+    """All stored documents (to find other versions of a source)."""
+    ...

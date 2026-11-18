@@ -290,7 +290,10 @@ class CostsOut(_Out):
 
 class VerificationEvidenceOut(_Out):
   """A corpus passage a verdict relies on. `relation` is `supports`,
-  `contradicts` or `context`; `marker` (`E1`..) is per claim."""
+  `contradicts` or `context`; `marker` (`E1`..) is per claim.
+  `publication_date` / `document_version` snapshot the document's
+  metadata at verification time (`None` when unknown or verified before
+  they existed)."""
 
   marker: str
   document_id: str
@@ -299,6 +302,8 @@ class VerificationEvidenceOut(_Out):
   party_id: str | None
   excerpt: str
   relation: str
+  publication_date: date | None = None
+  document_version: str | None = None
 
 
 class VerificationFindingOut(_Out):
@@ -309,6 +314,11 @@ class VerificationFindingOut(_Out):
   `insufficient_evidence`, `not_verifiable`, or `None` when the verifier
   returned no verdict (then `explanation`, `uncertainty` and
   `verified_at` are `None` too). `uncertainty`: `low`, `medium`, `high`.
+  `flags` lists deterministic temporal review flags: `temporal_conflict`
+  (supporting and contradicting evidence from different versions or
+  dates of one source or party: never resolved, `insufficient_evidence`),
+  `undated_source` (rests only on undated documents) and
+  `multiple_versions` (rests on a source with other versions).
 
   `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
   the debate) shown to the speakers. `resolution` (`open`,
@@ -334,6 +344,7 @@ class VerificationFindingOut(_Out):
   status: str | None
   explanation: str | None
   uncertainty: str | None
+  flags: list[str] = Field(default_factory=list)
   from_cache: bool
   verified_at: datetime | None
   evidence: list[VerificationEvidenceOut]

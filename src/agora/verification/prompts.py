@@ -7,6 +7,10 @@ is rendered inside tagged blocks after `neutralize_passage`, which turns
 every `<`/`>` into a guillemet and `[F1]`/`[E1]`-like sequences into
 `(F1)`/`(E1)`, keeping the text length so quotes can be mapped back.
 
+Each passage header carries its document's temporal metadata from SQLite
+(`publicado`, `versión`, `vigente desde`, `fuente`); unknown values read
+`desconocida` and source titles are untrusted text like any passage.
+
 The prompts are neutral: they never rank parties, endorse positions or
 declare winners. Bump `PROMPT_VERSION` whenever a prompt changes so the
 verification cache never reuses verdicts obtained with older rules.
@@ -19,9 +23,9 @@ from dataclasses import dataclass
 from agora.knowledge.models import RetrievedPassage
 from agora.knowledge.untrusted import neutralize_passage
 from agora.llm.ports import ChatMessage
-from agora.verification.models import Claim
+from agora.verification.models import Claim, SourceContext
 
-PROMPT_VERSION = 'fact-check-v1'
+PROMPT_VERSION = 'fact-check-v2'
 
 EXTRACTION_PURPOSE = 'claim_extraction'
 VERIFICATION_PURPOSE = 'fact_check'
@@ -75,6 +79,22 @@ _VERIFICATION_FORMAT = json.dumps(
 )
 
 
+_TEMPORAL_RULES = (
+  '- Cada fragmento indica la fecha de publicación, la versión y, si se '
+  'conoce, la fecha de entrada en vigor de su documento; «desconocida» '
+  'significa que no consta.',
+  '- Un programa publicado en una fecha documenta la posición del partido '
+  'en esa fecha, no necesariamente la actual.',
+  '- Una ley o norma vigente desde una fecha pudo cambiar después.',
+  '- Fragmentos de fechas o versiones distintas pueden describir '
+  'posiciones históricas diferentes, no una contradicción.',
+  '- Si los documentos no permiten establecer la posición actual, usa '
+  '`insufficient_evidence` y explica la incertidumbre temporal.',
+  '- No deduzcas un cambio de posición solo a partir de las fechas.',
+  '- Un documento más antiguo no es falso por ser antiguo.',
+)
+
+
 @dataclass(frozen=True)
 class InterventionView:
   """An intervention as shown to the extractor."""
@@ -91,6 +111,7 @@ class NumberedPassage:
 
   marker: str
   passage: RetrievedPassage
+  source: SourceContext | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +210,7 @@ def build_verification_messages(
       '- Ten en cuenta fechas, ámbito, matices y condiciones; si hay '
       'fragmentos contradictorios o antiguos, explícalo y eleva la '
       'incertidumbre.',
+      *_TEMPORAL_RULES,
       '- Cita solo marcadores que existan para esa afirmación.',
       '- '
       + _UNTRUSTED.format(
@@ -238,6 +260,21 @@ def _render_passage(numbered: NumberedPassage) -> str:
   party = passage.party_id or 'sin partido'
   meta.append(f'partido: {neutralize(party)}')
   meta.append(f'tipo: {passage.source_type}')
+  meta.extend(_temporal_meta(numbered.source))
   return (
     f'[{numbered.marker}] ({", ".join(meta)})\n{neutralize(passage.chunk.text)}'
   )
+
+
+def _temporal_meta(source: SourceContext | None) -> list[str]:
+  context = source or SourceContext()
+  published = context.publication_date
+  meta = [
+    f'publicado: {"desconocida" if published is None else published}',
+    f'versión: {neutralize(context.document_version or "desconocida")}',
+  ]
+  if context.effective_date is not None:
+    meta.append(f'vigente desde: {context.effective_date}')
+  if context.source_title is not None:
+    meta.append(f'fuente: «{neutralize(context.source_title)}»')
+  return meta

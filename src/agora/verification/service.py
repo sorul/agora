@@ -21,6 +21,13 @@ Pipeline (`FactChecker.verify_round`):
    documents, `supported`/`contradicted` without matching evidence become
    `insufficient_evidence`, and conflicting evidence is never resolved in
    favor of either side (`insufficient_evidence`, high uncertainty).
+7. Temporal rules over the documents' SQLite metadata: conflicting
+   evidence from different versions or dates of one source or party is
+   flagged `temporal_conflict` (`insufficient_evidence`, high
+   uncertainty); a verdict resting only on undated documents is flagged
+   `undated_source` and one resting on a source with other versions
+   `multiple_versions` (both: uncertainty at least `medium`). Dates alone
+   never decide a verdict and an older version is never deemed false.
 
 A claim the verifier left out keeps no verdict; when the verifier
 returned none of the requested verdicts the round fails. Invalid JSON,
@@ -33,13 +40,15 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from agora.billing.budget import BudgetExceededError
 from agora.debate.models import Intervention, InterventionKind
 from agora.knowledge.errors import ExternalSourceDisabledError
+from agora.knowledge.metadata import same_source
 from agora.knowledge.models import (
+  Document,
   RetrievalFilters,
   RetrievedPassage,
   citation_excerpt,
@@ -58,7 +67,9 @@ from agora.verification.models import (
   EvidenceRelation,
   RoundVerification,
   RoundVerificationStatus,
+  SourceContext,
   Uncertainty,
+  VerdictFlag,
   VerificationStatus,
   VerifiedClaim,
 )
@@ -102,6 +113,12 @@ _CONFLICT_TEXT = (
   'Los fragmentos recuperados apuntan en direcciones opuestas; no se '
   'puede concluir.'
 )
+_TEMPORAL_CONFLICT_TEXT = (
+  'Los fragmentos que respaldan y contradicen la afirmación proceden de '
+  'versiones o fechas distintas de una misma fuente o partido: pueden '
+  'reflejar posiciones de momentos diferentes, no una contradicción. Con '
+  'este corpus no se puede establecer cuál es la posición actual.'
+)
 _DOWNGRADED_TEXT = (
   'Ningún fragmento válido respalda ni contradice la afirmación.'
 )
@@ -125,6 +142,14 @@ class _Pending:
   claim: Claim
   passages: tuple[NumberedPassage, ...]
   cache_key: str | None
+
+  @property
+  def sources(self) -> dict[str, SourceContext]:
+    return {
+      p.passage.chunk.document_id: p.source
+      for p in self.passages
+      if p.source is not None
+    }
 
 
 def normalize_claim_text(text: str) -> str:
@@ -269,6 +294,8 @@ class _Run:
     self._by_acronym = {
       p.party.acronym.casefold(): p.party.id for p in participants
     }
+    self._documents: dict[str, Document | None] = {}
+    self._corpus: list[Document] | None = None
     self.llm_calls = 0
 
   async def execute(
@@ -415,11 +442,43 @@ class _Run:
 
   async def _prepare(self, claim: Claim) -> _Pending:
     passages = await self._passages(claim)
-    numbered = tuple(
-      NumberedPassage(marker=f'E{n}', passage=p)
-      for n, p in enumerate(passages, start=1)
+    numbered: list[NumberedPassage] = []
+    for n, passage in enumerate(passages, start=1):
+      numbered.append(
+        NumberedPassage(
+          marker=f'E{n}',
+          passage=passage,
+          source=await self._source(passage.chunk.document_id),
+        )
+      )
+    return _Pending(
+      claim, tuple(numbered), await self._cache_key(claim, passages)
     )
-    return _Pending(claim, numbered, await self._cache_key(claim, passages))
+
+  async def _document(self, document_id: str) -> Document | None:
+    if document_id not in self._documents:
+      self._documents[document_id] = await self._c._documents.get(document_id)
+    return self._documents[document_id]
+
+  async def _source(self, document_id: str) -> SourceContext | None:
+    """Temporal metadata of a passage's document, from SQLite."""
+    document = await self._document(document_id)
+    if document is None:
+      return None
+    if self._corpus is None:
+      self._corpus = await self._c._documents.list_documents()
+    return SourceContext(
+      publication_date=document.publication_date,
+      effective_date=document.effective_date,
+      document_version=document.document_version,
+      source_title=document.source_title,
+      source_key=document.source_key,
+      party_id=document.party_id,
+      has_versions=any(
+        other.id != document.id and same_source(document, other)
+        for other in self._corpus
+      ),
+    )
 
   async def _passages(self, claim: Claim) -> tuple[RetrievedPassage, ...]:
     service = await self._service()
@@ -489,12 +548,15 @@ class _Run:
   ) -> str | None:
     fingerprints: list[str] = []
     for passage in passages:
-      document = await self._c._documents.get(passage.chunk.document_id)
+      document = await self._document(passage.chunk.document_id)
       if document is None or document.embedding_space is None:
         return None  # unknown provenance: never cached
+      # Temporal metadata is part of the prompt: editing it invalidates.
       fingerprints.append(
         f'{passage.chunk.chunk_id}@{document.content_hash}'
-        f'@{document.embedding_space}'
+        f'@{document.embedding_space}@{document.publication_date or ""}'
+        f'@{document.effective_date or ""}@{document.document_version or ""}'
+        f'@{document.source_key or ""}'
       )
     payload = json.dumps(
       [
@@ -541,6 +603,7 @@ class _Run:
       cached.explanation,
       cached.uncertainty,
       evidence,
+      item.sources,
       model=cached.model,
       cache_key=cached.cache_key,
       from_cache=True,
@@ -602,6 +665,7 @@ class _Run:
               explanation=verdict.explanation,
               uncertainty=verdict.uncertainty,
               evidence=verdict.evidence,
+              flags=verdict.flags,
               model=self._c._model,
             )
           )
@@ -650,15 +714,16 @@ def _deterministic(
 def _from_verifier(
   item: _Pending, raw: VerifierVerdict, model: str
 ) -> ClaimVerdict:
-  by_marker = {p.marker: p.passage for p in item.passages}
+  by_marker = {p.marker: p for p in item.passages}
   evidence: list[EvidenceRef] = []
   used: set[str] = set()
   for ref in raw.evidence:
     marker = ref.marker.strip().strip('[]')
-    passage = by_marker.get(marker)
-    if passage is None or marker in used:
+    numbered = by_marker.get(marker)
+    if numbered is None or marker in used:
       continue  # unknown markers are dropped, never fabricated
     used.add(marker)
+    passage, source = numbered.passage, numbered.source
     evidence.append(
       EvidenceRef(
         marker=marker,
@@ -668,6 +733,8 @@ def _from_verifier(
         party_id=passage.party_id,
         excerpt=citation_excerpt(passage.chunk.text),
         relation=ref.relation,
+        publication_date=None if source is None else source.publication_date,
+        document_version=None if source is None else source.document_version,
       )
     )
   return _settle(
@@ -676,6 +743,7 @@ def _from_verifier(
     raw.explanation,
     raw.uncertainty,
     tuple(evidence),
+    item.sources,
     model=model,
     cache_key=item.cache_key,
     from_cache=False,
@@ -688,12 +756,16 @@ def _settle(
   explanation: str,
   uncertainty: Uncertainty,
   evidence: tuple[EvidenceRef, ...],
+  sources: Mapping[str, SourceContext],
   *,
   model: str | None,
   cache_key: str | None,
   from_cache: bool,
 ) -> ClaimVerdict:
-  """Apply the deterministic rules to a verifier (or cached) outcome."""
+  """Apply the deterministic rules to a verifier (or cached) outcome.
+
+  `sources` maps document ids to their current temporal metadata; flags
+  are recomputed from it, so a reused verdict reflects the corpus."""
   if not claim.verifiable:
     return _deterministic(claim, VerificationStatus.NOT_VERIFIABLE)
   if claim.target_party_id is not None:
@@ -710,8 +782,15 @@ def _settle(
     EvidenceRelation.SUPPORTS,
     EvidenceRelation.CONTRADICTS,
   } <= relations
+  flags: list[VerdictFlag] = []
+  temporal = conflicting and _temporal_conflict(evidence, sources)
   if status is VerificationStatus.NOT_VERIFIABLE:
     evidence = ()
+  elif temporal:
+    flags.append(VerdictFlag.TEMPORAL_CONFLICT)
+    status = VerificationStatus.INSUFFICIENT_EVIDENCE
+    explanation = _TEMPORAL_CONFLICT_TEXT
+    uncertainty = Uncertainty.HIGH
   elif conflicting and status in (
     VerificationStatus.SUPPORTED,
     VerificationStatus.CONTRADICTED,
@@ -731,13 +810,66 @@ def _settle(
     uncertainty = Uncertainty.HIGH
   if conflicting and uncertainty is Uncertainty.LOW:
     uncertainty = Uncertainty.MEDIUM
+  decisive = _decisive(status, evidence)
+  if decisive:
+    contexts = [sources.get(e.document_id) for e in decisive]
+    if all(c is None or c.publication_date is None for c in contexts):
+      flags.append(VerdictFlag.UNDATED_SOURCE)
+    if any(c is not None and c.has_versions for c in contexts):
+      flags.append(VerdictFlag.MULTIPLE_VERSIONS)
+    if flags and uncertainty is Uncertainty.LOW:
+      uncertainty = Uncertainty.MEDIUM
   return ClaimVerdict(
     claim_id=claim.id,
     status=status,
     explanation=explanation,
     uncertainty=uncertainty,
     evidence=evidence,
+    flags=tuple(flags),
     model=model,
     cache_key=cache_key,
     from_cache=from_cache,
   )
+
+
+def _decisive(
+  status: VerificationStatus, evidence: Sequence[EvidenceRef]
+) -> list[EvidenceRef]:
+  """The evidence a `supported` / `contradicted` verdict rests on."""
+  relation = {
+    VerificationStatus.SUPPORTED: EvidenceRelation.SUPPORTS,
+    VerificationStatus.CONTRADICTED: EvidenceRelation.CONTRADICTS,
+  }.get(status)
+  return [e for e in evidence if e.relation is relation]
+
+
+def _temporal_conflict(
+  evidence: Sequence[EvidenceRef], sources: Mapping[str, SourceContext]
+) -> bool:
+  """Supporting and contradicting passages come from different versions
+  of one source, or from documents of one party with different known
+  publication dates."""
+  supports = [e for e in evidence if e.relation is EvidenceRelation.SUPPORTS]
+  contradicts = [
+    e for e in evidence if e.relation is EvidenceRelation.CONTRADICTS
+  ]
+  for s in supports:
+    for c in contradicts:
+      if s.document_id == c.document_id:
+        continue
+      a, b = sources.get(s.document_id), sources.get(c.document_id)
+      if a is None or b is None:
+        continue
+      if a.source_key is not None and (
+        a.source_key == b.source_key and a.party_id == b.party_id
+      ):
+        return True
+      if (
+        a.party_id is not None
+        and a.party_id == b.party_id
+        and a.publication_date is not None
+        and b.publication_date is not None
+        and a.publication_date != b.publication_date
+      ):
+        return True
+  return False
