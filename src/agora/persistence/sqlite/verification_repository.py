@@ -6,6 +6,13 @@ claims, verdict columns and evidence rows are inserted, so re-saving a
 round is idempotent and a failure leaves the earlier state intact.
 Attempts (`verification_attempts`) are written one row per attempt, so
 retries never duplicate claims: only the successful attempt saves them.
+
+Claim resolutions (`resolve_claim`) only move forward (`open` →
+`acknowledged` → `corrected`). Retries only ever save rounds that are not
+`completed` (those have no claims yet), and a re-saved claim keeps its
+stored resolution while it stays contradicted, so a resolution is never
+lost. Claim references (`V-…`) are assigned over the whole debate in
+storage order (see `assign_claim_refs`).
 """
 
 import sqlite3
@@ -19,9 +26,11 @@ from pydantic import TypeAdapter
 
 from agora.debate.errors import DebateNotFoundError
 from agora.verification.models import (
+  RESOLUTION_RANK,
   CachedVerdict,
   Claim,
   ClaimKind,
+  ClaimResolution,
   ClaimVerdict,
   EvidenceRef,
   EvidenceRelation,
@@ -31,6 +40,7 @@ from agora.verification.models import (
   VerificationAttempt,
   VerificationStatus,
   VerifiedClaim,
+  assign_claim_refs,
 )
 
 _EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])
@@ -46,7 +56,12 @@ _ATTEMPT_COLUMNS = (
 _CLAIM_COLUMNS = (
   'id, debate_id, round_number, position, intervention_id, speaker_id, '
   'party_id, target_party_id, kind, quote, text, status, explanation, '
-  'uncertainty, model, cache_key, from_cache, verified_at'
+  'uncertainty, model, cache_key, from_cache, verified_at, resolution, '
+  'resolved_by_intervention_id, resolved_at'
+)
+_FEEDBACK_STATUSES = (
+  VerificationStatus.CONTRADICTED.value,
+  VerificationStatus.INSUFFICIENT_EVIDENCE.value,
 )
 _EVIDENCE_COLUMNS = (
   'claim_id, position, marker, document_id, chunk_id, filename, party_id, '
@@ -80,16 +95,20 @@ class SqliteVerificationRepository:
     _check_round(verification, claims, verdicts)
     by_claim = {v.claim_id: v for v in verdicts}
     try:
+      kept = await self._resolutions(
+        verification.debate_id, verification.round_number
+      )
       await self._upsert_round(verification)
       await self._conn.execute(
         'DELETE FROM claims WHERE debate_id = ? AND round_number = ?',
         (verification.debate_id, verification.round_number),
       )
       await self._conn.executemany(
-        f'INSERT INTO claims ({_CLAIM_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        f'INSERT INTO claims ({_CLAIM_COLUMNS}) VALUES ('
+        + ', '.join('?' for _ in range(21))
+        + ')',
         [
-          _claim_row(position, claim, by_claim.get(claim.id))
+          _claim_row(position, claim, by_claim.get(claim.id), kept)
           for position, claim in enumerate(claims)
         ],
       )
@@ -153,8 +172,95 @@ class SqliteVerificationRepository:
     query += ' ORDER BY round_number, position'
     async with self._conn.execute(query, params) as cursor:
       rows = list(await cursor.fetchall())
+    return await self._verified(debate_id, rows)
+
+  async def list_feedback_candidates(
+    self, debate_id: str, *, before_round: int
+  ) -> list[VerifiedClaim]:
+    """`contradicted` and `insufficient_evidence` claims of the rounds
+    before `before_round` whose verification is `completed`, ordered by
+    round, then extraction order. Failed, skipped, paused, cancelled and
+    not-applicable rounds never contribute."""
+    columns = ', '.join(f'c.{c.strip()}' for c in _CLAIM_COLUMNS.split(','))
+    async with self._conn.execute(
+      f'SELECT {columns} FROM claims c JOIN round_verifications r'
+      ' ON r.debate_id = c.debate_id AND r.round_number = c.round_number'
+      ' WHERE c.debate_id = ? AND c.round_number < ? AND r.status = ?'
+      ' AND c.status IN (?, ?) ORDER BY c.round_number, c.position',
+      (
+        debate_id,
+        before_round,
+        RoundVerificationStatus.COMPLETED.value,
+        *_FEEDBACK_STATUSES,
+      ),
+    ) as cursor:
+      rows = list(await cursor.fetchall())
+    return await self._verified(debate_id, rows)
+
+  async def resolve_claim(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    resolved_at: datetime,
+  ) -> VerifiedClaim | None:
+    """Move a `contradicted` claim forward to `resolution`; the updated
+    claim, or `None` when nothing changed (unknown or not contradicted
+    claim, same resolution, or a downgrade from `corrected`)."""
+    async with self._conn.execute(
+      'SELECT debate_id, status, resolution FROM claims WHERE id = ?',
+      (claim_id,),
+    ) as cursor:
+      row = await cursor.fetchone()
+    if row is None or row[1] != VerificationStatus.CONTRADICTED.value:
+      return None
+    current = ClaimResolution(row[2])
+    if RESOLUTION_RANK[resolution] <= RESOLUTION_RANK[current]:
+      return None
+    await self._conn.execute(
+      'UPDATE claims SET resolution = ?, resolved_by_intervention_id = ?,'
+      ' resolved_at = ? WHERE id = ?',
+      (resolution.value, intervention_id, resolved_at.isoformat(), claim_id),
+    )
+    await self._conn.commit()
+    async with self._conn.execute(
+      f'SELECT {_CLAIM_COLUMNS} FROM claims WHERE id = ?', (claim_id,)
+    ) as cursor:
+      rows = list(await cursor.fetchall())
+    [updated] = await self._verified(row[0], rows)
+    return updated
+
+  async def _verified(
+    self, debate_id: str, rows: list[Any]
+  ) -> list[VerifiedClaim]:
     evidence = await self._evidence([row[0] for row in rows])
-    return [_to_verified(row, evidence.get(row[0], ())) for row in rows]
+    refs = await self._refs(debate_id) if rows else {}
+    return [
+      _to_verified(row, evidence.get(row[0], ()), refs.get(row[0]))
+      for row in rows
+    ]
+
+  async def _refs(self, debate_id: str) -> dict[str, str]:
+    async with self._conn.execute(
+      'SELECT id FROM claims WHERE debate_id = ?'
+      ' ORDER BY round_number, position',
+      (debate_id,),
+    ) as cursor:
+      rows = await cursor.fetchall()
+    return assign_claim_refs(row[0] for row in rows)
+
+  async def _resolutions(
+    self, debate_id: str, round_number: int
+  ) -> dict[str, tuple[Any, ...]]:
+    async with self._conn.execute(
+      'SELECT id, resolution, resolved_by_intervention_id, resolved_at'
+      ' FROM claims WHERE debate_id = ? AND round_number = ?'
+      ' AND resolution != ?',
+      (debate_id, round_number, ClaimResolution.OPEN.value),
+    ) as cursor:
+      rows = await cursor.fetchall()
+    return {row[0]: tuple(row[1:]) for row in rows}
 
   async def save_attempt(self, attempt: VerificationAttempt) -> None:
     try:
@@ -308,8 +414,18 @@ def _check_round(
 
 
 def _claim_row(
-  position: int, claim: Claim, verdict: ClaimVerdict | None
+  position: int,
+  claim: Claim,
+  verdict: ClaimVerdict | None,
+  kept: dict[str, tuple[Any, ...]],
 ) -> tuple[Any, ...]:
+  resolution: tuple[Any, ...] = (ClaimResolution.OPEN.value, None, None)
+  if (
+    verdict is not None
+    and verdict.status is VerificationStatus.CONTRADICTED
+    and claim.id in kept
+  ):
+    resolution = kept[claim.id]
   return (
     claim.id,
     claim.debate_id,
@@ -329,6 +445,7 @@ def _claim_row(
     None if verdict is None else verdict.cache_key,
     0 if verdict is None else int(verdict.from_cache),
     None if verdict is None else verdict.verified_at.isoformat(),
+    *resolution,
   )
 
 
@@ -351,7 +468,9 @@ def _iso(value: datetime | None) -> str | None:
   return None if value is None else value.isoformat()
 
 
-def _to_verified(row: Any, evidence: tuple[EvidenceRef, ...]) -> VerifiedClaim:
+def _to_verified(
+  row: Any, evidence: tuple[EvidenceRef, ...], ref: str | None
+) -> VerifiedClaim:
   claim = Claim(
     id=row[0],
     debate_id=row[1],
@@ -364,8 +483,14 @@ def _to_verified(row: Any, evidence: tuple[EvidenceRef, ...]) -> VerifiedClaim:
     quote=row[9],
     text=row[10],
   )
+  tracking: dict[str, Any] = {
+    'ref': ref,
+    'resolution': ClaimResolution(row[18]),
+    'resolved_by_intervention_id': row[19],
+    'resolved_at': None if row[20] is None else datetime.fromisoformat(row[20]),
+  }
   if row[11] is None:
-    return VerifiedClaim(claim=claim)
+    return VerifiedClaim.model_validate({'claim': claim, **tracking})
   verdict = ClaimVerdict(
     claim_id=claim.id,
     status=VerificationStatus(row[11]),
@@ -377,4 +502,6 @@ def _to_verified(row: Any, evidence: tuple[EvidenceRef, ...]) -> VerifiedClaim:
     from_cache=bool(row[16]),
     verified_at=datetime.fromisoformat(row[17]),
   )
-  return VerifiedClaim(claim=claim, verdict=verdict)
+  return VerifiedClaim.model_validate(
+    {'claim': claim, 'verdict': verdict, **tracking}
+  )

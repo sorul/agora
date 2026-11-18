@@ -17,6 +17,7 @@ from agora.verification.models import (
   CachedVerdict,
   Claim,
   ClaimKind,
+  ClaimResolution,
   ClaimVerdict,
   EvidenceRef,
   EvidenceRelation,
@@ -26,6 +27,8 @@ from agora.verification.models import (
   VerificationAttempt,
   VerificationStatus,
   VerifiedClaim,
+  assign_claim_refs,
+  claim_ref,
 )
 from agora.verification.ports import VerificationRepository
 from tests.persistence.conftest import DEFAULT_PARTIES, seed_parties
@@ -340,3 +343,186 @@ async def test_attempts_are_stored_once_per_attempt(
   assert await repo.list_attempts('debate-1', round_number=2) == []
   with pytest.raises(DebateNotFoundError):
     await repo.save_attempt(first.model_copy(update={'debate_id': 'nope'}))
+
+
+def _contradicted(claim_id: str) -> ClaimVerdict:
+  return _verdict(
+    claim_id,
+    status=VerificationStatus.CONTRADICTED,
+    evidence=(_evidence(EvidenceRelation.CONTRADICTS),),
+  )
+
+
+def _insufficient(claim_id: str) -> ClaimVerdict:
+  return _verdict(
+    claim_id,
+    status=VerificationStatus.INSUFFICIENT_EVIDENCE,
+    evidence=(),
+  )
+
+
+async def test_resolutions_only_move_forward(
+  repo: SqliteVerificationRepository,
+) -> None:
+  await repo.save_round(
+    _round(),
+    [_claim('c1'), _claim('c2', intervention_id='i2', speaker_id='ufs')],
+    [_contradicted('c1'), _insufficient('c2')],
+  )
+
+  acknowledged = await repo.resolve_claim(
+    'c1', ClaimResolution.ACKNOWLEDGED, intervention_id='i2', resolved_at=T0
+  )
+  again = await repo.resolve_claim(
+    'c1', ClaimResolution.ACKNOWLEDGED, intervention_id='i1', resolved_at=T1
+  )
+  corrected = await repo.resolve_claim(
+    'c1', ClaimResolution.CORRECTED, intervention_id='i1', resolved_at=T1
+  )
+  downgrade = await repo.resolve_claim(
+    'c1', ClaimResolution.ACKNOWLEDGED, intervention_id='i2', resolved_at=T0
+  )
+  insufficient = await repo.resolve_claim(
+    'c2', ClaimResolution.CORRECTED, intervention_id='i2', resolved_at=T0
+  )
+  unknown = await repo.resolve_claim(
+    'nope', ClaimResolution.CORRECTED, intervention_id='i2', resolved_at=T0
+  )
+
+  assert acknowledged is not None
+  assert acknowledged.resolution is ClaimResolution.ACKNOWLEDGED
+  assert again is None and downgrade is None
+  assert insufficient is None and unknown is None
+  assert corrected is not None
+  assert (corrected.resolved_by_intervention_id, corrected.resolved_at) == (
+    'i1',
+    T1,
+  )
+  c1, c2 = await repo.list_claims('debate-1')
+  assert c1 == corrected
+  assert c1.ref == claim_ref('c1')
+  assert c2.resolution is ClaimResolution.OPEN
+  assert c2.resolved_by_intervention_id is None
+
+
+async def test_resaving_a_round_keeps_resolutions_of_contradicted_claims(
+  repo: SqliteVerificationRepository,
+) -> None:
+  claims = [_claim('c1'), _claim('c2', intervention_id='i2')]
+  await repo.save_round(
+    _round(), claims, [_contradicted('c1'), _contradicted('c2')]
+  )
+  for claim_id in ('c1', 'c2'):
+    await repo.resolve_claim(
+      claim_id, ClaimResolution.CORRECTED, intervention_id='i2', resolved_at=T1
+    )
+
+  await repo.save_round(_round(), claims, [_contradicted('c1'), _verdict('c2')])
+
+  c1, c2 = await repo.list_claims('debate-1')
+  assert (c1.resolution, c1.resolved_by_intervention_id) == (
+    ClaimResolution.CORRECTED,
+    'i2',
+  )
+  # No longer contradicted: nothing left to resolve.
+  assert c2.resolution is ClaimResolution.OPEN
+
+
+async def test_feedback_candidates_come_only_from_completed_rounds(
+  repo: SqliteVerificationRepository,
+) -> None:
+  await repo.save_round(
+    _round(claim_count=3),
+    [
+      _claim('c1'),
+      _claim('c2', intervention_id='i2'),
+      _claim('c3', intervention_id='i2'),
+    ],
+    [_contradicted('c1'), _insufficient('c2'), _verdict('c3')],
+  )
+  for number, status in (
+    (2, RoundVerificationStatus.SKIPPED),
+    (3, RoundVerificationStatus.FAILED),
+    (4, RoundVerificationStatus.NOT_APPLICABLE),
+  ):
+    await repo.save_round(
+      _round(round_number=number, status=status, claim_count=1),
+      [_claim(f'r{number}', round_number=number)],
+      [_contradicted(f'r{number}')],
+    )
+  await repo.save_round(
+    _round(round_number=5, claim_count=1),
+    [_claim('c5', round_number=5)],
+    [_contradicted('c5')],
+  )
+
+  before_five = await repo.list_feedback_candidates('debate-1', before_round=5)
+  before_six = await repo.list_feedback_candidates('debate-1', before_round=6)
+
+  assert [c.claim.id for c in before_five] == ['c1', 'c2']
+  assert [c.claim.id for c in before_six] == ['c1', 'c2', 'c5']
+
+
+def test_claim_refs_are_short_stable_and_unique_in_a_debate() -> None:
+  first = 'clm-abcdef0123456789'
+  colliding = 'clm-abcdef9876543210'
+  other = 'clm-0011223344556677'
+
+  refs = assign_claim_refs([first, other, colliding])
+
+  assert refs[first] == claim_ref(first) == 'V-abcdef'
+  assert refs[other] == 'V-001122'
+  # The later colliding claim gets a longer reference; earlier ones keep
+  # theirs.
+  assert refs[colliding] == 'V-abcdef9'
+  assert assign_claim_refs([first, other]) == {
+    first: 'V-abcdef',
+    other: 'V-001122',
+  }
+  assert claim_ref('c1').startswith('V-') and len(claim_ref('c1')) == 8
+
+
+async def test_v10_reads_v9_claims_as_open(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await _v10_setup(conn)
+    await apply_migrations(conn)
+    repo = SqliteVerificationRepository(conn)
+    [claim] = await repo.list_feedback_candidates('d1', before_round=2)
+  finally:
+    await conn.close()
+
+  assert claim.resolution is ClaimResolution.OPEN
+  assert claim.resolved_by_intervention_id is None
+  assert claim.resolved_at is None
+  assert claim.ref == 'V-001122'
+
+
+async def _v10_setup(conn: aiosqlite.Connection) -> None:
+  for version, sql in enumerate(MIGRATIONS[:9], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.executescript(
+    """
+    INSERT INTO debates (id, topic, config, status, created_at)
+      VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00');
+    INSERT INTO interventions (id, debate_id, round_number, sequence,
+      speaker_id, kind, content, addressed_to, citations, created_at)
+      VALUES ('i1', 'd1', 1, 1, 'pfn', 'opening', 'Texto', '[]', '[]',
+      '2026-06-01T10:00:00+00:00');
+    INSERT INTO round_verifications (debate_id, round_number, status,
+      claim_count, started_at)
+      VALUES ('d1', 1, 'completed', 1, '2026-06-01T10:00:00+00:00');
+    INSERT INTO claims (id, debate_id, round_number, position,
+      intervention_id, speaker_id, kind, quote, text, status, explanation,
+      uncertainty, verified_at)
+      VALUES ('clm-00112233445566ff', 'd1', 1, 0, 'i1', 'pfn', 'factual',
+      'Texto', 'Texto', 'contradicted', 'No.', 'low',
+      '2026-06-01T10:00:00+00:00');
+    INSERT INTO claim_evidence (claim_id, position, marker, document_id,
+      chunk_id, filename, excerpt, relation)
+      VALUES ('clm-00112233445566ff', 0, 'E1', 'doc', 'doc:0', 'a.txt',
+      'Texto', 'contradicts');
+    """
+  )

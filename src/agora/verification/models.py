@@ -10,9 +10,12 @@ a claim is contradicted only when a retrieved passage contradicts it.
 Predictions, opinions and rhetoric are always `not_verifiable`.
 """
 
+import hashlib
+import re
+from collections.abc import Iterable
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -71,6 +74,69 @@ class RoundVerificationStatus(StrEnum):
   CANCELLED = 'cancelled'
   NOT_APPLICABLE = 'not_applicable'
   SKIPPED = 'skipped'
+
+
+class ClaimResolution(StrEnum):
+  """What the responsible speaker did about a `contradicted` claim.
+
+  Only an explicit marker in a later intervention of that speaker changes
+  it (`[RECONOZCO V-…]` → `acknowledged`, `[RECTIFICO V-…]` →
+  `corrected`); silence never does, and `corrected` is final. Claims with
+  any other verdict stay `open` and are never resolvable.
+  """
+
+  OPEN = 'open'
+  ACKNOWLEDGED = 'acknowledged'
+  CORRECTED = 'corrected'
+
+
+RESOLUTION_RANK = {
+  ClaimResolution.OPEN: 0,
+  ClaimResolution.ACKNOWLEDGED: 1,
+  ClaimResolution.CORRECTED: 2,
+}
+
+CLAIM_REF_PREFIX = 'V-'
+CLAIM_REF_HEX = 6
+_CLAIM_ID = re.compile(r'^clm-([0-9a-f]{16})$')
+
+
+def _ref_hex(claim_id: str) -> str:
+  """The hash part of a `clm-…` id, else the sha256 of the id."""
+  match = _CLAIM_ID.match(claim_id)
+  if match is not None:
+    return match.group(1)
+  return hashlib.sha256(claim_id.encode()).hexdigest()
+
+
+def claim_ref(claim_id: str) -> str:
+  """Short stable reference (`V-` + 6 hex) of a claim, before any
+  collision handling (see `assign_claim_refs`)."""
+  return CLAIM_REF_PREFIX + _ref_hex(claim_id)[:CLAIM_REF_HEX]
+
+
+def assign_claim_refs(claim_ids: Iterable[str]) -> dict[str, str]:
+  """References of a debate's claims, unique within it.
+
+  `claim_ids` must be in storage order (round, then position). The first
+  claim with a given 6-hex prefix keeps `V-` + 6 hex; a later colliding
+  one gets the shortest longer prefix not used yet. Claims are only ever
+  appended after earlier completed rounds, so an assigned reference never
+  changes. With 6 hex digits (16.7 M values) a debate of 100 claims
+  collides with probability ≈ 3·10⁻⁴.
+  """
+  refs: dict[str, str] = {}
+  used: set[str] = set()
+  for claim_id in claim_ids:
+    digits = _ref_hex(claim_id)
+    length = CLAIM_REF_HEX
+    ref = CLAIM_REF_PREFIX + digits[:length]
+    while ref in used and length < len(digits):
+      length += 1
+      ref = CLAIM_REF_PREFIX + digits[:length]
+    used.add(ref)
+    refs[claim_id] = ref
+  return refs
 
 
 class Claim(BaseModel):
@@ -173,18 +239,47 @@ class CachedVerdict(BaseModel):
 
 class VerifiedClaim(BaseModel):
   """A claim with its verdict; `verdict` is `None` when the verifier
-  returned none for it."""
+  returned none for it.
+
+  `ref` is its short reference (`V-xxxxxx`), assigned by the repository
+  over the whole debate (defaults to `claim_ref(claim.id)`).
+  `resolution` and its fields track a `contradicted` claim's explicit
+  correction (see `ClaimResolution`).
+  """
 
   model_config = ConfigDict(frozen=True)
 
   claim: Claim
   verdict: ClaimVerdict | None = None
+  ref: Annotated[str, Field(pattern=r'^V-[0-9a-f]{6,64}$')] = ''
+  resolution: ClaimResolution = ClaimResolution.OPEN
+  resolved_by_intervention_id: str | None = None
+  resolved_at: UtcDatetime | None = None
+
+  @model_validator(mode='before')
+  @classmethod
+  def _default_ref(cls, data: Any) -> Any:
+    if isinstance(data, dict) and not data.get('ref'):
+      claim = data.get('claim')
+      claim_id = claim.id if isinstance(claim, Claim) else None
+      if isinstance(claim, dict):
+        claim_id = claim.get('id')
+      if isinstance(claim_id, str):
+        data = {**data, 'ref': claim_ref(claim_id)}
+    return data
 
   @model_validator(mode='after')
   def _same_claim(self) -> Self:
     if self.verdict is not None and self.verdict.claim_id != self.claim.id:
       raise ValueError('the verdict belongs to another claim')
     return self
+
+  @property
+  def contradicted(self) -> bool:
+    return (
+      self.verdict is not None
+      and self.verdict.status is VerificationStatus.CONTRADICTED
+    )
 
 
 class RoundVerification(BaseModel):

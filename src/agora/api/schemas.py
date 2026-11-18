@@ -308,9 +308,21 @@ class VerificationFindingOut(_Out):
   `insufficient_evidence`, `not_verifiable`, or `None` when the verifier
   returned no verdict (then `explanation`, `uncertainty` and
   `verified_at` are `None` too). `uncertainty`: `low`, `medium`, `high`.
+
+  `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
+  the debate) shown to the speakers. `resolution` (`open`,
+  `acknowledged`, `corrected`) is what the responsible speaker did about
+  a `contradicted` claim, set only by an explicit `[RECONOZCO V-…]` /
+  `[RECTIFICO V-…]` in a later intervention of theirs
+  (`resolved_by_intervention_id`, `resolved_at`); any other verdict stays
+  `open`. The debate's pending contradictions are derived from these
+  findings: `status == 'contradicted'` and `resolution != 'corrected'` in
+  rounds whose verification is `completed`.
   """
 
   claim_id: str
+  ref: str
+  round_number: int
   intervention_id: str
   speaker_id: str
   party_id: str | None
@@ -324,6 +336,9 @@ class VerificationFindingOut(_Out):
   from_cache: bool
   verified_at: datetime | None
   evidence: list[VerificationEvidenceOut]
+  resolution: str = 'open'
+  resolved_by_intervention_id: str | None = None
+  resolved_at: datetime | None = None
 
 
 class VerificationAttemptOut(_Out):

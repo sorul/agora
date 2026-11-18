@@ -32,9 +32,13 @@ included, before the next round starts or the debate finishes (see
 `VerificationAwaitingDecision` out of the graph instead of advancing: the
 runner leaves the debate `awaiting_verification`, and once the moderator
 retries or skips it a new run starts at the next round (`start_round`).
-The next round's prompts carry that round's completed findings as
-independent feedback; a round whose verification failed, was skipped or
-did not apply gives none.
+Every later prompt carries the bounded, cumulative findings of all the
+earlier rounds whose verification completed (see
+`orchestration.feedback`); a round whose verification failed, was
+skipped or did not apply gives none. After each intervention is
+persisted and announced, its explicit `[RECTIFICO V-…]` /
+`[RECONOZCO V-…]` markers resolve the speaker's earlier contradicted
+claims (see `orchestration.corrections`).
 """
 
 from collections.abc import AsyncIterator, Sequence
@@ -65,6 +69,7 @@ from agora.orchestration.coordinator import (
   record_turn,
   start_round,
 )
+from agora.orchestration.corrections import apply_corrections
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.grounding import (
@@ -82,7 +87,7 @@ from agora.orchestration.prompts import (
 from agora.orchestration.state import DebateGraphState
 from agora.orchestration.word_limit import WordLimiter
 from agora.personas.models import Participant
-from agora.verification.models import RoundVerificationStatus, VerifiedClaim
+from agora.verification.models import VerifiedClaim
 
 
 @dataclass
@@ -158,17 +163,27 @@ class DebateContext:
       {'status': status.value, 'reason': reason, 'message': message},
     )
 
-  async def round_feedback(self, number: int) -> tuple[VerifiedClaim, ...]:
-    """Findings of round `number` when its verification completed."""
-    if self.fact_check is None or number < 1:
+  async def feedback_candidates(
+    self, round_number: int
+  ) -> tuple[VerifiedClaim, ...]:
+    """Findings of every round before `round_number` whose verification
+    completed (the prompt builders select and bound them)."""
+    if self.fact_check is None or round_number <= 1:
       return ()
     repo = self.fact_check.verifications
-    verification = await repo.get_round(self.debate_id, number)
-    if verification is None or (
-      verification.status is not RoundVerificationStatus.COMPLETED
-    ):
-      return ()
-    return tuple(await repo.list_claims(self.debate_id, round_number=number))
+    return tuple(
+      await repo.list_feedback_candidates(
+        self.debate_id, before_round=round_number
+      )
+    )
+
+  async def apply_corrections(self, intervention: Intervention) -> None:
+    """Resolve the claims the intervention explicitly corrects."""
+    if self.fact_check is None:
+      return
+    await apply_corrections(
+      self.fact_check.verifications, self.sink, intervention
+    )
 
   async def begin_round(self, number: int) -> None:
     await self.rounds.start_round(self.debate_id, number)
@@ -250,7 +265,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     evidence: tuple[EvidencePassage, ...] = ()
     feedback: tuple[VerifiedClaim, ...] = ()
     if documentary:
-      feedback = await ctx.round_feedback(coordinator.round_number - 1)
+      feedback = await ctx.feedback_candidates(coordinator.round_number)
       evidence = await retrieve_evidence(
         ctx.retrieval,
         build_retrieval_query(ctx.debate.topic, recent),
@@ -349,6 +364,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     await ctx.debates.append_intervention(intervention)
     await announce_intervention(ctx, intervention)
     ctx.live = None
+    await ctx.apply_corrections(intervention)
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),

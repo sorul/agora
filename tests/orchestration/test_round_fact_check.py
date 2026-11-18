@@ -381,25 +381,34 @@ async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:
   contradicted = {c.claim.speaker_id for c in claims}
   round_two = speaker_requests(llm, 2)
   assert round_two
+  first_turns: dict[str, str] = {}
   for request in round_two:
     system, prompt = (m.content for m in request.messages)
-    assert 'Verificación independiente de la ronda 1' in prompt
-    assert 'rectifícala' in system
+    assert 'Verificación independiente acumulada' in prompt
+    assert '[RECTIFICO V-xxxxxx]' in system
     assert '«Evidencia insuficiente» no confirma ni refuta' in system
-    speaker = request.metadata['agent_id']
-    own = '- Tu afirmación — Contradicha:' in prompt
-    assert own is (speaker in contradicted)
+    first_turns.setdefault(request.metadata['agent_id'], prompt)
     # Markers inside quoted claims are neutralized.
     assert '[E1]' not in prompt
-  by_round = {(i.round_number, i.speaker_id): i.content for i in interventions}
+  for speaker, prompt in first_turns.items():
+    own = re.search(
+      r'^- \[V-[0-9a-f]+\] Tu afirmación \(ronda 1\) — '
+      r'Contradicha:',
+      prompt,
+      re.M,
+    )
+    assert (own is not None) is (speaker in contradicted)
+  first_reply: dict[str, str] = {}
+  for i in interventions:
+    if i.round_number == 2:
+      first_reply.setdefault(i.speaker_id, i.content)
   for speaker in contradicted & {PARTY_A, PARTY_B}:
-    assert by_round[(2, speaker)].startswith('Rectifico:')
+    assert first_reply[speaker].startswith('[RECTIFICO V-')
+    assert 'Rectifico:' in first_reply[speaker]
   # Past interventions are never rewritten.
   stored = {c.claim.intervention_id for c in claims}
   assert all(
-    not i.content.startswith('Rectifico:')
-    for i in interventions
-    if i.id in stored
+    'Rectifico:' not in i.content for i in interventions if i.id in stored
   )
 
 

@@ -291,4 +291,14 @@ MIGRATIONS: tuple[str, ...] = (
     UNIQUE (debate_id, round_number, attempt)
   );
   """,
+  # 10: Phase 3.1 persistent feedback. What the responsible speaker did
+  # about a contradicted claim (`open`, `acknowledged`, `corrected`), set
+  # only by an explicit marker in one of its later interventions; claims
+  # stored before stay `open`.
+  """
+  ALTER TABLE claims
+    ADD COLUMN resolution TEXT NOT NULL DEFAULT 'open';
+  ALTER TABLE claims ADD COLUMN resolved_by_intervention_id TEXT;
+  ALTER TABLE claims ADD COLUMN resolved_at TEXT;
+  """,
 )

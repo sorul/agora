@@ -1,12 +1,14 @@
 """Ports of the verification feature, implemented by outbound adapters."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol
 
 from agora.knowledge.models import Document
 from agora.verification.models import (
   CachedVerdict,
   Claim,
+  ClaimResolution,
   ClaimVerdict,
   RoundVerification,
   VerificationAttempt,
@@ -32,7 +34,8 @@ class VerificationRepository(Protocol):
     verdicts: Sequence[ClaimVerdict],
   ) -> None:
     """Atomically store the round state and replace all its claims,
-    verdicts and evidence. Re-saving a round is idempotent. Raises
+    verdicts and evidence. Re-saving a round is idempotent and keeps the
+    resolution of a claim that is still contradicted. Raises
     `ValueError` when a verdict references a claim not in `claims` or a
     claim belongs to another round."""
     ...
@@ -49,6 +52,27 @@ class VerificationRepository(Protocol):
     self, debate_id: str, *, round_number: int | None = None
   ) -> list[VerifiedClaim]:
     """Ordered by round, then extraction order."""
+    ...
+
+  async def list_feedback_candidates(
+    self, debate_id: str, *, before_round: int
+  ) -> list[VerifiedClaim]:
+    """`contradicted` and `insufficient_evidence` claims of the rounds
+    before `before_round` whose verification is `completed` (no other
+    round status contributes), ordered by round, then extraction order."""
+    ...
+
+  async def resolve_claim(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    resolved_at: datetime,
+  ) -> VerifiedClaim | None:
+    """Move a `contradicted` claim forward (`open` → `acknowledged` →
+    `corrected`, never back); the updated claim, or `None` when nothing
+    changed."""
     ...
 
   async def save_attempt(self, attempt: VerificationAttempt) -> None:

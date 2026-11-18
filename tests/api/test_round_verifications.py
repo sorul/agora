@@ -10,6 +10,11 @@ from tests.api.test_documentary_debates import run_debate, upload_programs
 
 FINDING_FIELDS = {
   'claim_id',
+  'ref',
+  'round_number',
+  'resolution',
+  'resolved_by_intervention_id',
+  'resolved_at',
   'intervention_id',
   'speaker_id',
   'party_id',
@@ -73,6 +78,8 @@ def test_documentary_rounds_are_verified_live_and_in_the_detail(
     assert set(finding) == FINDING_FIELDS
     assert finding['intervention_id'] in interventions
     assert finding['status'] in ('supported', 'insufficient_evidence')
+    assert finding['ref'].startswith('V-') and len(finding['ref']) >= 8
+    assert finding['resolution'] == 'open'
     for passage in finding['evidence']:
       assert set(passage) == EVIDENCE_FIELDS
   # Verification calls are part of the debate's costs.

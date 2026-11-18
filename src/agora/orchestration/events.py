@@ -19,6 +19,12 @@ Event types and payload fields:
   `not_applicable`), `model`, `error`, `claim_count`, `cost_eur`
   (decimal string or `None`), `started_at`, `completed_at` and
   `findings` (claims with their verdict and evidence passages).
+- `claim.resolved`: a speaker's explicit marker in a persisted
+  intervention changed the resolution of one of its earlier
+  contradicted claims: `claim_id`, `ref` (`V-…`), `round_number` (of the
+  claim), `speaker_id`, `resolution` (`acknowledged`|`corrected`),
+  `resolved_by_intervention_id`, `resolved_at`. Published after the
+  matching `intervention.completed`, with that intervention's id.
 - `intervention.started`: `intervention_id`, `party_id`, `acronym`,
   `display_name`, `round_number`, `sequence`, `kind`, `reason`
   (coordinator selection reason), `addressed_by` (party id or `None`).
@@ -45,6 +51,7 @@ EventType = Literal[
   'round.started',
   'round.completed',
   'round.verified',
+  'claim.resolved',
   'intervention.started',
   'intervention.token',
   'intervention.completed',

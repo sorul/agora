@@ -135,16 +135,25 @@ def test_flags_missing_own_party_documents() -> None:
   assert MARKER.findall(other) == ['[F1]', '[F3]']
 
 
-def test_acknowledges_an_own_contradicted_claim() -> None:
+def test_rectifies_an_own_open_contradicted_claim() -> None:
   feedback = (
-    'Pregunta\n\nVerificación independiente de la ronda 1 (…):\n'
-    '- Tu afirmación — Contradicha: «X». Explicación.\n\n' + BLOCK
+    'Pregunta\n\nVerificación independiente acumulada (…):\n'
+    '- [V-ab12cd] Tu afirmación (ronda 1) — Contradicha: «X». Explicación.\n'
+    '- [V-0f0f0f] Tu afirmación (ronda 2) — Contradicha, reconocida sin '
+    'rectificar: «Y». Explicación.\n\n' + BLOCK
   )
   others_only = feedback.replace('Tu afirmación', 'Afirmación de @UFS')
+  without = 'Pregunta\n\n' + BLOCK
 
   acknowledged = SpanishDebateResponder()(request(feedback))
   plain = SpanishDebateResponder()(request(others_only))
 
-  assert acknowledged.startswith('Rectifico:')
-  assert 'Rectifico' not in plain
+  # Only the open own claim is rectified, with its explicit marker.
+  assert acknowledged.startswith('[RECTIFICO V-ab12cd] Rectifico:')
+  assert 'V-0f0f0f' not in acknowledged
+  assert 'Rectifico' not in plain and 'RECTIFICO' not in plain
+  # A prompt without findings gets the same output as before.
+  assert SpanishDebateResponder()(request(without)) == (
+    SpanishDebateResponder()(request(without))
+  )
   assert MARKER.findall(acknowledged) == ['[F1]', '[F3]']

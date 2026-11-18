@@ -2,7 +2,11 @@
 
 The same dictionary is the `round.verified` event payload and an entry of
 the REST detail's `verifications`, so live and stored views never
-diverge. Money is a decimal string in euros (or `None` when unknown);
+diverge. Every finding carries its short reference (`ref`, `V-…`) and
+its correction state (`resolution`: `open`, `acknowledged` or
+`corrected`, with `resolved_by_intervention_id` and `resolved_at`);
+later changes arrive as `claim.resolved` events (`resolution_report`).
+Money is a decimal string in euros (or `None` when unknown);
 datetimes are ISO 8601 strings.
 """
 
@@ -33,6 +37,8 @@ def finding_report(item: VerifiedClaim) -> dict[str, Any]:
   claim, verdict = item.claim, item.verdict
   return {
     'claim_id': claim.id,
+    'ref': item.ref,
+    'round_number': claim.round_number,
     'intervention_id': claim.intervention_id,
     'speaker_id': claim.speaker_id,
     'party_id': claim.party_id,
@@ -49,6 +55,22 @@ def finding_report(item: VerifiedClaim) -> dict[str, Any]:
       e.model_dump(mode='json')
       for e in (() if verdict is None else verdict.evidence)
     ],
+    'resolution': item.resolution.value,
+    'resolved_by_intervention_id': item.resolved_by_intervention_id,
+    'resolved_at': _iso(item.resolved_at),
+  }
+
+
+def resolution_report(item: VerifiedClaim) -> dict[str, Any]:
+  """The `claim.resolved` event payload of a claim just resolved."""
+  return {
+    'claim_id': item.claim.id,
+    'ref': item.ref,
+    'round_number': item.claim.round_number,
+    'speaker_id': item.claim.speaker_id,
+    'resolution': item.resolution.value,
+    'resolved_by_intervention_id': item.resolved_by_intervention_id,
+    'resolved_at': _iso(item.resolved_at),
   }
 
 

@@ -140,7 +140,7 @@ async def test_retry_after_failure_continues_and_completes(env: Env) -> None:
   ]
   # The retried round's findings reach round 2 as feedback.
   assert all(
-    'Verificación independiente de la ronda 1' in r.messages[-1].content
+    'Verificación independiente acumulada' in r.messages[-1].content
     for r in speaker_requests(llm, 2)
   )
   retried = [
