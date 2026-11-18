@@ -150,6 +150,16 @@ class SqliteDebateRepository:
 
   async def append_intervention(self, intervention: Intervention) -> None:
     try:
+      await self.insert_intervention(intervention)
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+
+  async def insert_intervention(self, intervention: Intervention) -> None:
+    """The intervention and its citations, without committing (inside a
+    caller-owned transaction, which rolls back on error)."""
+    try:
       await self._conn.execute(
         f'INSERT INTO interventions ({_INTERVENTION_COLUMNS})'
         ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -194,14 +204,9 @@ class SqliteDebateRepository:
         ],
       )
     except sqlite3.IntegrityError as error:
-      await self._conn.rollback()
       if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
         raise DebateNotFoundError(intervention.debate_id) from error
       raise DuplicateInterventionError(intervention.id) from error
-    except BaseException:
-      await self._conn.rollback()
-      raise
-    await self._conn.commit()
 
   async def set_intervention_event_seq(
     self, intervention_id: str, event_seq: int

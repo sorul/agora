@@ -191,6 +191,7 @@ from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.transaction import SqliteUnitOfWork
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
@@ -803,6 +804,7 @@ class DebateRunner:
       participants=participants,
       debates=debates,
       rounds=SqliteRoundRepository(conn),
+      transactions=SqliteUnitOfWork(conn),
       llm=llm,
       sink=self._sink,
       default_model=self._settings.default_model,

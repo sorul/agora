@@ -43,11 +43,16 @@ never regenerated.
 Every later prompt carries the bounded, cumulative findings of all the
 earlier rounds whose verification completed (see
 `orchestration.feedback`); a round whose verification failed, was
-skipped or did not apply gives none. After each intervention is
-persisted and announced, the `[RECTIFICO V-…]` / `[RECONOZCO V-…]`
-markers its stream carried (never shown nor persisted), each backed by
-explicit natural-language wording in its sentence, resolve the speaker's
-earlier contradicted claims (see `orchestration.corrections`).
+skipped or did not apply gives none. The `[RECTIFICO V-…]` /
+`[RECONOZCO V-…]` markers an intervention's stream carried (never shown
+nor persisted), each backed by explicit natural-language wording in its
+sentence, resolve the speaker's earlier contradicted claims (see
+`orchestration.corrections`): the intervention, its citations and those
+corrections are written in one short transaction (`DebateContext.
+transactions`, opened after the stream ended), and announced only after
+it commits — `intervention.completed` first, then `claim.resolved` and
+`correction.recorded`. A failure or a cancellation before the commit
+leaves none of them.
 
 Moderator input lives in the transcript (see `agora.debate.moderation`):
 `select_speaker` reads it under `DebateContext.transcript_lock` and
@@ -79,7 +84,11 @@ from agora.debate.models import (
   InterventionKind,
 )
 from agora.debate.moderation import pending_directive
-from agora.debate.ports import DebateRepository, RoundRepository
+from agora.debate.ports import (
+  DebateRepository,
+  RoundRepository,
+  UnitOfWork,
+)
 from agora.knowledge.ports import RetrievalLogRepository
 from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
 from agora.orchestration.coordinator import (
@@ -96,7 +105,12 @@ from agora.orchestration.correction_stream import (
   CorrectionStream,
   PositionedMarker,
 )
-from agora.orchestration.corrections import apply_corrections
+from agora.orchestration.corrections import (
+  PlannedCorrection,
+  announce_corrections,
+  plan_corrections,
+  record_corrections,
+)
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.grounding import (
@@ -155,6 +169,8 @@ class DebateContext:
   participants: Sequence[Participant]
   debates: DebateRepository
   rounds: RoundRepository
+  # Groups an intervention with its corrections (one connection).
+  transactions: UnitOfWork
   llm: LLMClient
   sink: EventSink
   default_model: str
@@ -220,18 +236,37 @@ class DebateContext:
       )
     )
 
-  async def apply_corrections(
+  async def persist_intervention(
     self,
     intervention: Intervention,
     markers: Sequence[PositionedMarker],
   ) -> None:
-    """Resolve the claims the intervention explicitly corrects
-    (`markers`: those its stream carried, already removed from it)."""
-    if self.fact_check is None or not markers:
-      return
-    await apply_corrections(
-      self.fact_check.verifications, self.sink, intervention, markers
-    )
+    """Store the intervention and the corrections it makes (`markers`:
+    those its stream carried, already removed from it) in one
+    transaction, then announce them."""
+    planned: list[PlannedCorrection] = []
+    if self.fact_check is not None and markers:
+      planned = await plan_corrections(
+        self.fact_check.verifications, intervention, markers
+      )
+    moved: list[str] = []
+    async with self.transactions.transaction():
+      await self.debates.insert_intervention(intervention)
+      if self.fact_check is not None and planned:
+        moved = await record_corrections(
+          self.fact_check.verifications, intervention, planned
+        )
+    self.turn_sequence = None
+    await announce_intervention(self, intervention)
+    self.live = None
+    if self.fact_check is not None:
+      await announce_corrections(
+        self.fact_check.verifications,
+        self.sink,
+        intervention,
+        planned,
+        moved,
+      )
 
   async def begin_round(self, number: int) -> None:
     await self.rounds.start_round(self.debate_id, number)
@@ -462,11 +497,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       truncated=limiter.truncated,
       **grounding,
     )
-    await ctx.debates.append_intervention(intervention)
-    ctx.turn_sequence = None
-    await announce_intervention(ctx, intervention)
-    ctx.live = None
-    await ctx.apply_corrections(intervention, limiter.markers)
+    await ctx.persist_intervention(intervention, limiter.markers)
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),

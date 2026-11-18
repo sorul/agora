@@ -9,7 +9,9 @@ retries never duplicate claims: only the successful attempt saves them.
 
 Correction relationships (`apply_correction`, table
 `intervention_corrections`) are written together with the resolution
-they cause, one row per intervention and claim.
+they cause, one row per intervention and claim. `record_correction` does
+the same without committing, inside a caller-owned transaction (see
+`persistence.sqlite.transaction`).
 
 Claim resolutions (`resolve_claim`) only move forward (`open` →
 `acknowledged` → `corrected`). Retries only ever save rounds that are not
@@ -249,27 +251,59 @@ class SqliteVerificationRepository:
     if debate_id is None:
       return None
     try:
-      await self._conn.execute(
-        'INSERT INTO intervention_corrections (debate_id, intervention_id,'
-        ' claim_id, ref, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-        ' ON CONFLICT (intervention_id, claim_id) DO NOTHING',
-        (
-          debate_id,
-          intervention_id,
-          claim_id,
-          ref,
-          resolution.value,
-          resolved_at.isoformat(),
-        ),
-      )
-      moved = await self._move_forward(
-        claim_id, resolution, intervention_id, resolved_at
+      moved = await self._record(
+        debate_id, claim_id, resolution, intervention_id, ref, resolved_at
       )
     except BaseException:
       await self._conn.rollback()
       raise
     await self._conn.commit()
     return await self._claim(debate_id, claim_id) if moved else None
+
+  async def record_correction(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> bool:
+    """`apply_correction` without committing (inside a caller-owned
+    transaction); whether the claim's resolution moved."""
+    debate_id = await self._contradicted_debate(claim_id)
+    if debate_id is None:
+      return False
+    return await self._record(
+      debate_id, claim_id, resolution, intervention_id, ref, resolved_at
+    )
+
+  async def _record(
+    self,
+    debate_id: str,
+    claim_id: str,
+    resolution: ClaimResolution,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> bool:
+    """The relationship row and the forward move (no commit)."""
+    await self._conn.execute(
+      'INSERT INTO intervention_corrections (debate_id, intervention_id,'
+      ' claim_id, ref, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ' ON CONFLICT (intervention_id, claim_id) DO NOTHING',
+      (
+        debate_id,
+        intervention_id,
+        claim_id,
+        ref,
+        resolution.value,
+        resolved_at.isoformat(),
+      ),
+    )
+    return await self._move_forward(
+      claim_id, resolution, intervention_id, resolved_at
+    )
 
   async def list_corrections(
     self, debate_id: str

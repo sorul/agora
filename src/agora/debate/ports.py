@@ -1,5 +1,6 @@
 """Ports of the debate feature, implemented by outbound adapters."""
 
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
 
@@ -41,6 +42,11 @@ class DebateRepository(Protocol):
 
   async def append_intervention(self, intervention: Intervention) -> None: ...
 
+  async def insert_intervention(self, intervention: Intervention) -> None:
+    """Like `append_intervention`, without committing: only inside a
+    caller-owned `UnitOfWork.transaction`, which commits or rolls back."""
+    ...
+
   async def set_intervention_event_seq(
     self, intervention_id: str, event_seq: int
   ) -> None:
@@ -54,6 +60,19 @@ class DebateRepository(Protocol):
     after_sequence: int | None = None,
     limit: int | None = None,
   ) -> list[Intervention]: ...
+
+
+class UnitOfWork(Protocol):
+  """Groups no-commit repository writes into one short transaction.
+
+  `transaction()` commits the block's writes together when it ends
+  normally and rolls all of them back on any exception (cancellation
+  included). It is not reentrant: opening one inside another raises.
+  The block holds only SQL writes, never an LLM call or an event
+  publication.
+  """
+
+  def transaction(self) -> AbstractAsyncContextManager[None]: ...
 
 
 class RoundRepository(Protocol):

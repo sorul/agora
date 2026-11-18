@@ -92,6 +92,20 @@ class VerificationRepository(Protocol):
     is recorded for a claim that is unknown or not contradicted."""
     ...
 
+  async def record_correction(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> bool:
+    """Like `apply_correction`, without committing: only inside a
+    caller-owned `UnitOfWork.transaction`; whether the claim's
+    resolution moved."""
+    ...
+
   async def list_corrections(
     self, debate_id: str
   ) -> list[InterventionCorrection]:

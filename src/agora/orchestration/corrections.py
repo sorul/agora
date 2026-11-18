@@ -29,14 +29,18 @@ speaker; any other (unknown reference, another speaker's claim, an
 Resolutions only move forward (`corrected` is final), the intervention is
 never edited and silence never resolves anything.
 
-Each accepted marker is persisted as an `intervention_corrections` row
-(the intervention, the claim, its reference and the kind) together with
-the claim's resolution, then — when the resolution changed — published as
-`claim.resolved` (see `agora.orchestration.events`) with the
-intervention's id. Every row stored for the intervention is then
-announced as `correction.recorded`, also when the resolution did not
-move (a repeated rectification), so live clients show it without a
-reload.
+The accepted markers are planned (`plan_corrections`) from the stored
+findings before the intervention is persisted. Each one is then written
+as an `intervention_corrections` row (the intervention, the claim, its
+reference and the kind) together with the claim's resolution
+(`record_corrections`), in the same transaction as the intervention
+itself: the turn and its corrections are stored together or not at all.
+Only after that commit, and after `intervention.completed`, each moved
+resolution is published as `claim.resolved` (see
+`agora.orchestration.events`) with the intervention's id, then every row
+stored for the intervention is announced as `correction.recorded`, also
+when the resolution did not move (a repeated rectification), so live
+clients show it without a reload (`announce_corrections`).
 
 Interventions persisted before the markers were filtered still hold them
 in `content`; `parse_markers` reads that historical text (their claims
@@ -47,6 +51,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from agora.debate.models import Intervention
@@ -75,8 +80,11 @@ __all__ = [
   'CORRECT_MARKER',
   'RECTIFY_WORDING',
   'CorrectionMarker',
-  'apply_corrections',
+  'PlannedCorrection',
+  'announce_corrections',
   'parse_markers',
+  'plan_corrections',
+  'record_corrections',
   'select_corrections',
 ]
 
@@ -180,15 +188,22 @@ def select_corrections(
   return _strongest(backed)
 
 
-async def apply_corrections(
+@dataclass(frozen=True)
+class PlannedCorrection:
+  """An accepted marker and the claim it resolves."""
+
+  claim_id: str
+  marker: CorrectionMarker
+
+
+async def plan_corrections(
   repo: VerificationRepository,
-  sink: EventSink,
   intervention: Intervention,
   markers: Sequence[PositionedMarker],
-) -> list[dict[str, Any]]:
-  """Resolve the claims `intervention` explicitly corrects or
-  acknowledges (`markers`: those its stream carried); the published
-  `claim.resolved` payloads."""
+) -> list[PlannedCorrection]:
+  """The corrections `intervention` makes (`markers`: those its stream
+  carried), validated against the stored findings. Read before the
+  intervention's transaction opens; nothing is written."""
   corrections = select_corrections(intervention.content, markers)
   if not corrections:
     return []
@@ -196,8 +211,7 @@ async def apply_corrections(
     intervention.debate_id, before_round=intervention.round_number
   )
   by_ref = {c.ref: c for c in candidates if c.contradicted}
-  published: list[dict[str, Any]] = []
-  applied = False
+  planned: list[PlannedCorrection] = []
   for marker in corrections:
     claim = by_ref.get(marker.ref)
     if claim is None or claim.claim.speaker_id != intervention.speaker_id:
@@ -208,26 +222,58 @@ async def apply_corrections(
         marker.ref,
       )
       continue
-    applied = True
-    updated = await repo.apply_correction(
-      claim.claim.id,
-      marker.resolution,
+    planned.append(PlannedCorrection(claim.claim.id, marker))
+  return planned
+
+
+async def record_corrections(
+  repo: VerificationRepository,
+  intervention: Intervention,
+  planned: Sequence[PlannedCorrection],
+) -> list[str]:
+  """Write the planned correction rows and resolution moves without
+  committing (inside the intervention's transaction); the ids of the
+  claims whose resolution moved, in plan order."""
+  moved: list[str] = []
+  for item in planned:
+    if await repo.record_correction(
+      item.claim_id,
+      item.marker.resolution,
       intervention_id=intervention.id,
-      ref=marker.ref,
+      ref=item.marker.ref,
       resolved_at=utc_now(),
-    )
-    if updated is None:
-      continue
-    payload = resolution_report(updated)
-    await sink.publish(
-      'claim.resolved',
-      intervention.debate_id,
-      payload,
-      intervention_id=intervention.id,
-    )
-    published.append(payload)
-  if applied:
-    await _announce_recorded(repo, sink, intervention)
+    ):
+      moved.append(item.claim_id)
+  return moved
+
+
+async def announce_corrections(
+  repo: VerificationRepository,
+  sink: EventSink,
+  intervention: Intervention,
+  planned: Sequence[PlannedCorrection],
+  moved: Sequence[str],
+) -> list[dict[str, Any]]:
+  """After the commit: one `claim.resolved` per moved claim, then one
+  `correction.recorded` per stored row of the intervention; the
+  published `claim.resolved` payloads."""
+  if not planned:
+    return []
+  published: list[dict[str, Any]] = []
+  if moved:
+    claims = {
+      c.claim.id: c for c in await repo.list_claims(intervention.debate_id)
+    }
+    for claim_id in moved:
+      payload = resolution_report(claims[claim_id])
+      await sink.publish(
+        'claim.resolved',
+        intervention.debate_id,
+        payload,
+        intervention_id=intervention.id,
+      )
+      published.append(payload)
+  await _announce_recorded(repo, sink, intervention)
   return published
 
 
