@@ -95,9 +95,11 @@ panel, tests, docs.
   extraction, retrieval, cache, verification, deterministic validation,
   attribution rules, FakeLLM fact-check responder + unit tests. Route:
   delegated (writer trigger). Commit `f60cf03`.
-- [ ] **T3 Graph + runner + feedback + API/WS** — `fact_check` node,
+- [x] **T3 Graph + runner + feedback + API/WS** — `fact_check` node,
   budget/cancel/failure handling, next-round feedback, config/model
-  setting, REST DTOs, WS event, e2e FakeLLM tests. Route: delegated.
+  setting, REST DTOs, WS event, e2e FakeLLM tests. Route: delegated
+  (writer trigger: 2+ non-trivial files). Commits `ed2150a`
+  (orchestration), `29fda95` (api).
 - [ ] **T4 Frontend** — protocol/reducer/types, verification panel per
   round with expandable evidence, labels, Vitest. Route: delegated.
 - [ ] **T5 Docs + close** — architecture.md (phase table, migrations,
@@ -141,12 +143,51 @@ Frontend: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 - T2 test-first deviation: service written before its tests (RED not
   observed for T2; T1 RED observed).
 
+## T3 implementation choices
+
+- Graph: `end_round → fact_check → (select_speaker | finish)`; the node
+  begins the next round, so `round.verified` comes before the next
+  `round.started` and before the final `debate.status`.
+  `recursion_limit` = `rounds * (2m + 5) + 10`.
+- `orchestration/fact_check.RoundFactCheckStage` (built by the runner
+  with the metered LLM, `resolved_fact_check_model`, the runner's
+  retrieval provider, verification/document/cost repos on the debate
+  connection). It skips rounds already `completed`/`failed`/
+  `cancelled`/`not_applicable` (no call, no event). It publishes
+  `round.verified` after persisting, also for `paused` and `cancelled`.
+  Non-service errors → `failed` with `external_source_disabled` or
+  `internal_error`. `cost_eur` = sum of ledger rows (agent
+  `fact_checker`, purposes `claim_extraction`/`fact_check`, that round);
+  `not_applicable` rounds keep `cost_eur = null`, `model = null`.
+- One serializer `verification/report.round_report` feeds the event and
+  the REST DTO (`RoundVerificationOut`), so both are identical.
+- Feedback: only the previous round's `completed` findings; own
+  `contradicted` then `insufficient_evidence`, then others'
+  `contradicted`; ≤ 6 items, quote ≤ 200 / explanation ≤ 240 chars,
+  neutralized (tags, `[F..]`/`[E..]`, guillemets), single line. The
+  rules (and the replacement of "no independent verification" in the
+  documentary prompt) appear only when the section is present, so
+  prompts without findings are unchanged. Only documentary turns load
+  findings.
+- Recovery: pending round verifications of crashed debates → `failed`,
+  error `interrupted`, in the same transaction.
+- Fake responder prefixes «Rectifico: …» when the prompt has a
+  `- Tu afirmación — Contradicha:` line (never happens with the fake
+  fact-checker, so existing outputs are unchanged).
+- Test-first deviation: implementation written before the new tests;
+  RED confirmed by mutation (stage disabled → all 10 stage tests fail).
+- Size: ~1500 authored lines (≈ 60 % tests); one coherent behavior,
+  delivery strategy remains `single-pr`.
+
 ## Progress
 
 - Branch created; exploration done.
 - T1 done (`a50464a`), T2 done (`f60cf03`). Checks: pytest 532 passed /
   2 skipped; ruff check, ruff format --check, mypy clean.
+- T3 done (`ed2150a`, `29fda95`). Checks: pytest 556 passed / 2 skipped;
+  ruff check, ruff format --check, mypy clean.
 
 ## Next step
 
-T3.
+T4 (frontend): consume `round.verified` and `detail.verifications`;
+`debate.config.fact_check_enabled`.
