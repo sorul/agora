@@ -117,6 +117,34 @@ or mid-round intervention (Phase 4).
   priority: own unresolved contradictions → topic-relevant (overlap with
   question / recent turns) → others' contradictions → recent findings.
   Dedupe by claim id.
+- As implemented (T2):
+  - `VerifiedClaim` gains `ref`, `resolution`, `resolved_by_intervention_id`,
+    `resolved_at`. Migration 10 adds the three claim columns (default
+    `open`). `ref` = `V-` + first 6 hex of the `clm-` hash (sha256 of the
+    id otherwise); assigned per debate in storage order, a later colliding
+    claim gets a longer prefix, so assigned refs never change.
+  - Repository: `list_feedback_candidates(debate_id, before_round)`
+    (contradicted + insufficient of `completed` rounds only) and
+    `resolve_claim` (contradicted only, forward-only, idempotent → `None`
+    when unchanged). `save_round` keeps a still-contradicted claim's
+    resolution; retries only save non-completed rounds (no claims yet).
+  - `orchestration.corrections`: markers parsed after
+    `intervention.completed`; strongest marker per ref wins; others
+    ignored + logged. Event `claim.resolved` `{claim_id, ref,
+    round_number, speaker_id, resolution, resolved_by_intervention_id,
+    resolved_at}` with the intervention id.
+  - Findings (REST + `round.verified`) gain `ref`, `round_number`,
+    `resolution`, `resolved_by_intervention_id`, `resolved_at`. Pending
+    contradictions are derived by the frontend: `status ==
+    'contradicted'` and `resolution != 'corrected'` (no separate list).
+  - `orchestration.feedback.select_feedback`: max 8 items, section capped
+    at 2400 chars; dedupe by id and normalized text; topic overlap =
+    accent/case-folded words ≥4 chars minus stopwords of the question and
+    the last 3 interventions. Acknowledged own claims stay visible after
+    open ones, labelled «Contradicha, reconocida sin rectificar».
+    Insufficient lines: «Evidencia insuficiente: no confirma ni refuta»,
+    own only, last 2 rounds. Quotes defuse `[RECTIFICO…]`/`[V-…]`.
+  - Fake responder: `[RECTIFICO V-…]` per open own contradicted line.
 
 ### Document metadata (T3)
 
@@ -144,8 +172,8 @@ or mid-round intervention (Phase 4).
   delegated (one writer; 2+ non-trivial files). Commits `d87af3c`
   (orchestration, persistence, REST DTO) and `99c2597` (WebSocket
   controls).
-- [ ] **T2 Persistent feedback + corrections** — backend + tests. Route:
-  delegated.
+- [x] **T2 Persistent feedback + corrections** — backend + tests. Route:
+  delegated (one writer; 2+ non-trivial files). Commit `25f782d`.
 - [ ] **T3 Document dates/versions** — backend + tests. Route: delegated.
 - [ ] **T4 Frontend** — failure controls, pending contradictions view,
   document metadata. Route: delegated.
@@ -165,7 +193,12 @@ Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
   tests were written after the implementation (RED observed only on the
   four Phase 3 tests whose expected behavior changed). Docs
   (`docs/architecture.md`) pending for T5.
+- T2 done: 592 passed, 2 skipped; ruff check/format and mypy clean. New
+  tests were written alongside/after the implementation (no RED run
+  observed for them); the Phase 3 tests whose expected prompt format
+  changed failed first and were updated. Single commit (graph.py mixes
+  both halves; no interactive staging). Docs pending for T5.
 
 ## Next step
 
-T2.
+T3.
