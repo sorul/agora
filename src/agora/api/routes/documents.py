@@ -46,6 +46,7 @@ from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
 )
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.personas.seed import active_party_ids
 
 router = APIRouter(prefix='/api/documents', tags=['documents'])
 
@@ -127,7 +128,7 @@ async def upload_document(
       raise _unprocessable(
         ['body', 'party_id'], f'Partido desconocido: {party_id}'
       )
-    if not party.in_catalog(knowledge.settings.persona_catalog):
+    if party.id not in active_party_ids():
       raise _unprocessable(
         ['body', 'party_id'], INACTIVE_PARTY.format(party_id)
       )

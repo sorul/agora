@@ -1,1 +1,1 @@
-"""Personas feature: parties and their fictional spokespeople."""
+"""Personas feature: parties and their simulated spokespeople."""

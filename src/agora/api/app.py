@@ -38,8 +38,8 @@ from agora.personas.seed import seed_personas
 def create_app(settings: Settings | None = None) -> FastAPI:
   """Build the app; the lifespan owns every long-lived resource.
 
-  Startup opens and migrates the database, seeds the configured persona
-  catalog (never deleting parties of other catalogs),
+  Startup opens and migrates the database, seeds the party catalog
+  (never deleting stored parties that left it),
   opens the LangGraph checkpointer and builds the event bus (with durable
   per-debate sequence numbers), reconciles debates an unexpected
   termination left `running` (they become `interrupted`, see
@@ -59,9 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       database = await open_database(resolved.database_path)
       stack.push_async_callback(database.close)
       await apply_migrations(database)
-      await seed_personas(
-        SqlitePersonaRepository(database), resolved.persona_catalog
-      )
+      await seed_personas(SqlitePersonaRepository(database))
       write_lock = asyncio.Lock()
       checkpointer = await stack.enter_async_context(
         open_checkpointer(resolved.checkpoints_path)

@@ -31,11 +31,11 @@ from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
-from agora.personas.seed import load_fictional_personas, seed_fictional_personas
+from agora.personas.seed import load_personas, seed_personas
 from tests.knowledge.conftest import Stack, open_stack
 from tests.orchestration.test_runner import RecordingBus
 
-PERSONAS = load_fictional_personas()
+PERSONAS = load_personas()
 PARTY_A, PARTY_B = PERSONAS[0].party.id, PERSONAS[1].party.id
 
 PROGRAM_A = (
@@ -102,7 +102,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
   settings = Settings(_env_file=None, data_dir=tmp_path / 'data')
   conn = await open_database(settings.database_path)
   await apply_migrations(conn)
-  await seed_fictional_personas(SqlitePersonaRepository(conn))
+  await seed_personas(SqlitePersonaRepository(conn))
   # A wide hashing space avoids accidental collisions between unrelated
   # words, so "no evidence" scenarios stay deterministic.
   knowledge = await open_stack(tmp_path / 'knowledge', dimension=4096)

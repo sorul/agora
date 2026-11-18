@@ -6,8 +6,8 @@ with dynamic turns, token streaming, a stop control and a budget guard.
 Phase 2 adds a **documentary mode**: spokespeople ground their turns in
 documents you upload (PDF, TXT, Markdown, DOCX), indexed and searched
 entirely on your machine, and every intervention shows validated
-citations. Phase 2.1 replaces the fictional catalog with seven real
-Spanish parties, each with an application-defined color. A fake LLM is
+citations. Phase 2.1 ships a single catalog of seven real Spanish
+parties, each with an application-defined color. A fake LLM is
 the default: no API keys, no network, no cost.
 
 | Mode | What speakers use | What the UI shows |
@@ -167,9 +167,10 @@ AGORA_RUN_MODEL_TESTS=1 AGORA_TEST_MODELS_DIR=<cache-dir> \
   | Simulation | No documented positions exist: every stance is a labelled `[hipotético]` argument, never the party's official position. |
   | Documentary | A party's position needs a citation to a document associated with *that* party (`party_id` at upload; filenames never count). Other parties' documents may be cited as such. Missing documentation is said explicitly («No consta documentación de … sobre este punto»), and absence of evidence is not absence of a position. Hypothetical arguments stay labelled `[hipotético]`. |
 
-- `AGORA_PERSONA_CATALOG` selects the catalog: `real` (default) or
-  `fictional` (test data). Parties of the other catalog stay stored, so
-  older debates with fictional parties still open.
+- **One catalog only**: the real parties above, also used by the tests.
+  Party rows stored earlier (such as the old fictional test parties) are
+  never deleted, so older debates still open, but they are not offered
+  for new debates or documents (`Partido no disponible: <id>`).
 - **Extend the catalog** by adding an entry to
   `src/agora/personas/fixtures/real_parties.json` (party `id`, `name`,
   unique `acronym` matching `^[A-Z][A-Z0-9]{1,9}$`, `#RRGGBB` `color`,
@@ -189,7 +190,6 @@ Phase 2 and 2.1 settings (all optional):
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `AGORA_PERSONA_CATALOG` | `real` | Parties offered for new debates: `real` or `fictional` (test data) |
 | `AGORA_EMBEDDING_BACKEND` | `sentence_transformers` | `hashing` is a deterministic dev/test backend with poor semantics |
 | `AGORA_EMBEDDING_MODEL` | `intfloat/multilingual-e5-small` | Local sentence-transformers model |
 | `AGORA_EMBEDDING_LOCAL_FILES_ONLY` | `false` | `true` forbids hub downloads (use after the first fetch) |
@@ -207,8 +207,6 @@ Phase 2 and 2.1 settings (all optional):
 implemented. Lines to append to `.env.example`:
 
 ```dotenv
-# Phase 2.1: party catalog (real | fictional)
-AGORA_PERSONA_CATALOG=real
 # Phase 2: local documents and embeddings (inference is always local)
 AGORA_EMBEDDING_BACKEND=sentence_transformers
 AGORA_EMBEDDING_MODEL=intfloat/multilingual-e5-small

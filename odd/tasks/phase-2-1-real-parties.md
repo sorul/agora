@@ -39,8 +39,10 @@ frontend colors/badges/mentions/accessibility, tests, docs.
   #795548, `democracia21` Democracia 21 #F4C430). Colors are
   application-defined, not official branding (stated in the fixture
   notice and docs). Extensible: adding a party = adding a JSON entry.
-  `AGORA_PERSONA_CATALOG` (`real` default | `fictional`) selects what is
-  seeded and listed; the fictional fixture stays for tests only.
+  ~~`AGORA_PERSONA_CATALOG` (`real` default | `fictional`) selects what is
+  seeded and listed; the fictional fixture stays for tests only.~~
+  Superseded by T5: a single real catalog, no setting, no fictional
+  fixture; legacy rows stay stored for history.
 - **Party model**: adds `color` (validated `#RRGGBB`) persisted in a new
   `parties.color` column (migration 7, nullable for legacy rows → neutral
   fallback in the API). Mention handle (`acronym`) widened to
@@ -90,6 +92,14 @@ frontend colors/badges/mentions/accessibility, tests, docs.
 - [x] **T4 E2E + docs** — documentary FakeLLM debate with real parties,
   historical compatibility e2e, README/architecture. Route: delegated
   (with T3 writer or separate).
+
+- [x] **T5 Single real catalog (user request 2026-11-18)** — remove the
+  fictional catalog option: delete `AGORA_PERSONA_CATALOG`, the packaged
+  `fictional_parties.json` and its loaders; production and tests use the
+  real catalog only. Legacy party rows already in SQLite are never deleted
+  so historical debates stay readable (tested by inserting a legacy row
+  directly). Supersedes the `AGORA_PERSONA_CATALOG` design decision.
+  Route: delegated (writer trigger: many test files).
 
 ## Acceptance criteria
 
@@ -164,6 +174,27 @@ npx tsc -b && npx oxlint`.
   file, not edited): `AGORA_PERSONA_CATALOG=real`. Checks: pytest 482
   passed / 2 skipped, ruff, format, mypy clean; vitest 158 passed, tsc,
   oxlint clean, vite build ok.
+
+- T5 done (user request: one mode, the real one): removed
+  `Settings.persona_catalog`, `PersonaCatalog`, `Party.in_catalog`,
+  `load_real_personas`/`load_fictional_personas`/`seed_fictional_personas`
+  and `fictional_parties.json`. API: `load_personas()`,
+  `seed_personas(repo)`, `active_party_ids()` (catalog ids in order;
+  `parse_catalog` validation kept). `/api/parties` lists exactly the
+  catalog parties; debates/documents reject stored legacy parties with
+  `Partido no disponible: <id>` and unknown ones with `Partido
+  desconocido: <id>` (422). `is_fictional` kept (column, field, API) to
+  read legacy rows; the frontend uses it via fixtures/types. Whole suite
+  migrated to the real catalog; `real_client`/`real_settings` merged
+  into `client`/`settings`; historical compatibility now inserts a
+  legacy party + spokesperson and a debate directly in SQLite. Removed
+  tests: the fictional fixture content test (fixture deleted; replaced
+  by an active-party-ids test) and the catalog setting test (setting
+  removed). No new migration. Checks: pytest 481 passed / 2 skipped,
+  ruff check clean, ruff format clean, mypy clean; vitest 158 passed,
+  tsc clean, oxlint clean. Commit hashes: T3 dc93be3, T4 df98e9d +
+  12eb369, T5 recorded in git log (`refactor(personas): keep a single
+  real party catalog`).
 
 ## Definition of done (Phase 2.1 brief)
 

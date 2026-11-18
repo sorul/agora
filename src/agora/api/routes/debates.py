@@ -8,11 +8,7 @@ import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
 
-from agora.api.dependencies import (
-  get_app_settings,
-  get_database,
-  get_write_lock,
-)
+from agora.api.dependencies import get_database, get_write_lock
 from agora.api.queries import load_debate_detail
 from agora.api.schemas import (
   DebateCreateIn,
@@ -20,7 +16,6 @@ from agora.api.schemas import (
   DebateDetailOut,
   DebateOut,
 )
-from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
 from agora.debate.models import Debate, DebateConfig
 from agora.knowledge.models import DocumentStatus
@@ -30,11 +25,12 @@ from agora.persistence.sqlite.document_repository import (
 )
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.errors import PartyNotFoundError
+from agora.personas.seed import active_party_ids
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
 
 NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
-INACTIVE_PARTY = 'Partido no disponible en el catálogo activo: {}'
+INACTIVE_PARTY = 'Partido no disponible: {}'
 
 
 def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
@@ -54,10 +50,9 @@ async def create_debate(
   body: DebateCreateIn,
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
   write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
-  settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> DebateOut:
-  """New debates only take parties of the active catalog; stored debates
-  with parties of another catalog stay readable."""
+  """New debates only take catalog parties; stored debates with legacy
+  parties stay readable."""
   overrides = body.config.overrides()
   if overrides.get('web_search_enabled'):
     raise _unprocessable(
@@ -86,8 +81,9 @@ async def create_debate(
     raise _unprocessable(
       ['body', 'party_ids'], f'Partido desconocido: {error}'
     ) from None
+  active = active_party_ids()
   for participant in participants:
-    if not participant.party.in_catalog(settings.persona_catalog):
+    if participant.party.id not in active:
       raise _unprocessable(
         ['body', 'party_ids'], INACTIVE_PARTY.format(participant.party.id)
       )

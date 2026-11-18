@@ -4,7 +4,7 @@ Spokespeople are simulated characters: they speak for a party but never
 impersonate real politicians nor act as its official representatives.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
@@ -21,16 +21,15 @@ HexColor = Annotated[
 ]
 """`#RRGGBB`, normalized to uppercase."""
 
-PersonaCatalog = Literal['real', 'fictional']
-"""Which packaged catalog is seeded and offered for new debates."""
-
 
 class Party(BaseModel):
   """A political party taking part in debates.
 
   `color` is application-defined metadata (not official branding); it is
   `None` only for rows stored before colors existed. `catalog_order` is
-  the party's position in its catalog, used to list it.
+  the party's position in its catalog, used to list it. `is_fictional`
+  is kept to read legacy rows (fictional test parties stored before the
+  single real catalog); catalog parties are never fictional.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -42,10 +41,6 @@ class Party(BaseModel):
   is_fictional: bool = True
   color: HexColor | None = None
   catalog_order: int = 0
-
-  def in_catalog(self, catalog: PersonaCatalog) -> bool:
-    """Whether the party belongs to `catalog` (by its fictional flag)."""
-    return self.is_fictional == (catalog == 'fictional')
 
 
 class Spokesperson(BaseModel):

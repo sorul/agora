@@ -65,9 +65,9 @@ def events(messages: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
 
 
 def test_documentary_real_party_debate_end_to_end(
-  real_settings: Settings,
+  settings: Settings,
 ) -> None:
-  with TestClient(create_app(real_settings)) as client:
+  with TestClient(create_app(settings)) as client:
     documents = upload_documents(client)
     debate_id = create_debate(
       client,
@@ -140,7 +140,7 @@ def test_documentary_real_party_debate_end_to_end(
   assert costs['total_eur'] == costs['actual_eur']
 
   # Restart: status, participants (with colors) and citations persist.
-  with TestClient(create_app(real_settings)) as restarted:
+  with TestClient(create_app(settings)) as restarted:
     after = restarted.get(f'/api/debates/{debate_id}').json()
     first = next(c for i in after['interventions'] for c in i['citations'])
     chunk = restarted.get(
@@ -154,16 +154,16 @@ def test_documentary_real_party_debate_end_to_end(
 
 
 def test_simulation_real_party_debate_is_hypothetical(
-  real_client: TestClient,
+  client: TestClient,
 ) -> None:
   debate_id = create_debate(
-    real_client,
+    client,
     party_ids=['pp', 'podemos', 'frente_amplio', 'salf'],
     max_words_per_intervention=60,
   )
 
-  run(real_client, debate_id)
-  detail = real_client.get(f'/api/debates/{debate_id}').json()
+  run(client, debate_id)
+  detail = client.get(f'/api/debates/{debate_id}').json()
 
   assert detail['debate']['status'] == 'finished'
   stored = detail['interventions']

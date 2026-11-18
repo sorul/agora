@@ -24,7 +24,7 @@ class PersonaRepository(Protocol):
   async def list_parties(
     self, *, is_fictional: bool | None = None
   ) -> list[Party]:
-    """Parties in catalog order, optionally only one catalog's."""
+    """Parties in catalog order, optionally by the legacy fictional flag."""
     ...
 
   async def get_party(self, party_id: str) -> Party | None: ...

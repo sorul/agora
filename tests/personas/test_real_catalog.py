@@ -7,9 +7,9 @@ from pydantic import ValidationError
 from agora.persistence.sqlite.persona_repository import (
   SqlitePersonaRepository,
 )
+from agora.personas.models import Party
 from agora.personas.seed import (
   load_personas,
-  load_real_personas,
   parse_catalog,
   seed_personas,
 )
@@ -42,18 +42,17 @@ IDEOLOGY_MARKERS = (
 
 
 def test_real_catalog_has_the_seven_parties_in_order() -> None:
-  personas = load_real_personas()
+  personas = load_personas()
 
   assert [
     (p.party.id, p.party.name, p.party.acronym, p.party.color) for p in personas
   ] == EXPECTED
   assert [p.party.catalog_order for p in personas] == list(range(7))
   assert not any(p.party.is_fictional for p in personas)
-  assert load_personas('real') == personas
 
 
 def test_real_spokespeople_are_named_after_their_party() -> None:
-  personas = load_real_personas()
+  personas = load_personas()
 
   for persona in personas:
     spokesperson = persona.spokesperson
@@ -70,7 +69,7 @@ def test_real_spokespeople_are_named_after_their_party() -> None:
 
 
 def test_real_catalog_carries_no_ideology() -> None:
-  for persona in load_real_personas():
+  for persona in load_personas():
     texts = [
       persona.party.description,
       persona.spokesperson.communication_style,
@@ -141,18 +140,18 @@ def test_catalog_assigns_order_from_position() -> None:
   ]
 
 
-async def test_seeding_real_keeps_existing_fictional_parties(
+async def test_seeding_keeps_legacy_parties(
   conn: aiosqlite.Connection,
 ) -> None:
   repo = SqlitePersonaRepository(conn)
+  legacy = Party(id='pfn', name='Partido Ficticio', acronym='PFN')
+  await repo.upsert_party(legacy)
 
-  assert await seed_personas(repo, 'fictional') == 4
-  assert await seed_personas(repo, 'real') == 7
-  assert await seed_personas(repo, 'real') == 7
+  assert await seed_personas(repo) == 7
+  assert await seed_personas(repo) == 7
 
   real = await repo.list_parties(is_fictional=False)
-  fictional = await repo.list_parties(is_fictional=True)
   assert [p.id for p in real] == [e[0] for e in EXPECTED]
   assert [p.color for p in real] == [e[3] for e in EXPECTED]
-  assert len(fictional) == 4
-  assert len(await repo.list_parties()) == 11
+  assert await repo.list_parties(is_fictional=True) == [legacy]
+  assert len(await repo.list_parties()) == 8

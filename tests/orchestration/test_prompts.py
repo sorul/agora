@@ -8,9 +8,10 @@ from agora.orchestration.prompts import (
   build_documentary_messages,
   build_intervention_messages,
 )
-from agora.personas.seed import load_fictional_personas, load_real_personas
+from agora.personas.models import Participant, Party, Spokesperson
+from agora.personas.seed import load_personas
 
-PERSONAS = load_fictional_personas()
+PERSONAS = load_personas()
 
 
 def test_system_prompt_frames_a_simulation_without_citations() -> None:
@@ -51,7 +52,7 @@ def test_user_prompt_lists_recent_interventions_and_the_mention() -> None:
       sequence=1,
       speaker_id=PERSONAS[1].party.id,
       kind=InterventionKind.OPENING,
-      content='Pregunto a @PFN: ¿qué plazo concreto propone?',
+      content='Pregunto a @PSOE: ¿qué plazo concreto propone?',
     ),
   )
 
@@ -67,7 +68,7 @@ def test_user_prompt_lists_recent_interventions_and_the_mention() -> None:
   )
 
   acronym = PERSONAS[1].party.acronym
-  assert f'[{acronym}] Pregunto a @PFN' in user.content
+  assert f'[{acronym}] Pregunto a @PSOE' in user.content
   assert f'(@{acronym}) se ha dirigido a ti' in user.content
 
 
@@ -194,8 +195,18 @@ def test_no_evidence_says_so_and_asks_for_unverified_marks() -> None:
   assert '[sin verificar]' in user
 
 
-REAL = load_real_personas()
+REAL = PERSONAS
 PSOE, PP, D21 = REAL[0], REAL[1], REAL[6]
+# A fictional party stored before the single real catalog (legacy row).
+LEGACY = Participant(
+  party=Party(id='pfn', name='Partido Ficticio', acronym='PFN'),
+  spokesperson=Spokesperson(
+    id='sp-pfn',
+    party_id='pfn',
+    display_name='Aurora Vega',
+    communication_style='Didáctica.',
+  ),
+)
 
 
 def simulation_system(speaker: Any, participants: Any) -> tuple[str, str]:
@@ -226,12 +237,10 @@ def real_documentary(
 
 
 def test_every_prompt_frames_a_simulated_spokesperson() -> None:
-  for speaker, participants in ((PSOE, REAL), (PERSONAS[0], PERSONAS)):
+  for speaker, participants in ((PSOE, REAL), (LEGACY, (LEGACY, PSOE))):
     for system in (
       simulation_system(speaker, participants)[0],
-      documentary(())[0]
-      if speaker is PERSONAS[0]
-      else real_documentary(speaker, ())[0],
+      real_documentary(speaker, ())[0],
     ):
       assert 'portavoz simulado' in system
       assert 'No eres un político real ni un representante oficial' in system

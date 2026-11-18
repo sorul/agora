@@ -1,12 +1,18 @@
-"""Production catalog of real parties over the REST API."""
+"""The single catalog of real parties over the REST API."""
 
+import asyncio
 from typing import Any
 
 from fastapi.testclient import TestClient
 
 from agora.api.app import create_app
 from agora.config import Settings
-from agora.personas.seed import load_fictional_personas
+from agora.debate.models import Debate, DebateConfig
+from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.personas.models import Party, Spokesperson
+from agora.personas.seed import seed_personas
 from tests.api.helpers import create_debate, is_final_status, read_until
 from tests.knowledge.fixtures import pdf_bytes
 
@@ -19,13 +25,12 @@ REAL_IDS = [
   'salf',
   'democracia21',
 ]
-FICTIONAL_IDS = [p.party.id for p in load_fictional_personas()]
 
 
 def test_parties_list_the_real_catalog_in_order(
-  real_client: TestClient,
+  client: TestClient,
 ) -> None:
-  parties = real_client.get('/api/parties').json()
+  parties = client.get('/api/parties').json()
 
   assert [(p['id'], p['name'], p['acronym'], p['color']) for p in parties] == [
     ('psoe', 'PSOE', 'PSOE', '#E30613'),
@@ -43,114 +48,135 @@ def test_parties_list_the_real_catalog_in_order(
 
 
 def test_any_subset_of_real_parties_creates_a_debate(
-  real_client: TestClient,
+  client: TestClient,
 ) -> None:
   for subset in (REAL_IDS[:2], ['democracia21', 'vox'], REAL_IDS):
-    debate_id = create_debate(real_client, party_ids=subset)
-    detail = real_client.get(f'/api/debates/{debate_id}').json()
+    debate_id = create_debate(client, party_ids=subset)
+    detail = client.get(f'/api/debates/{debate_id}').json()
     assert [p['id'] for p in detail['participants']] == subset
     assert all(p['color'].startswith('#') for p in detail['participants'])
 
 
-def test_debate_needs_two_active_catalog_parties(
-  real_client: TestClient,
+def test_debate_needs_two_catalog_parties(
+  client: TestClient,
 ) -> None:
   def create(party_ids: list[str]) -> tuple[int, str]:
-    response = real_client.post(
+    response = client.post(
       '/api/debates', json={'question': '¿Vivienda?', 'party_ids': party_ids}
     )
     return response.status_code, response.text
 
   assert create(['psoe'])[0] == 422
-  # Never seeded under the real catalog, so it is simply unknown here.
-  status, body = create(['psoe', FICTIONAL_IDS[0]])
+  # Fictional test parties no longer exist, so they are simply unknown.
+  status, body = create(['psoe', 'pfn'])
   assert status == 422
-  assert f'Partido desconocido: {FICTIONAL_IDS[0]}' in body
+  assert 'Partido desconocido: pfn' in body
   status, body = create(['psoe', 'inventado'])
   assert status == 422
   assert 'Partido desconocido: inventado' in body
 
 
-def test_real_debate_runs_with_the_fake_llm(real_client: TestClient) -> None:
-  debate_id = create_debate(real_client, party_ids=['psoe', 'democracia21'])
+def test_real_debate_runs_with_the_fake_llm(client: TestClient) -> None:
+  debate_id = create_debate(client, party_ids=['psoe', 'democracia21'])
 
-  with real_client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
+  with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
     ws.send_json({'type': 'start'})
     messages = read_until(ws, is_final_status)
 
   assert messages[-1]['payload']['status'] == 'finished'
   speakers = {
     i['speaker_id']
-    for i in real_client.get(f'/api/debates/{debate_id}').json()[
-      'interventions'
-    ]
+    for i in client.get(f'/api/debates/{debate_id}').json()['interventions']
   }
   assert speakers == {'psoe', 'democracia21'}
 
 
-def test_document_party_must_belong_to_the_active_catalog(
-  real_client: TestClient,
+def test_document_party_must_belong_to_the_catalog(
+  client: TestClient,
 ) -> None:
   def upload(party_id: str) -> int:
-    return real_client.post(
+    return client.post(
       '/api/documents',
       files={'file': ('programa.txt', b'Texto del programa.')},
       data={'party_id': party_id},
     ).status_code
 
-  assert upload(FICTIONAL_IDS[0]) == 422
+  assert upload('pfn') == 422
   assert upload('inventado') == 422
   assert upload('psoe') == 201
 
 
-def test_historical_fictional_debates_survive_the_real_catalog(
-  settings: Settings, real_settings: Settings
-) -> None:
-  with TestClient(create_app(settings)) as fictional:
-    debate_id = create_debate(fictional, party_ids=FICTIONAL_IDS[:2])
-    with fictional.websocket_connect(f'/ws/debates/{debate_id}') as ws:
-      ws.send_json({'type': 'start'})
-      read_until(ws, is_final_status)
-    before = fictional.get(f'/api/debates/{debate_id}').json()
+LEGACY = Party(id='pfn', name='Partido Ficticio', acronym='PFN')
+LEGACY_SPOKESPERSON = Spokesperson(
+  id='sp-pfn',
+  party_id='pfn',
+  display_name='Aurora Vega',
+  communication_style='Didáctica.',
+)
 
-  with TestClient(create_app(real_settings)) as real:
-    listed = real.get('/api/parties').json()
-    after = real.get(f'/api/debates/{debate_id}').json()
-    stored_but_inactive = real.post(
-      '/api/debates',
-      json={'question': '¿Otra vez?', 'party_ids': FICTIONAL_IDS[:2]},
+
+async def store_a_legacy_debate(settings: Settings) -> None:
+  """A debate stored before the single real catalog, with a fictional
+  party that is no longer offered (inserted bypassing API validation)."""
+  conn = await open_database(settings.database_path)
+  try:
+    await apply_migrations(conn)
+    personas = SqlitePersonaRepository(conn)
+    await seed_personas(personas)
+    await personas.upsert_party(LEGACY)
+    await personas.upsert_spokesperson(LEGACY_SPOKESPERSON)
+    await SqliteDebateRepository(conn).add(
+      Debate(
+        id='legacy',
+        topic='¿Transporte?',
+        party_ids=('pfn', 'psoe'),
+        config=DebateConfig(rounds=1, max_words_per_intervention=20),
+      )
     )
-    upload = real.post(
+  finally:
+    await conn.close()
+
+
+def test_historical_debates_with_legacy_parties_survive(
+  settings: Settings,
+) -> None:
+  asyncio.run(store_a_legacy_debate(settings))
+
+  with TestClient(create_app(settings)) as client:
+    listed = client.get('/api/parties').json()
+    detail = client.get('/api/debates/legacy')
+    stored_but_inactive = client.post(
+      '/api/debates',
+      json={'question': '¿Otra vez?', 'party_ids': ['pfn', 'psoe']},
+    )
+    upload = client.post(
       '/api/documents',
       files={'file': ('programa.txt', b'Texto del programa.')},
-      data={'party_id': FICTIONAL_IDS[0]},
+      data={'party_id': 'pfn'},
     )
 
   assert [p['id'] for p in listed] == REAL_IDS
-  # Status may change at shutdown; participants and transcript must not.
-  assert after['participants'] == before['participants']
-  assert after['interventions'] == before['interventions']
-  assert [p['id'] for p in after['participants']] == FICTIONAL_IDS[:2]
-  assert all(p['is_fictional'] for p in after['participants'])
-  assert after['interventions']
+  assert detail.status_code == 200
+  participants = detail.json()['participants']
+  assert [p['id'] for p in participants] == ['pfn', 'psoe']
+  assert participants[0]['is_fictional'] is True
+  assert participants[0]['spokesperson']['display_name'] == 'Aurora Vega'
+  assert participants[1]['is_fictional'] is False
   for response in (stored_but_inactive, upload):
     assert response.status_code == 422
-    assert response.json()['detail'][0]['msg'] == (
-      f'Partido no disponible en el catálogo activo: {FICTIONAL_IDS[0]}'
-    )
+    assert response.json()['detail'][0]['msg'] == 'Partido no disponible: pfn'
 
-  # Switching back still lists the fictional parties: none were deleted.
+  # Restarting never deletes the legacy rows.
   with TestClient(create_app(settings)) as again:
-    assert [p['id'] for p in again.get('/api/parties').json()] == (
-      FICTIONAL_IDS
-    )
+    assert again.get('/api/debates/legacy').status_code == 200
+    assert [p['id'] for p in again.get('/api/parties').json()] == REAL_IDS
 
 
 def test_documents_are_associated_only_through_party_id(
-  real_client: TestClient,
+  client: TestClient,
 ) -> None:
   def upload(name: str, text: str, **form: str) -> dict[str, Any]:
-    response = real_client.post(
+    response = client.post(
       '/api/documents',
       files={'file': (name, pdf_bytes([text]))},
       data=form,

@@ -33,9 +33,9 @@ from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
-from agora.personas.seed import load_fictional_personas, seed_fictional_personas
+from agora.personas.seed import load_personas, seed_personas
 
-PARTY_IDS = tuple(p.party.id for p in load_fictional_personas())
+PARTY_IDS = tuple(p.party.id for p in load_personas())[:4]
 
 
 class RecordingBus(EventBus):
@@ -97,7 +97,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
   settings = Settings(_env_file=None, data_dir=tmp_path)
   conn = await open_database(settings.database_path)
   await apply_migrations(conn)
-  await seed_fictional_personas(SqlitePersonaRepository(conn))
+  await seed_personas(SqlitePersonaRepository(conn))
   async with open_checkpointer(settings.checkpoints_path) as saver:
     yield Env(conn, saver, RecordingBus(), settings)
   await conn.close()
@@ -150,7 +150,7 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
 
   request = llm.requests[0]
   assert request.metadata['purpose'] == 'intervention'
-  assert request.metadata['agent_acronym'] == 'PFN'
+  assert request.metadata['agent_acronym'] == 'PSOE'
   assert request.metadata['max_words'] == '30'
   # ceil(30 words * 1.6 tokens/word * 1.25 headroom)
   assert request.max_tokens == 60

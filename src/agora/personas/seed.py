@@ -1,26 +1,25 @@
-"""Packaged persona catalogs and their idempotent seeding.
+"""The packaged party catalog and its idempotent seeding.
 
-Two catalogs ship with the package: `real` (Spanish parties, the
-production default) and `fictional` (neutral test data). A catalog file
-lists its parties in display order; that order becomes each party's
-`catalog_order`. Seeding only inserts or updates: parties of other
-catalogs already in the database are never deleted, so historical
-debates keep loading their participants.
+One catalog ships with the package: the real Spanish parties in
+`fixtures/real_parties.json`. The file lists its parties in display
+order; that order becomes each party's `catalog_order`. Only catalog
+parties are active (offered for new debates and documents). Seeding only
+inserts or updates: parties stored earlier that are no longer in the
+catalog are never deleted, so historical debates keep loading their
+participants.
 """
 
 from collections import Counter
+from functools import cache
 from importlib.resources import files
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from agora.personas.models import Participant, PersonaCatalog
+from agora.personas.models import Participant
 from agora.personas.ports import PersonaRepository
 
-_FIXTURES: dict[PersonaCatalog, str] = {
-  'real': 'real_parties.json',
-  'fictional': 'fictional_parties.json',
-}
+_CATALOG_FILE = 'real_parties.json'
 
 
 class _PersonaFixtures(BaseModel):
@@ -66,36 +65,29 @@ def parse_catalog(text: str) -> list[Participant]:
   ]
 
 
-def load_personas(catalog: PersonaCatalog) -> list[Participant]:
-  """Read one of the catalogs shipped with the package."""
-  resource = files('agora.personas').joinpath('fixtures', _FIXTURES[catalog])
-  return parse_catalog(resource.read_text('utf-8'))
+def load_personas() -> list[Participant]:
+  """Read the party catalog shipped with the package, in catalog order."""
+  return list(_catalog())
 
 
-def load_real_personas() -> list[Participant]:
-  """The real Spanish parties with their simulated spokespeople."""
-  return load_personas('real')
+@cache
+def _catalog() -> tuple[Participant, ...]:
+  resource = files('agora.personas').joinpath('fixtures', _CATALOG_FILE)
+  return tuple(parse_catalog(resource.read_text('utf-8')))
 
 
-def load_fictional_personas() -> list[Participant]:
-  """The neutral fictional parties used as test data."""
-  return load_personas('fictional')
+def active_party_ids() -> tuple[str, ...]:
+  """Ids of the catalog parties, in catalog order."""
+  return tuple(p.party.id for p in _catalog())
 
 
-async def seed_personas(
-  repository: PersonaRepository, catalog: PersonaCatalog
-) -> int:
-  """Upsert every persona of `catalog`; safe to run on every startup.
+async def seed_personas(repository: PersonaRepository) -> int:
+  """Upsert every catalog persona; safe to run on every startup.
 
   Returns the number of personas seeded.
   """
-  personas = load_personas(catalog)
+  personas = load_personas()
   for persona in personas:
     await repository.upsert_party(persona.party)
     await repository.upsert_spokesperson(persona.spokesperson)
   return len(personas)
-
-
-async def seed_fictional_personas(repository: PersonaRepository) -> int:
-  """Upsert the fictional catalog (test data)."""
-  return await seed_personas(repository, 'fictional')
