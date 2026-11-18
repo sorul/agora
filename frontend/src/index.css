@@ -845,3 +845,61 @@ select {
   font-size: 0.85rem;
   font-weight: 600;
 }
+
+/* Phase 4: moderator rows, topic changes and corrections. */
+.moderator-message {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px dashed var(--muted);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.moderator-message header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.moderator-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.message-kind {
+  padding: 0 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.moderator-message .content {
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+}
+
+.topic-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1.25rem 0;
+  font-weight: 600;
+}
+
+.topic-divider::before,
+.topic-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 2px solid var(--border);
+}
+
+.corrections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}

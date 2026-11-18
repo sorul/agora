@@ -177,7 +177,7 @@ function Lifecycle({
     )
   }
   return (
-    <div className="lifecycle" role="group" aria-label="Estado del debate">
+    <div className="lifecycle" role="group" aria-label="Control del debate">
       <button
         type="button"
         disabled={!availability.pause || busy}

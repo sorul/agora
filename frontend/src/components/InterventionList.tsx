@@ -1,19 +1,20 @@
 import type { ReactNode } from 'react'
 import type { Citation } from '../api/types.ts'
 import {
-  type InterventionView,
   type PassageState,
   type RoundVerificationView,
+  type TranscriptView,
   interventionAnchor,
 } from '../debate/views.ts'
 import { InterventionCard } from './InterventionCard.tsx'
+import { ModeratorMessageCard, TopicDivider } from './ModeratorEntry.tsx'
 import {
   RoundVerificationPanel,
   type VerificationDecisionControls,
 } from './RoundVerificationPanel.tsx'
 
 interface InterventionListProps {
-  items: InterventionView[]
+  items: TranscriptView[]
   passages?: Record<string, PassageState>
   onRequestPassage?: (citation: Citation) => void
   // Shown after the interventions of their round.
@@ -38,16 +39,8 @@ export function InterventionList({
   ].sort((a, b) => a - b)
   const nodes: ReactNode[] = []
   for (const round of rounds) {
-    for (const { id, ...item } of items.filter((i) => i.roundNumber === round)) {
-      nodes.push(
-        <InterventionCard
-          key={id}
-          anchorId={interventionAnchor(id)}
-          {...item}
-          passages={passages}
-          onRequestPassage={onRequestPassage}
-        />,
-      )
+    for (const item of items.filter((i) => i.roundNumber === round)) {
+      nodes.push(renderItem(item, passages, onRequestPassage))
     }
     const verification = byRound.get(round)
     if (verification !== undefined) {
@@ -73,5 +66,35 @@ export function InterventionList({
       )}
       {nodes}
     </section>
+  )
+}
+
+function renderItem(
+  item: TranscriptView,
+  passages: InterventionListProps['passages'],
+  onRequestPassage: InterventionListProps['onRequestPassage'],
+): ReactNode {
+  if (item.role === 'topic') {
+    return <TopicDivider key={item.id} topic={item.topic} />
+  }
+  if (item.role === 'moderator') {
+    const { id, role: _role, ...message } = item
+    return (
+      <ModeratorMessageCard
+        key={id}
+        anchorId={interventionAnchor(id)}
+        {...message}
+      />
+    )
+  }
+  const { id, role: _role, ...party } = item
+  return (
+    <InterventionCard
+      key={id}
+      anchorId={interventionAnchor(id)}
+      {...party}
+      passages={passages}
+      onRequestPassage={onRequestPassage}
+    />
   )
 }

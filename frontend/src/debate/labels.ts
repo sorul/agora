@@ -67,6 +67,8 @@ const CRASH_LABEL =
 // Shown when an ended debate carries neither message nor reason, so the
 // outcome is never left unexplained.
 export const STATUS_EXPLANATIONS: Partial<Record<DebateStatus, string>> = {
+  pausing:
+    'Pausando: se está cancelando la intervención en curso; no se guardará.',
   paused: 'Debate en pausa.',
   stopped: 'El debate se ha detenido.',
   failed: 'El debate terminó con errores.',
@@ -226,10 +228,19 @@ export const RESOLUTION_LABELS: Record<ClaimResolution, string> = {
 }
 
 // Chip of a `[RECTIFICO V-…]` / `[RECONOZCO V-…]` marker.
+// Chips of the `[RECTIFICO V-…]` markers still present in historical
+// interventions.
 export const MARKER_LABELS: Record<'corrected' | 'acknowledged', string> = {
   corrected: 'Rectificación',
   acknowledged: 'Reconocimiento',
 }
+
+// Chips of the natural-language corrections of newer interventions.
+export const CORRECTION_LABELS: Record<'corrected' | 'acknowledged', string> =
+  {
+    corrected: 'Rectificación de',
+    acknowledged: 'Reconocimiento de',
+  }
 
 export const FINDING_FLAG_LABELS: Record<FindingFlag, string> = {
   temporal_conflict: 'Conflicto temporal entre versiones',
@@ -296,4 +307,20 @@ export const MESSAGE_KIND_LABELS: Record<ModeratorMessageKind, string> = {
   clarification: 'Aclaración',
   challenge: 'Objeción',
   instruction: 'Instrucción',
+}
+
+// Whether an interrupted debate can be resumed, told apart from the crash
+// explanation.
+export function resumeHint(
+  status: DebateStatus,
+  reason: string | null,
+): string | null {
+  if (status !== 'interrupted') {
+    return null
+  }
+  return (reason ?? '').includes('checkpoint_mismatch')
+    ? 'El estado guardado no coincide con la transcripción: no se puede ' +
+        'reanudar este debate.'
+    : 'Puedes reanudarlo con «Reanudar»: continuará desde la última ' +
+        'intervención guardada.'
 }

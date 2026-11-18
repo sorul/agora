@@ -18,6 +18,7 @@ import {
   accepted,
   rejected,
   budgetUpdated,
+  cancelled,
 } from '../test/fixtures.ts'
 import {
   type DebateState,
@@ -743,5 +744,152 @@ describe('contradictionViews', () => {
     expect(view.pending.map((c) => [c.ref, c.resolution])).toEqual([
       [null, 'open'],
     ])
+  })
+})
+
+describe('debateReducer moderator rows and topics', () => {
+  const moderatorRow = (id: string, overrides = {}) =>
+    intervention(id, '¿Cómo se financia?', {
+      speaker_id: 'moderator',
+      kind: 'moderator',
+      sequence: 5,
+      message_kind: 'challenge',
+      addressed_to: ['p-beta'],
+      refers_to_intervention_id: 'i-1',
+      ...overrides,
+    })
+
+  it('takes the current topic from the snapshot, else the question', () => {
+    expect(apply([snapshot(1)]).currentTopic).toBe(
+      '¿Debe ampliarse el transporte público?',
+    )
+    expect(apply([snapshot(1, { current_topic: 'Vivienda' })]).currentTopic)
+      .toBe('Vivienda')
+  })
+
+  it('follows topic changes announced live', () => {
+    const state = apply([
+      snapshot(1),
+      completed(
+        2,
+        intervention('t-1', 'Vivienda', {
+          speaker_id: 'moderator',
+          kind: 'topic_change',
+          sequence: 3,
+        }),
+      ),
+    ])
+
+    expect(state.currentTopic).toBe('Vivienda')
+    expect(interventionViews(state)).toEqual([
+      { role: 'topic', id: 't-1', roundNumber: 1, topic: 'Vivienda' },
+    ])
+  })
+
+  it('maps a moderator message to its own view with the recipient', () => {
+    const state = apply([snapshot(1), completed(2, moderatorRow('m-1'))])
+
+    expect(interventionViews(state)).toEqual([
+      {
+        role: 'moderator',
+        id: 'm-1',
+        roundNumber: 1,
+        content: '¿Cómo se financia?',
+        messageKind: 'challenge',
+        recipient: { name: 'Partido Beta', acronym: 'PBE', color: '#B3261E' },
+        refersTo: 'i-1',
+      },
+    ])
+  })
+
+  it('addresses a message without recipient to everyone', () => {
+    const state = apply([
+      snapshot(1, {
+        interventions: [
+          moderatorRow('m-1', {
+            addressed_to: [],
+            message_kind: null,
+            refers_to_intervention_id: null,
+          }),
+        ],
+      }),
+    ])
+
+    expect(interventionViews(state)[0]).toMatchObject({
+      role: 'moderator',
+      recipient: null,
+      messageKind: 'question',
+      refersTo: null,
+    })
+  })
+
+  it('removes a live turn cut by a moderator message', () => {
+    const state = apply([
+      snapshot(1, { debate: { ...detail().debate, status: 'running' } }),
+      started(2, 'i-1'),
+      token(3, 'i-1', 'Buenos'),
+      cancelled(4, 'i-1', 'moderator_message'),
+      completed(5, moderatorRow('m-1')),
+    ])
+
+    expect(state.live).toEqual({})
+    expect(state.interventions.map((i) => i.id)).toEqual(['m-1'])
+    expect(state.debate?.status).toBe('running')
+  })
+})
+
+describe('debateReducer corrections', () => {
+  it('lists the corrections of new interventions as views', () => {
+    const state = apply([
+      snapshot(1, {
+        interventions: [
+          intervention('i-2', 'Rectifico: el metro no es gratis.', {
+            corrections: [
+              { claim_id: 'c-1', ref: 'V-abc123', kind: 'corrected' },
+            ],
+          }),
+        ],
+      }),
+    ])
+
+    expect(interventionViews(state)[0]).toMatchObject({
+      role: 'party',
+      content: 'Rectifico: el metro no es gratis.',
+      corrections: [{ claimId: 'c-1', ref: 'V-abc123', kind: 'corrected' }],
+    })
+  })
+
+  it('adds a live resolution to the resolving intervention once', () => {
+    const base = apply([
+      snapshot(1, {
+        verifications: [
+          roundVerification(1, {
+            findings: [finding('c-1', { status: 'contradicted', ref: 'V-aaaaaa' })],
+          }),
+        ],
+      }),
+      completed(2, intervention('i-9', 'Rectifico lo dicho.', { sequence: 4 })),
+    ])
+    const state = apply([resolved(3, 'c-1'), resolved(4, 'c-1')], base)
+
+    expect(state.interventions[0].corrections).toEqual([
+      { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'corrected' },
+    ])
+  })
+
+  it('does not repeat as a chip a correction already shown as a marker', () => {
+    const state = apply([
+      snapshot(1, {
+        interventions: [
+          intervention('i-2', 'Me corrijo [RECTIFICO V-abc123].', {
+            corrections: [
+              { claim_id: 'c-1', ref: 'V-abc123', kind: 'corrected' },
+            ],
+          }),
+        ],
+      }),
+    ])
+
+    expect(interventionViews(state)[0]).toMatchObject({ corrections: [] })
   })
 })

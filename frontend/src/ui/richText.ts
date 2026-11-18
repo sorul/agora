@@ -110,3 +110,13 @@ export function tokenizeContent(
   })
   return tokens
 }
+
+// Normalized refs (`V-` + lowercase hex) of the resolution markers still
+// present in historical content.
+export function markerRefs(content: string): Set<string> {
+  return new Set(
+    [...content.matchAll(RESOLUTION_MARKER)].map(
+      (match) => `V-${match[2].toLowerCase()}`,
+    ),
+  )
+}

@@ -9,18 +9,26 @@ import type {
   EvidenceStatus,
   FindingFlag,
   GroundingMode,
+  Intervention,
   InterventionKind,
+  ModeratorMessageKind,
   Party,
   RoundVerificationStatus,
   Uncertainty,
   VerificationAttempt,
   VerificationStatus,
 } from '../api/types.ts'
+import { MODERATOR_SPEAKER_ID } from '../api/types.ts'
 import { NEUTRAL_PARTY_COLOR } from '../ui/partyColor.ts'
-import { type MentionTarget, mentionTargets } from '../ui/richText.ts'
+import {
+  type MentionTarget,
+  markerRefs,
+  mentionTargets,
+} from '../ui/richText.ts'
 import type { DebateState } from './debateReducer.ts'
 
 export interface InterventionView {
+  role: 'party'
   id: string
   acronym: string
   partyName: string
@@ -43,6 +51,48 @@ export interface InterventionView {
   mentionTargets: Map<string, MentionTarget>
   // Claim id by finding reference (`V-…`), to link resolution markers.
   findingRefs: Map<string, string>
+  // Natural-language corrections, minus those still shown as a marker in
+  // historical content.
+  corrections: CorrectionView[]
+}
+
+export interface CorrectionView {
+  claimId: string
+  ref: string
+  kind: 'corrected' | 'acknowledged'
+}
+
+export interface ModeratorMessageView {
+  role: 'moderator'
+  id: string
+  roundNumber: number
+  content: string
+  messageKind: ModeratorMessageKind
+  // `null` when addressed to every party.
+  recipient: PartyView | null
+  // Party intervention the message is about.
+  refersTo: string | null
+}
+
+export interface TopicChangeView {
+  role: 'topic'
+  id: string
+  roundNumber: number
+  topic: string
+}
+
+// One transcript entry, in order.
+export type TranscriptView =
+  | InterventionView
+  | ModeratorMessageView
+  | TopicChangeView
+
+export function isModeratorRow(intervention: Intervention): boolean {
+  return (
+    intervention.speaker_id === MODERATOR_SPEAKER_ID ||
+    intervention.kind === 'moderator' ||
+    intervention.kind === 'topic_change'
+  )
 }
 
 // A cited passage fetched on demand, keyed by `chunk_id`.
@@ -52,14 +102,44 @@ export type PassageState =
   | { status: 'missing' }
   | { status: 'failed'; message: string }
 
-export function interventionViews(state: DebateState): InterventionView[] {
+export function interventionViews(state: DebateState): TranscriptView[] {
   const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
   const mode = state.debate?.config.grounding_mode ?? 'simulation'
   const targets = mentionTargets(state.participants)
   const refs = findingRefs(state)
-  const stored = state.interventions.map<InterventionView>((i) => {
+  const stored = state.interventions.map<TranscriptView>((i) => {
+    if (i.kind === 'topic_change') {
+      return {
+        role: 'topic',
+        id: i.id,
+        roundNumber: i.round_number,
+        topic: i.content,
+      }
+    }
+    if (isModeratorRow(i)) {
+      const addressed = i.addressed_to[0]
+      const recipient = addressed === undefined ? undefined : byId.get(addressed)
+      return {
+        role: 'moderator',
+        id: i.id,
+        roundNumber: i.round_number,
+        content: i.content,
+        messageKind: i.message_kind ?? 'question',
+        recipient:
+          addressed === undefined
+            ? null
+            : {
+                name: recipient?.name ?? addressed,
+                acronym: recipient?.acronym ?? addressed,
+                color: recipient?.color ?? NEUTRAL_PARTY_COLOR,
+              },
+        refersTo: i.refers_to_intervention_id ?? null,
+      }
+    }
     const party = byId.get(i.speaker_id)
+    const shown = markerRefs(i.content)
     return {
+      role: 'party',
       id: i.id,
       acronym: party?.acronym ?? i.speaker_id,
       partyName: party?.name ?? i.speaker_id,
@@ -77,11 +157,15 @@ export function interventionViews(state: DebateState): InterventionView[] {
       invalidMarkers: i.invalid_citation_markers ?? [],
       mentionTargets: targets,
       findingRefs: refs,
+      corrections: (i.corrections ?? [])
+        .filter((c) => !shown.has(`V-${c.ref.slice(2).toLowerCase()}`))
+        .map((c) => ({ claimId: c.claim_id, ref: c.ref, kind: c.kind })),
     }
   })
   const live = Object.values(state.live)
     .sort((a, b) => a.sequence - b.sequence)
     .map<InterventionView>((l) => ({
+      role: 'party',
       id: l.intervention_id,
       acronym: l.acronym,
       partyName: byId.get(l.party_id)?.name ?? l.display_name,
@@ -99,8 +183,25 @@ export function interventionViews(state: DebateState): InterventionView[] {
       invalidMarkers: [],
       mentionTargets: targets,
       findingRefs: refs,
+      corrections: [],
     }))
   return [...stored, ...live]
+}
+
+// The party streaming right now, if any.
+export function speakingParty(state: DebateState): PartyView | null {
+  const [live] = Object.values(state.live).sort(
+    (a, b) => a.sequence - b.sequence,
+  )
+  if (live === undefined) {
+    return null
+  }
+  const party = state.participants.find((p) => p.id === live.party_id)
+  return {
+    name: party?.name ?? live.display_name,
+    acronym: live.acronym,
+    color: party?.color ?? NEUTRAL_PARTY_COLOR,
+  }
 }
 
 function findingRefs(state: DebateState): Map<string, string> {

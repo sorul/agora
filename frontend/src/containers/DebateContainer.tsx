@@ -18,6 +18,7 @@ import {
   awaitingRound,
   contradictionViews,
   interventionViews,
+  speakingParty,
   verificationViews,
 } from '../debate/views.ts'
 
@@ -119,6 +120,13 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             totalRounds={state.debate.config.rounds}
             costs={state.costs}
             participants={state.participants}
+            currentTopic={
+              state.currentTopic !== null &&
+              state.currentTopic !== state.debate.question
+                ? state.currentTopic
+                : null
+            }
+            speaking={speakingParty(state)}
           />
           {!isTerminal(state.debate.status) && (
             <ModeratorControls

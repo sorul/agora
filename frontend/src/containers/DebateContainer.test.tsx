@@ -981,3 +981,162 @@ describe('DebateContainer moderator controls', () => {
       .toBeNull()
   })
 })
+
+describe('DebateContainer moderation display', () => {
+  function moderatorMessage(seq: number, overrides = {}) {
+    return completed(
+      seq,
+      intervention('m-1', 'Concrete la cifra, por favor.', {
+        speaker_id: 'moderator',
+        kind: 'moderator',
+        sequence: 2,
+        message_kind: 'challenge',
+        addressed_to: ['p-beta'],
+        ...overrides,
+      }),
+    )
+  }
+
+  it('shows a moderator message apart from the party cards', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(running(0))
+    socket.receive(completed(1, intervention('i-1', 'Hola.')))
+    socket.receive(moderatorMessage(2))
+
+    const message = screen
+      .getByText('Concrete la cifra, por favor.')
+      .closest('article')!
+    expect(message.className).toContain('moderator-message')
+    expect(within(message).getByRole('heading').textContent).toBe('Moderador')
+    expect(within(message).getByText('Objeción')).toBeDefined()
+    const chip = within(message).getByText('→ Partido Beta')
+    expect(chip.getAttribute('style')).toContain('--party-color: #B3261E')
+    // Never rendered as a party intervention.
+    expect(within(message).queryByText('Declaración simulada')).toBeNull()
+    expect(
+      screen.getAllByRole('article').filter((a) =>
+        a.classList.contains('intervention'),
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('addresses a message to everyone', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(running(0))
+    socket.receive(
+      moderatorMessage(1, { addressed_to: [], message_kind: 'question' }),
+    )
+
+    const message = screen
+      .getByText('Concrete la cifra, por favor.')
+      .closest('article')!
+    expect(within(message).getByText('→ Todos')).toBeDefined()
+    expect(within(message).getByText('Pregunta')).toBeDefined()
+  })
+
+  it('renders a topic change as a divider and updates the current topic', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(running(0))
+    socket.receive(
+      completed(
+        1,
+        intervention('t-1', 'Vivienda', {
+          speaker_id: 'moderator',
+          kind: 'topic_change',
+          sequence: 1,
+        }),
+      ),
+    )
+
+    expect(screen.getByText('Nuevo tema: Vivienda').className).toContain(
+      'topic-divider',
+    )
+    const bar = screen.getByRole('region', { name: 'Estado del debate' })
+    expect(within(bar).getByText('Vivienda')).toBeDefined()
+  })
+
+  it('drops the live card of a turn cut by a moderator message', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(running(0))
+    socket.receive(started(1, 'i-1'))
+    socket.receive(token(2, 'i-1', 'Texto a medias'))
+    const bar = screen.getByRole('region', { name: 'Estado del debate' })
+    expect(within(bar).getByText('Interviene')).toBeDefined()
+
+    socket.receive({
+      type: 'intervention.cancelled',
+      debate_id: DEBATE_ID,
+      intervention_id: 'i-1',
+      seq: 3,
+      payload: { reason: 'moderator_message' },
+    })
+    socket.receive(moderatorMessage(4))
+
+    expect(screen.queryByText('Texto a medias')).toBeNull()
+    expect(screen.queryByText('Hablando…')).toBeNull()
+    expect(within(bar).queryByText('Interviene')).toBeNull()
+    expect(screen.getByText('Concrete la cifra, por favor.')).toBeDefined()
+    expect(screen.getByText('En curso')).toBeDefined()
+  })
+
+  it('links a natural-language correction without altering the text', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(
+      snapshot(1, {
+        debate: { ...detail().debate, status: 'running' },
+        interventions: [
+          intervention('i-2', 'Rectifico: el metro no es gratis.', {
+            corrections: [
+              { claim_id: 'c-1', ref: 'V-abc123', kind: 'corrected' },
+            ],
+          }),
+        ],
+      }),
+    )
+
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.classList.contains('content') === true &&
+          element.textContent === 'Rectifico: el metro no es gratis.',
+      ),
+    ).toBeDefined()
+    const chip = screen.getByRole('link', {
+      name: 'Rectificación de V-abc123',
+    })
+    expect(chip.getAttribute('href')).toBe('#finding-c-1')
+  })
+
+  it('explains a budget pause and a resumable interruption', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(
+      snapshot(1, {
+        debate: {
+          ...detail().debate,
+          status: 'paused',
+          status_reason: 'budget_exhausted',
+        },
+      }),
+    )
+    expect(screen.getByText(/se ha alcanzado el presupuesto máximo/)).toBeDefined()
+
+    socket.receive(statusEvent(2, 'interrupted', 'server_crash'))
+    expect(screen.getByText(/Puedes reanudarlo/)).toBeDefined()
+    socket.receive(
+      statusEvent(3, 'interrupted', 'server_crash:checkpoint_mismatch'),
+    )
+    expect(screen.getByText(/no se puede reanudar/)).toBeDefined()
+  })
+})

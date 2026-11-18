@@ -157,6 +157,30 @@ describe('DebateStatusBar phase 1.1', () => {
     expect(screen.getByRole('status').textContent).toMatch(text)
   })
 
+  it('labels a pausing debate', () => {
+    bar({ status: 'pausing', reason: 'moderator_pause' })
+
+    expect(screen.getByText('Pausando…')).toBeDefined()
+    expect(screen.getByRole('status').textContent).toMatch(
+      /intervención en curso/,
+    )
+  })
+
+  it('shows the remaining budget, the topic and who is speaking', () => {
+    bar({
+      costs: { ...costs, remaining_eur: '0.6' },
+      currentTopic: 'Vivienda',
+      speaking: { name: 'Partido Alfa', acronym: 'PAL', color: '#2F6FB0' },
+    })
+
+    expect(screen.getByText('Presupuesto restante')).toBeDefined()
+    expect(screen.getByText('0,6 €')).toBeDefined()
+    expect(screen.getByText('Tema actual')).toBeDefined()
+    expect(screen.getByText('Vivienda')).toBeDefined()
+    expect(screen.getByText('Interviene')).toBeDefined()
+    expect(screen.getByText('Partido Alfa')).toBeDefined()
+  })
+
   it('separates the confirmed cost from the estimated one', () => {
     bar({
       costs: {

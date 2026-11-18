@@ -20,6 +20,10 @@
 //   lost with the connection, so they are reported as unknown and the
 //   snapshot shows their outcome.
 // - `budget.updated` replaces the limit and the remaining budget.
+// - The current topic is the snapshot's `current_topic` (else the
+//   question) and follows live `topic_change` moderator rows.
+// - `claim.resolved` also records the correction on the resolving
+//   intervention (`corrections` arrive after `intervention.completed`).
 
 import type {
   BudgetChange,
@@ -66,6 +70,8 @@ export interface DebateState {
   lastCommand: CommandOutcome | null
   // Oldest first.
   budgetChanges: BudgetChange[]
+  // Latest topic change, else the question; `null` before the snapshot.
+  currentTopic: string | null
 }
 
 export interface CommandOutcome {
@@ -98,6 +104,7 @@ export const initialDebateState: DebateState = {
   pendingCommands: {},
   lastCommand: null,
   budgetChanges: [],
+  currentTopic: null,
 }
 
 export function debateReducer(
@@ -199,6 +206,7 @@ function fromSnapshot(
     // Absent in payloads from servers older than Phase 3.
     verifications: sortVerifications(payload.verifications ?? []),
     budgetChanges: payload.budget_changes ?? [],
+    currentTopic: payload.current_topic ?? payload.debate.question,
   }
 }
 
@@ -290,6 +298,10 @@ function applyLive(
         interventions: known
           ? state.interventions
           : sortInterventions([...state.interventions, value]),
+        currentTopic:
+          !known && value.kind === 'topic_change'
+            ? value.content
+            : state.currentTopic,
       }
     }
     case 'intervention.cancelled': {
@@ -310,14 +322,18 @@ function applyLive(
     }
     case 'claim.resolved': {
       const value = event.payload
+      const interventions = withCorrection(state.interventions, value)
       const known = state.verifications.some((v) =>
         v.findings.some((f) => f.claim_id === value.claim_id),
       )
       if (!known) {
-        return state
+        return interventions === state.interventions
+          ? state
+          : { ...state, interventions }
       }
       return {
         ...state,
+        interventions,
         verifications: state.verifications.map((v) => ({
           ...v,
           findings: v.findings.map((f) =>
@@ -369,6 +385,37 @@ function applyLive(
       }
     }
   }
+}
+
+// The resolving intervention gains the correction once (by claim id).
+function withCorrection(
+  interventions: Intervention[],
+  value: Extract<ServerEvent, { type: 'claim.resolved' }>['payload'],
+): Intervention[] {
+  const kind = value.resolution
+  if (kind === 'open') {
+    return interventions
+  }
+  const target = interventions.find(
+    (i) => i.id === value.resolved_by_intervention_id,
+  )
+  if (
+    target === undefined ||
+    (target.corrections ?? []).some((c) => c.claim_id === value.claim_id)
+  ) {
+    return interventions
+  }
+  return interventions.map((i) =>
+    i === target
+      ? {
+          ...i,
+          corrections: [
+            ...(i.corrections ?? []),
+            { claim_id: value.claim_id, ref: value.ref, kind },
+          ],
+        }
+      : i,
+  )
 }
 
 function without(
