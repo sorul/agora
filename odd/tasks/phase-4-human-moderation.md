@@ -651,11 +651,12 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   delegated (one writer; 2+ non-trivial files: protocol, hook, reducer,
   controls, components, container). Commits `8512ab5`, `7bd220b`,
   `3df8da0`.
-- [ ] **T8 Integration scenarios, docs, close**. Route: delegated.
+- [x] **T8 Integration scenarios, docs, close**. Route: delegated.
   - [x] T8a contract gaps (cap, live committed, `correction.recorded`)
     — commit `5d40de9`.
   - [x] T8b integration scenarios — commit `7aacfd0`.
-  - [ ] T8c `docs/architecture.md` and close.
+  - [x] T8c `docs/architecture.md`, README and close — commit
+    `fd9e268` (route: delegated, one writer; docs only).
 
 ## Checks
 
@@ -767,8 +768,112 @@ kept from previous phases; work-unit commits per task on the branch.
   --check .` clean; `mypy` no issues (212 files); `frontend/`: `npm
   test` 303 passed, `typecheck` clean, `lint` exit 0, `build` ok.
 
+- T8c done (commit fd9e268; route: delegated, one writer; docs only,
+  no `src/`, `frontend/src/` or `tests/` change). `docs/architecture.md`
+  gains the Phase 4 index and sections Debate lifecycle, Pause and
+  resume, Moderator command protocol, Moderator messages and topic
+  changes, Budget changes, Natural-language corrections, Document
+  metadata in speaker passages, Moderator controls; migrations 12–15,
+  REST/WS fields and events, settings (`AGORA_MAX_BUDGET_EUR`), known
+  limitations and deferred items updated; every statement checked
+  against the cited modules. README: UI controls paragraph and WS
+  command examples (the README env table only lists Phase 2/2.1
+  settings, so the cap is mentioned in the text; `.env.example` not
+  edited). No TDD exception needed beyond "docs only": structural check
+  = internal anchors (60 links, 0 broken).
+
+## Verification evidence (T8c close, after fd9e268)
+
+| Command | Result |
+|---------|--------|
+| `timeout 600 poetry run pytest -q tests` | 873 passed, 2 skipped in 72.41 s |
+| `poetry run ruff check .` | All checks passed |
+| `poetry run ruff format --check .` | 223 files already formatted |
+| `poetry run mypy` | Success: no issues found in 212 source files |
+| `npm test` (`frontend/`) | 15 files, 303 tests passed |
+| `npm run typecheck` | exit 0 |
+| `npm run lint` | exit 0 |
+| `npm run build` | built ok |
+| Internal anchors in `docs/architecture.md` | 60 links checked, 0 broken |
+
+## Definition of done
+
+| # | Item | Evidence (tests) | Commits |
+|---|------|------------------|---------|
+| 1 | Pause / resume safely | `test_pause_mid_stream_discards_the_partial_and_keeps_the_round`, `test_resume_continues_the_round_without_repeating_turns`, `test_repeated_pause_and_resume_never_duplicates_turns`, `test_concurrent_resumes_relaunch_once`, `test_pause_during_verification_resumes_only_the_verification`, integration `test_pause_mid_turn_then_resume_finishes_without_regenerating` | b10f6b6, 1773067 |
+| 2 | State survives restarts | `test_a_pausing_debate_becomes_paused_and_is_never_resumed`, `test_resume_after_a_restart_continues_the_cut_round`, `test_moderator_rows_unknown_to_the_checkpoint_are_no_mismatch`, `test_a_paused_debate_is_not_resumed_by_a_restart_or_reconnect`, integration `test_a_restart_never_resumes_a_paused_debate` | 1773067, 9a46253, 7aacfd0 |
+| 3 | Moderator interventions during and between rounds | `test_message_mid_generation_cuts_the_turn_and_continues`, `test_message_between_rounds_cancels_nothing`, `test_message_to_all_while_paused_is_persisted_only`, integration `test_moderator_message_between_rounds_reaches_the_next_round` | 9a46253 |
+| 4 | Questions target individual participating parties | `test_directed_question_is_answered_next_then_dynamic`, `test_invalid_recipients_and_references_are_rejected`, `test_a_directed_party_at_its_cap_answers_in_the_next_round`, integration `test_directed_question_makes_the_addressed_party_speak_next` | 9a46253 |
+| 5 | Topic changes | `test_topic_change_steers_retrieval_and_prompts`, `test_topic_change_while_streaming_applies_from_the_next_turn`, `test_memory_after_a_topic_change_favors_the_new_topic`, integration `test_topic_change_moves_the_retrieval_query_to_the_new_topic` | 9a46253 |
+| 6 | Budget increases let paused debates continue | `test_exhausted_budget_then_set_budget_and_resume_finishes`, `test_increase_is_persisted_announced_and_never_resumes`, `test_below_committed_is_rejected_with_the_amount`, `test_live_committed_amount_is_exposed`, integration `test_budget_exhaustion_then_set_budget_and_resume` | 045576b, 5d40de9 |
+| 7 | Verification failure controls functional | `test_raise_budget_then_retry_verifies_without_regenerating`, `test_a_lowered_live_limit_refuses_the_verifier`, integration `test_failed_verification_then_retry_keeps_claims_once`, `test_failed_verification_then_skip_continues_unverified` | b10f6b6, 045576b, 7aacfd0 |
+| 8 | Commands validated and deduplicated | `test_allowed_transitions`, `test_rejected_transitions_raise_a_typed_error`, `test_concurrent_duplicates_apply_once`, `test_a_duplicate_id_replays_the_ack_without_reapplying`, `test_a_stale_command_is_rejected`, `test_malformed_commands_with_an_id_are_rejected`, `test_duplicate_set_budget_is_applied_once`, integration `test_duplicate_command_ids_are_applied_once` | b10f6b6, 045576b |
+| 9 | Natural-language corrections without visible markers | `test_streamed_and_persisted_text_match_without_markers`, `test_rectification_wording_after_the_marker_corrects`, `test_a_marker_without_wording_resolves_nothing`, `test_apply_correction_records_the_relationship_and_resolves`, `test_every_recorded_correction_is_announced`, `test_v15_keeps_historical_marker_content_and_resolutions`; frontend «lists the corrections of new interventions as views», «adds a recorded correction once, even without a resolution» | bbb45e1, 5d40de9, 3df8da0 |
+| 10 | Document dates/versions in agent evidence context | `test_speaker_header_shows_the_publication_date`, `test_unknown_date_is_explicit_and_never_invented`, `test_effective_date_and_version_are_shown`, `test_speaker_and_verifier_share_the_metadata_text`, `test_passage_header_is_bounded`, `test_documentary_system_prompt_has_temporal_rules` | fcbf95c |
+| 11 | Factual verification operational | `test_verification_costs_are_metered_and_counted`, integration `test_documentary_debate_runs_every_round_with_verification`, Phase 3.1 suites (`tests/orchestration/test_round_fact_check.py`, `tests/verification/test_fact_checker.py`) green | 7aacfd0 |
+| 12 | Streaming, persistence and cost accounting consistent | `test_streamed_and_persisted_text_match_without_markers`, `test_the_word_limit_counts_visible_words`, `test_moderator_rows_are_acked_announced_and_in_the_snapshot`, `test_set_budget_is_acknowledged_announced_and_in_the_snapshot`, integration `test_reconnect_mid_debate_rebuilds_the_state_from_the_snapshot` (partial + tokens = content, `seq` monotonic) | bbb45e1, 5d40de9, 7aacfd0 |
+| 13 | Backend and frontend tests pass | See [Verification evidence](#verification-evidence-t8c-close-after-fd9e268): 873 passed / 2 skipped; 303 frontend tests | all |
+| 14 | Complete FakeLLM integration scenarios | `tests/integration/test_phase4_moderation.py` (11 scenarios through the real app, REST and WS) | 7aacfd0 |
+| 15 | No paid LLM calls | Suite-wide `_no_external_calls` guard (`tests/conftest.py`: loopback sockets only, no real model), `test_builds_fake_backend_by_default`, `test_web_search_cannot_be_enabled`, `test_build_metered_llm_wires_settings`; integration uses `ScenarioLLM` (FakeLLM) | all |
+
+The brief's list has 15 items (not 20); all 15 are mapped above.
+
+## Known limitations (Phase 4)
+
+Also recorded in `docs/architecture.md` → Known limitations.
+
+- Resume budget precheck is a lower bound: a resume that passes it may
+  pause again (`budget_exhausted`) at its first call.
+- The internal `continue` relaunch after a moderator message skips the
+  budget precheck (the metered pre-call guard still applies).
+- `interrupted` with `checkpoint_mismatch` cannot be resumed.
+- Marker resolution is lost if the process crashes between persisting
+  an intervention and applying its corrections.
+- A crash between applying a command and recording it loses the dedupe
+  record (a retried duplicate is validated afresh).
+- The per-debate command lock dict of `ModeratorCommandService` is never
+  cleaned.
+- The correction lexicon is Spanish-only and deterministic; a marker
+  without lexicon wording is ignored, wording without a marker is not
+  detected.
+- A repeated rectification whose resolution does not move emits
+  `correction.recorded` but no `claim.resolved`.
+- A directed question after the addressed party's last possible turn
+  stays unanswered.
+- A topic change during a turn applies from the next turn.
+- Version grouping is still by `source_title` + party.
+- `publicado: desconocida` wording kept in speaker headers for
+  consistency with the verifier.
+- `AGORA_MAX_BUDGET_EUR` is not in `.env.example` (user-owned file);
+  documented in `docs/architecture.md` and the README.
+
+## Phase 4 commits (`git log 624263d..HEAD`)
+
+| Commit | Message |
+|--------|---------|
+| b10f6b6 | feat(debate): explicit lifecycle and moderator command protocol |
+| 4ac4f0c | docs: record phase 4 T1 evidence |
+| 1773067 | feat(debate): moderator pause and mid-round resume |
+| 2c55ee8 | docs: record phase 4 T2 evidence |
+| 9a46253 | feat(debate): moderator messages, directed questions and topic changes |
+| e15eef2 | docs: record phase 4 T3 evidence |
+| 045576b | feat(debate): moderator budget changes with live guard update |
+| a4b6303 | docs: record phase 4 T4 evidence |
+| bbb45e1 | feat(debate): natural-language corrections with internal markers filtered from the stream |
+| c9fb5f7 | docs: record phase 4 T5 evidence |
+| fcbf95c | feat(debate): document dates and versions in the spokesperson evidence context |
+| 3ff5838 | docs: record phase 4 T6 evidence |
+| 8512ab5 | feat(frontend): moderator command protocol with ids, acks and pending state |
+| 7bd220b | feat(frontend): moderator controls panel for pause, resume, stop, messages, topic and budget |
+| 3df8da0 | feat(frontend): show moderator messages, topic changes and natural-language corrections |
+| 16aaf0b | docs: record phase 4 T7 evidence |
+| 5d40de9 | feat(moderation): expose budget cap and live committed amount, announce every recorded correction |
+| 7aacfd0 | test(moderation): end-to-end phase 4 scenarios over the real app and WebSocket |
+| c1ddb4e | docs: record phase 4 T8a and T8b evidence |
+| fd9e268 | docs: document phase 4 human moderation |
+| (this) | docs: record phase 4 close evidence |
+
 ## Next step
 
-T8c: update `docs/architecture.md` (Phase 4 lifecycle, commands,
-events incl. `correction.recorded` and `costs.committed_eur` /
-`max_budget_cap_eur`) and close the phase.
+Phase 4 is closed. Phase 5 requires explicit authorization. Push, pull
+request (`single-pr`) and merge are the user's decisions.
