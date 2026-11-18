@@ -12,6 +12,7 @@ import type {
   GroundingMode,
   IngestAction,
   InterventionKind,
+  ModeratorMessageKind,
   RoundVerificationStatus,
   SourceType,
   Uncertainty,
@@ -45,6 +46,7 @@ const AWAITING_EXPLANATION =
 // Used when the status came from a snapshot, which carries only the code.
 const REASON_LABELS: Record<string, string> = {
   moderator_stop: 'El moderador ha detenido el debate.',
+  moderator_pause: 'Debate en pausa por el moderador.',
   server_shutdown: 'El servidor se ha detenido y el debate se interrumpió.',
   budget_exhausted: 'Debate en pausa: se ha alcanzado el presupuesto máximo.',
   pricing_unavailable:
@@ -287,4 +289,11 @@ export function commandsUnknownMessage(count: number): string {
     `Se perdió la conexión antes de confirmar ${what}; puede que se ` +
     'haya aplicado o no. Se muestra el estado actual del servidor.'
   )
+}
+
+export const MESSAGE_KIND_LABELS: Record<ModeratorMessageKind, string> = {
+  question: 'Pregunta',
+  clarification: 'Aclaración',
+  challenge: 'Objeción',
+  instruction: 'Instrucción',
 }

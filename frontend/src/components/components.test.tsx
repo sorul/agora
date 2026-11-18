@@ -11,7 +11,6 @@ import { citation } from '../test/fixtures.ts'
 import { DebateStatusBar } from './DebateStatusBar.tsx'
 import { InterventionCard } from './InterventionCard.tsx'
 import { SimulationNotice } from './SimulationNotice.tsx'
-import { StopButton } from './StopButton.tsx'
 
 afterEach(cleanup)
 
@@ -189,20 +188,6 @@ describe('DebateStatusBar phase 1.1', () => {
     expect(
       screen.getByText('Incluye llamadas interrumpidas con coste estimado'),
     ).toBeDefined()
-  })
-})
-
-describe('StopButton', () => {
-  it('is only rendered while the debate is running', () => {
-    const onStop = vi.fn()
-    const { rerender } = render(<StopButton status="created" onStop={onStop} />)
-
-    expect(screen.queryByRole('button')).toBeNull()
-
-    rerender(<StopButton status="running" onStop={onStop} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Detener debate' }))
-
-    expect(onStop).toHaveBeenCalledOnce()
   })
 })
 

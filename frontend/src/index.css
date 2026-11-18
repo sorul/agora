@@ -763,3 +763,85 @@ input[type='date'] {
   padding: 0.4rem 0.5rem;
   font: inherit;
 }
+
+/* Phase 4: moderator controls. */
+.moderator-controls {
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.moderator-controls h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.moderator-controls form {
+  margin-top: 0.75rem;
+}
+
+.lifecycle,
+.message-options,
+.inline-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.lifecycle p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.lifecycle button.secondary {
+  margin-top: 0;
+}
+
+.inline-field input {
+  flex: 1 1 12rem;
+  width: auto;
+}
+
+.message-options {
+  margin-top: 0.4rem;
+}
+
+select {
+  font: inherit;
+  padding: 0.35rem 0.4rem;
+}
+
+.command-feedback {
+  min-height: 1.5em;
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+}
+
+.budget-form dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  margin: 0 0 0.5rem;
+}
+
+.budget-form dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.budget-form dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.recipient-chip {
+  display: inline-block;
+  padding: 0 0.4rem;
+  border-radius: 0.3rem;
+  background: var(--party-color);
+  color: var(--party-text);
+  font-size: 0.85rem;
+  font-weight: 600;
+}

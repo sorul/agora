@@ -5,8 +5,13 @@ import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
-import { StopButton } from '../components/StopButton.tsx'
+import { ModeratorControls } from '../components/ModeratorControls.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
+import {
+  isTerminal,
+  moderatorAvailability,
+  pendingControls,
+} from '../debate/controls.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
 import {
   type PassageState,
@@ -27,8 +32,13 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     reconnectAttempt,
     start,
     stop,
+    pause,
+    resume,
     retryVerification,
     skipVerification,
+    sendModeratorMessage,
+    changeTopic,
+    setBudget,
     retry,
     dismissError,
   } = useDebateSocket(debateId)
@@ -70,6 +80,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     }
   }, [connection, status, start])
 
+  const pending = pendingControls(state.pendingCommands)
   const decisionRound = awaitingRound(state)
   const decision =
     decisionRound === null
@@ -77,10 +88,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       : {
           roundNumber: decisionRound,
           controls: {
-            pending: Object.values(state.pendingCommands).some(
-              (type) =>
-                type === 'retry_verification' || type === 'skip_verification',
-            ),
+            pending: pending.decision,
             onRetry: retryVerification,
             onSkip: skipVerification,
           },
@@ -112,7 +120,32 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             costs={state.costs}
             participants={state.participants}
           />
-          <StopButton status={state.debate.status} onStop={stop} />
+          {!isTerminal(state.debate.status) && (
+            <ModeratorControls
+              availability={moderatorAvailability(
+                state.debate.status,
+                state.debate.status_reason,
+              )}
+              pending={pending}
+              participants={state.participants}
+              budget={
+                state.costs === null
+                  ? null
+                  : {
+                      maxCostEur: state.costs.max_cost_eur,
+                      committedEur: state.costs.total_eur,
+                      remainingEur: state.costs.remaining_eur,
+                    }
+              }
+              lastCommand={state.lastCommand}
+              onPause={pause}
+              onResume={resume}
+              onStop={stop}
+              onMessage={sendModeratorMessage}
+              onChangeTopic={changeTopic}
+              onSetBudget={setBudget}
+            />
+          )}
           {state.verifications.length > 0 && (
             <PendingContradictions view={contradictionViews(state)} />
           )}
