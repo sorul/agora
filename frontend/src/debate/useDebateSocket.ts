@@ -13,20 +13,32 @@
 // - Exactly one socket is live: a replaced socket has its listeners
 //   detached and its events ignored.
 // - No retry after an intentional close (unmount, another debate), after
-//   4404 (unknown debate) or once the debate reached a terminal status.
-// - `retry_verification` / `skip_verification` are not queued either.
-// - `stop` is never queued: a stop typed while disconnected may be stale
-//   by the time the socket is back (the debate may have finished), so it
-//   is reported as not sent and the moderator decides again with fresh
-//   state.
+//   4404 (unknown debate) or once the debate reached a terminal status
+//   (`interrupted` is not terminal: it can be resumed).
+//
+// Commands:
+// - Every command carries a fresh `command_id`; state changes (start,
+//   stop, pause, resume, retry / skip verification) also carry the
+//   status the moderator saw as `expected_status`, so the server rejects
+//   them as `stale_command` if the debate moved on. Messages, topic and
+//   budget changes are valid in several statuses and carry none.
+// - A command is pending until its ack (see the reducer); nothing claims
+//   success before `command.accepted`.
+// - No command is ever queued: one typed while disconnected may be stale
+//   by the time the socket is back, so it is reported as not sent and the
+//   moderator decides again with fresh state. On reconnect the snapshot
+//   drops the pending commands (their acks were lost).
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { debateReducer, initialDebateState } from './debateReducer.ts'
+import { COMMAND_LABELS } from './labels.ts'
 import {
   type ClientCommand,
+  type CommandRequest,
+  type ModeratorMessagePayload,
   NOT_FOUND_CLOSE_CODE,
   type ServerEvent,
-  type VerificationDecision,
+  newCommandId,
   parseServerEvent,
 } from './protocol.ts'
 
@@ -56,12 +68,42 @@ const DECISION_NOT_SENT_MESSAGE =
   'No se pudo enviar la decisión sobre la verificación: no hay conexión ' +
   'con el servidor. Vuelve a intentarlo cuando se recupere la conexión.'
 
+export const COMMAND_NOT_SENT_CODE = 'command_not_sent'
+function commandNotSentMessage(request: CommandRequest): string {
+  return (
+    `No se pudo enviar «${COMMAND_LABELS[request.type]}»: no hay conexión ` +
+    'con el servidor. Vuelve a intentarlo cuando se recupere la conexión.'
+  )
+}
+
+function notSentError(request: CommandRequest) {
+  if (request.type === 'stop') {
+    return { code: STOP_NOT_SENT_CODE, message: STOP_NOT_SENT_MESSAGE }
+  }
+  if (
+    request.type === 'retry_verification' ||
+    request.type === 'skip_verification'
+  ) {
+    return { code: DECISION_NOT_SENT_CODE, message: DECISION_NOT_SENT_MESSAGE }
+  }
+  return { code: COMMAND_NOT_SENT_CODE, message: commandNotSentMessage(request) }
+}
+
+// Commands conditional on the status the moderator saw.
+const STATE_CHANGES: ReadonlySet<CommandRequest['type']> = new Set([
+  'start',
+  'stop',
+  'pause',
+  'resume',
+  'retry_verification',
+  'skip_verification',
+])
+
 // Statuses after which the server has nothing more to send.
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'finished',
   'stopped',
   'failed',
-  'interrupted',
 ])
 
 // Delay before reconnect attempt `attempt` (1-based).
@@ -179,48 +221,68 @@ export function useDebateSocket(debateId: string) {
     }
   }, [debateId])
 
-  // True when the command was written to an open socket.
-  const send = useCallback((command: ClientCommand): boolean => {
+  // The latest status, read when a command is sent.
+  const status = state.debate?.status
+  const statusRef = useRef(status)
+  useEffect(() => {
+    statusRef.current = status
+  }, [status])
+
+  // The command id when it was written to an open socket, else `null`
+  // (reported as not sent, never queued).
+  const send = useCallback((request: CommandRequest): string | null => {
+    const socket = socketRef.current
+    if (socket === null || socket.readyState !== WebSocket.OPEN) {
+      dispatch({ type: 'error', ...notSentError(request) })
+      return null
+    }
+    const commandId = newCommandId()
+    const status = statusRef.current
+    const command: ClientCommand = {
+      ...request,
+      command_id: commandId,
+      ...(STATE_CHANGES.has(request.type) && status !== undefined
+        ? { expected_status: status }
+        : {}),
+    }
+    socket.send(JSON.stringify(command))
+    dispatch({ type: 'commandSent', commandId, command: request.type })
+    return commandId
+  }, [])
+
+  // True when written to the socket. Not reported when it could not be
+  // sent: the container sends it again on the next snapshot.
+  const start = useCallback((): boolean => {
     const socket = socketRef.current
     if (socket === null || socket.readyState !== WebSocket.OPEN) {
       return false
     }
-    socket.send(JSON.stringify(command))
-    return true
-  }, [])
-
-  const start = useCallback(() => send({ type: 'start' }), [send])
-  const stop = useCallback(() => {
-    if (!send({ type: 'stop' })) {
-      dispatch({
-        type: 'error',
-        code: STOP_NOT_SENT_CODE,
-        message: STOP_NOT_SENT_MESSAGE,
-      })
-    }
+    return send({ type: 'start' }) !== null
   }, [send])
-  // Not queued either: the decision is taken again with fresh state.
-  const decide = useCallback(
-    (decision: VerificationDecision) => {
-      if (send({ type: decision })) {
-        dispatch({ type: 'decisionSent', decision })
-      } else {
-        dispatch({
-          type: 'error',
-          code: DECISION_NOT_SENT_CODE,
-          message: DECISION_NOT_SENT_MESSAGE,
-        })
-      }
-    },
+  const stop = useCallback(() => send({ type: 'stop' }), [send])
+  const pause = useCallback(() => send({ type: 'pause' }), [send])
+  const resume = useCallback(() => send({ type: 'resume' }), [send])
+  const retryVerification = useCallback(
+    () => send({ type: 'retry_verification' }),
     [send],
   )
-  const retryVerification = useCallback(
-    () => decide('retry_verification'),
-    [decide],
-  )
   const skipVerification = useCallback(
-    () => decide('skip_verification'),
-    [decide],
+    () => send({ type: 'skip_verification' }),
+    [send],
+  )
+  const sendModeratorMessage = useCallback(
+    (payload: ModeratorMessagePayload) =>
+      send({ type: 'moderator_message', payload }),
+    [send],
+  )
+  const changeTopic = useCallback(
+    (topic: string) => send({ type: 'change_topic', payload: { topic } }),
+    [send],
+  )
+  const setBudget = useCallback(
+    (maxCostEur: number) =>
+      send({ type: 'set_budget', payload: { max_cost_eur: maxCostEur } }),
+    [send],
   )
   const retry = useCallback(() => retryRef.current(), [])
   const dismissError = useCallback(() => dispatch({ type: 'dismissError' }), [])
@@ -231,8 +293,13 @@ export function useDebateSocket(debateId: string) {
     reconnectAttempt,
     start,
     stop,
+    pause,
+    resume,
     retryVerification,
     skipVerification,
+    sendModeratorMessage,
+    changeTopic,
+    setBudget,
     retry,
     dismissError,
   }

@@ -15,14 +15,16 @@ import {
   statusEvent,
   token,
   verified,
-  errorEvent,
+  accepted,
+  rejected,
+  budgetUpdated,
 } from '../test/fixtures.ts'
 import {
   type DebateState,
   debateReducer,
   initialDebateState,
 } from './debateReducer.ts'
-import type { ServerEvent } from './protocol.ts'
+import type { CommandType, ServerEvent } from './protocol.ts'
 import { contradictionViews, interventionViews } from './views.ts'
 
 function apply(events: ServerEvent[], state = initialDebateState) {
@@ -451,27 +453,140 @@ describe('debateReducer verification failures', () => {
     ])
     expect(state.verifications[0].cost_eur).toBe('0.0020')
   })
+})
 
-  it('keeps a decision pending until the server answers', () => {
-    const awaiting = apply([
+function sent(state: DebateState, commandId: string, command: CommandType) {
+  return debateReducer(state, { type: 'commandSent', commandId, command })
+}
+
+describe('debateReducer commands', () => {
+  const runningState = () =>
+    apply([
+      snapshot(1, { debate: { ...detail().debate, status: 'running' } }),
+    ])
+
+  it('keeps a command pending until its ack, without moving the cursor', () => {
+    const pending = sent(runningState(), 'c-1', 'pause')
+    expect(pending.pendingCommands).toEqual({ 'c-1': 'pause' })
+
+    // A status change alone does not settle the command.
+    const pausing = apply([statusEvent(2, 'pausing', 'moderator_pause')], pending)
+    expect(pausing.debate?.status).toBe('pausing')
+    expect(pausing.pendingCommands).toEqual({ 'c-1': 'pause' })
+
+    const done = apply([accepted('c-1', 'pause')], pausing)
+    expect(done.pendingCommands).toEqual({})
+    expect(done.cursor).toBe(2)
+    expect(done.lastCommand).toMatchObject({
+      commandId: 'c-1',
+      type: 'pause',
+      outcome: 'accepted',
+    })
+    expect(done.error).toBeNull()
+  })
+
+  it('shows a rejected command with its Spanish message', () => {
+    const pending = sent(runningState(), 'c-2', 'resume')
+    const state = apply(
+      [rejected('c-2', 'resume', 'not_resumable', 'No se puede reanudar.')],
+      pending,
+    )
+
+    expect(state.pendingCommands).toEqual({})
+    expect(state.error).toEqual({
+      code: 'not_resumable',
+      message: 'No se puede reanudar.',
+    })
+    expect(state.lastCommand).toMatchObject({
+      commandId: 'c-2',
+      outcome: 'rejected',
+      message: 'No se puede reanudar.',
+    })
+  })
+
+  it('ignores a duplicate or unknown ack', () => {
+    const done = apply([accepted('c-1', 'pause')], sent(runningState(), 'c-1', 'pause'))
+
+    expect(apply([accepted('c-1', 'pause')], done)).toBe(done)
+    expect(
+      apply([rejected('c-9', 'stop', 'not_running', 'No está en marcha.')], done),
+    ).toBe(done)
+  })
+
+  it('marks unacknowledged commands unknown when a snapshot rebuilds the state', () => {
+    let state = apply(
+      [
+        completed(2, intervention('i-1', 'Hola.')),
+        started(3, 'i-2', 'p-beta'),
+      ],
+      runningState(),
+    )
+    state = sent(sent(state, 'c-1', 'pause'), 'c-2', 'set_budget')
+
+    const rebuilt = apply(
+      [
+        snapshot(9, {
+          debate: { ...detail().debate, status: 'paused' },
+          interventions: [
+            intervention('i-1', 'Hola.'),
+            intervention('i-1', 'Hola.'),
+          ],
+        }),
+      ],
+      state,
+    )
+
+    expect(rebuilt.pendingCommands).toEqual({})
+    expect(rebuilt.lastCommand).toMatchObject({
+      commandId: null,
+      outcome: 'unknown',
+    })
+    expect(rebuilt.lastCommand?.message).toMatch(/2 órdenes/)
+    expect(rebuilt.interventions.map((i) => i.id)).toEqual(['i-1'])
+    expect(rebuilt.live).toEqual({})
+    // A late ack from the old connection changes nothing.
+    expect(apply([accepted('c-1', 'pause')], rebuilt)).toBe(rebuilt)
+  })
+
+  it('applies a budget change to the costs, the config and the history', () => {
+    const state = apply(
+      [
+        budgetUpdated(2, {
+          max_cost_eur: '2.5',
+          previous_eur: '1',
+          committed_eur: '0.4',
+          remaining_eur: '2.1',
+          command_id: 'c-3',
+        }),
+      ],
+      runningState(),
+    )
+
+    expect(state.costs?.max_cost_eur).toBe('2.5')
+    expect(state.costs?.remaining_eur).toBe('2.1')
+    expect(state.debate?.config.max_cost_eur).toBe('2.5')
+    expect(state.budgetChanges).toMatchObject([
+      { previous_eur: '1', new_eur: '2.5', committed_eur: '0.4', command_id: 'c-3' },
+    ])
+    expect(state.cursor).toBe(2)
+  })
+
+  it('loads the budget history from the snapshot', () => {
+    const state = apply([
       snapshot(1, {
-        debate: { ...detail().debate, status: 'awaiting_verification' },
+        budget_changes: [
+          {
+            previous_eur: '1',
+            new_eur: '3',
+            committed_eur: '0.2',
+            command_id: 'c-1',
+            created_at: '2026-11-17T10:00:00Z',
+          },
+        ],
       }),
     ])
-    const sent = debateReducer(awaiting, {
-      type: 'decisionSent',
-      decision: 'retry_verification',
-    })
-    expect(sent.decisionPending).toBe('retry_verification')
 
-    expect(apply([statusEvent(2, 'running')], sent).decisionPending).toBeNull()
-    expect(
-      apply(
-        [errorEvent(null, 'not_awaiting_verification', 'No espera.')],
-        sent,
-      ).decisionPending,
-    ).toBeNull()
-    expect(apply([snapshot(5)], sent).decisionPending).toBeNull()
+    expect(state.budgetChanges.map((c) => c.new_eur)).toEqual(['3'])
   })
 })
 

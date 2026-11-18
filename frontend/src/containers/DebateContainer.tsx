@@ -77,7 +77,10 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       : {
           roundNumber: decisionRound,
           controls: {
-            pending: state.decisionPending !== null,
+            pending: Object.values(state.pendingCommands).some(
+              (type) =>
+                type === 'retry_verification' || type === 'skip_verification',
+            ),
             onRetry: retryVerification,
             onSkip: skipVerification,
           },

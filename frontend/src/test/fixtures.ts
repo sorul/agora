@@ -13,6 +13,7 @@ import type {
   VerificationFinding,
 } from '../api/types.ts'
 import type {
+  CommandType,
   InterventionStartedPayload,
   ServerEvent,
   SnapshotEvent,
@@ -361,5 +362,69 @@ export function errorEvent(
     intervention_id: null,
     seq,
     payload: { code, message, ...extra },
+  }
+}
+
+export function accepted(commandId: string, type: CommandType): ServerEvent {
+  return {
+    type: 'command.accepted',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq: null,
+    payload: { command_id: commandId, type },
+  }
+}
+
+export function rejected(
+  commandId: string,
+  type: CommandType,
+  code: string,
+  message: string,
+): ServerEvent {
+  return {
+    type: 'command.rejected',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq: null,
+    payload: { command_id: commandId, type, code, message },
+  }
+}
+
+export function budgetUpdated(
+  seq: number,
+  values: {
+    max_cost_eur: string
+    previous_eur?: string
+    committed_eur?: string
+    remaining_eur?: string
+    command_id?: string | null
+  },
+): ServerEvent {
+  return {
+    type: 'budget.updated',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: {
+      previous_eur: '1',
+      committed_eur: '0',
+      remaining_eur: values.max_cost_eur,
+      command_id: null,
+      ...values,
+    },
+  }
+}
+
+export function cancelled(
+  seq: number,
+  interventionId: string,
+  reason: string,
+): ServerEvent {
+  return {
+    type: 'intervention.cancelled',
+    debate_id: DEBATE_ID,
+    intervention_id: interventionId,
+    seq,
+    payload: { reason },
   }
 }

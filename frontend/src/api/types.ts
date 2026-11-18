@@ -4,17 +4,44 @@
 export type DebateStatus =
   | 'created'
   | 'running'
+  // A moderator pause is cancelling the active generation.
+  | 'pausing'
+  // Reasons: `moderator_pause`, `budget_exhausted`, `pricing_unavailable`.
   | 'paused'
   | 'stopped'
   | 'finished'
   | 'failed'
-  // Left `running` by a crash; reconciled at server startup.
+  // Left `running` by a crash; reconciled at server startup. Resumable
+  // unless the reason contains `checkpoint_mismatch`.
   | 'interrupted'
   // A round verification failed; the moderator retries it or continues
   // without verifying. During a retry the debate is `running`.
   | 'awaiting_verification'
 
-export type InterventionKind = 'opening' | 'reply' | 'moderator'
+// `moderator` and `topic_change` are moderator rows (`speaker_id`
+// `moderator`), never streamed.
+export type InterventionKind =
+  | 'opening'
+  | 'reply'
+  | 'moderator'
+  | 'topic_change'
+
+// Speaker id of moderator rows.
+export const MODERATOR_SPEAKER_ID = 'moderator'
+
+export type ModeratorMessageKind =
+  | 'question'
+  | 'clarification'
+  | 'challenge'
+  | 'instruction'
+
+// A contradicted claim an intervention corrects or acknowledges in
+// natural language.
+export interface InterventionCorrection {
+  claim_id: string
+  ref: string
+  kind: 'corrected' | 'acknowledged'
+}
 
 // `documentary` grounds interventions in the local indexed documents.
 export type GroundingMode = 'simulation' | 'documentary'
@@ -106,7 +133,7 @@ export interface Intervention {
   debate_id: string
   round_number: number
   sequence: number
-  // Party id of the speaker.
+  // Party id of the speaker, or `moderator`.
   speaker_id: string
   kind: InterventionKind
   content: string
@@ -121,6 +148,12 @@ export interface Intervention {
   truncated: boolean
   // `seq` of its `intervention.completed` event (REST/snapshot only).
   event_seq?: number | null
+  // Moderator messages only: `addressed_to` is `[]` (all) or one party.
+  message_kind?: ModeratorMessageKind | null
+  refers_to_intervention_id?: string | null
+  // Empty for interventions stored before Phase 4, whose `content` may
+  // still carry the `[RECTIFICO V-…]` markers.
+  corrections?: InterventionCorrection[]
 }
 
 // `total_eur` and `remaining_eur` count every recorded LLM call.
@@ -145,6 +178,19 @@ export interface DebateDetail {
   costs: Costs
   // One per verified round; `[]` for debates created before Phase 3.
   verifications: RoundVerification[]
+  // Latest topic change, else the question. Absent before Phase 4.
+  current_topic?: string | null
+  // Moderator budget changes, oldest first.
+  budget_changes?: BudgetChange[]
+}
+
+// One accepted `set_budget`.
+export interface BudgetChange {
+  previous_eur: string
+  new_eur: string
+  committed_eur: string
+  command_id: string | null
+  created_at: string
 }
 
 // Independent fact-check of a round, mirrored from

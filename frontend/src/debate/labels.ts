@@ -17,10 +17,12 @@ import type {
   Uncertainty,
   VerificationStatus,
 } from '../api/types.ts'
+import type { CommandType } from './protocol.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
   created: 'Preparado',
   running: 'En curso',
+  pausing: 'Pausando…',
   paused: 'En pausa',
   stopped: 'Detenido',
   finished: 'Finalizado',
@@ -33,6 +35,7 @@ export const KIND_LABELS: Record<InterventionKind, string> = {
   opening: 'Apertura',
   reply: 'Réplica',
   moderator: 'Moderación',
+  topic_change: 'Cambio de tema',
 }
 
 const AWAITING_EXPLANATION =
@@ -258,3 +261,30 @@ export const METADATA_FIELD_LABELS = {
 } as const
 
 export const UNKNOWN_DATE_LABEL = 'Fecha desconocida'
+
+// Moderator commands, as the moderator reads them in acks and alerts.
+export const COMMAND_LABELS: Record<CommandType, string> = {
+  start: 'Iniciar el debate',
+  stop: 'Detener el debate',
+  pause: 'Pausar',
+  resume: 'Reanudar',
+  retry_verification: 'Reintentar verificación',
+  skip_verification: 'Continuar sin verificar',
+  moderator_message: 'Mensaje del moderador',
+  change_topic: 'Cambio de tema',
+  set_budget: 'Cambio de presupuesto',
+}
+
+export function commandAcceptedMessage(type: CommandType): string {
+  return `Confirmado por el servidor: ${COMMAND_LABELS[type]}.`
+}
+
+// Commands whose ack was lost with the connection: they may or may not
+// have been applied; the fresh snapshot shows the outcome.
+export function commandsUnknownMessage(count: number): string {
+  const what = count === 1 ? 'una orden' : `${count} órdenes`
+  return (
+    `Se perdió la conexión antes de confirmar ${what}; puede que se ` +
+    'haya aplicado o no. Se muestra el estado actual del servidor.'
+  )
+}

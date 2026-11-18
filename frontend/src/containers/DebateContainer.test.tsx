@@ -17,6 +17,7 @@ import {
   errorEvent,
   finding,
   intervention,
+  rejected,
   roundVerification,
   roundStarted,
   snapshot,
@@ -59,7 +60,10 @@ describe('DebateContainer', () => {
     socket.receive(snapshot(0))
     socket.receive(snapshot(0))
 
-    expect(socket.sent).toEqual([{ type: 'start' }])
+    expect(socket.sent).toMatchObject([
+      { type: 'start', expected_status: 'created' },
+    ])
+    expect(socket.sent).toHaveLength(1)
   })
 
   it('does not start a debate that is already running', () => {
@@ -79,7 +83,9 @@ describe('DebateContainer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Detener debate' }))
 
-    expect(socket.sent).toEqual([{ type: 'stop' }])
+    expect(socket.sent).toMatchObject([
+      { type: 'stop', expected_status: 'running' },
+    ])
   })
 
   it('streams live text and then shows the stored intervention', () => {
@@ -131,7 +137,7 @@ describe('DebateContainer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Detener debate' }))
     expect(first.sent).toEqual([])
-    expect(second.sent).toEqual([{ type: 'stop' }])
+    expect(second.sent).toMatchObject([{ type: 'stop' }])
   })
 
   it('never starts a debate twice across reconnects', () => {
@@ -148,7 +154,7 @@ describe('DebateContainer', () => {
     second.open()
     second.receive(snapshot(1))
 
-    expect(first.sent).toEqual([{ type: 'start' }])
+    expect(first.sent).toMatchObject([{ type: 'start' }])
     expect(second.sent).toEqual([])
   })
 
@@ -568,7 +574,9 @@ describe('DebateContainer verification failures', () => {
     expect(screen.queryByRole('button', { name: 'Detener debate' })).toBeNull()
 
     fireEvent.click(button('Reintentar verificación'))
-    expect(socket.sent).toEqual([{ type: 'retry_verification' }])
+    expect(socket.sent).toMatchObject([
+      { type: 'retry_verification', expected_status: 'awaiting_verification' },
+    ])
     // No double submit while the server has not answered.
     expect(button('Reintentar verificación').disabled).toBe(true)
     fireEvent.click(button('Reintentar verificación'))
@@ -605,7 +613,9 @@ describe('DebateContainer verification failures', () => {
     fireEvent.click(button('Continuar sin verificar'))
     expect(socket.sent).toEqual([])
     fireEvent.click(button('Confirmar: continuar sin verificar'))
-    expect(socket.sent).toEqual([{ type: 'skip_verification' }])
+    expect(socket.sent).toMatchObject([
+      { type: 'skip_verification', expected_status: 'awaiting_verification' },
+    ])
 
     socket.receive(
       verified(
@@ -648,9 +658,12 @@ describe('DebateContainer verification failures', () => {
     failRound(socket, 2)
 
     fireEvent.click(button('Reintentar verificación'))
+    expect(button('Reintentar verificación').disabled).toBe(true)
+    const [sent] = socket.sent as { command_id: string }[]
     socket.receive(
-      errorEvent(
-        null,
+      rejected(
+        sent.command_id,
+        'retry_verification',
         'not_awaiting_verification',
         'El debate no está esperando una decisión sobre la verificación.',
       ),
