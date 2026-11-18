@@ -475,6 +475,40 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   title, party, publication date / «desconocida», effective date, version,
   page/section, citation id; bounded by the existing context limits.
 
+### As implemented (T6)
+
+- Shared formatter: `SourceContext` moved to `knowledge.models`
+  (re-exported from `verification.models`); `knowledge.metadata` gains
+  `source_context(document, corpus)` (also used by the verifier's
+  `_source`) and `format_source_metadata(source, clean)`, the verifier's
+  former `_temporal_meta` (removed). Output text is byte-identical for
+  validated data, so the fact-check `PROMPT_VERSION` stays
+  `fact-check-v2` and cache fingerprints are unchanged; title/version
+  are additionally clipped to their validated maxima (200/60).
+- Header format (speaker):
+  `[F1] (archivo: p.pdf, página: 3, sección: S, partido: PSOE,
+  publicado: 2023-05-10, versión: v2, vigente desde: 2023-06-01,
+  fuente: «Programa electoral»)`. Publication date and version always
+  shown (`desconocida` when unknown, consistent with the verifier);
+  effective date and title only when known; the filename is always kept
+  (it is what citations show), the title is added when present.
+- Lookup: `EvidencePassage.source`; `grounding.attach_sources` runs one
+  `DocumentLookup.list_documents` per turn (skipped with no passages);
+  missing row → `None` (unknown), lookup error → logged, evidence kept.
+  `DebateContext.documents` is the runner's `SqliteDocumentRepository`,
+  shared with the fact-check stage. Qdrant untouched.
+- Size: passage texts stay capped by `retrieval_max_context_chars`;
+  header filename/section are flattened and clipped to 200, party label
+  to 64, so each header ≤ `PASSAGE_HEADER_MAX_CHARS` (900); tested
+  worst case and whole-block budget.
+- Prompt: `TEMPORAL_RULES` in the documentary system prompt (never invent
+  dates/versions, old documents are historical evidence and not false,
+  qualify old programmes with their date, name the version cited when
+  several are retrieved); untrusted-data rule kept.
+- Fake responder: party regex reads the first `partido:` field followed
+  by `,` or `)` (the field is no longer last).
+- Citation validation unchanged (same `F1..Fn` markers).
+
 ## Tasks
 
 - [x] **T1 Transition table + command protocol** — explicit transitions,
@@ -492,7 +526,9 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   domain, billing, persistence, runner, service, API).
 - [x] **T5 Natural-language corrections** — stream filter, resolution
   rules, relation table, compatibility. Route: delegated (one writer).
-- [ ] **T6 Document metadata in speaker context** — Route: delegated.
+- [x] **T6 Document metadata in speaker context** — Route: delegated
+  (one writer; 2+ non-trivial files: knowledge, grounding, prompts,
+  verifier, runner).
 - [ ] **T7 Frontend** — controls, display, acks, reconnect. Route:
   delegated (one writer).
 - [ ] **T8 Integration scenarios, docs, close**. Route: delegated.
@@ -569,6 +605,17 @@ kept from previous phases; work-unit commits per task on the branch.
   rest tests): one work unit (filter, resolution and table share one
   path).
 
+- T6 done (commit fcbf95c; route: delegated, one writer). RED
+  observed: `tests/orchestration/test_speaker_metadata.py` failed at
+  collection (`ImportError: format_source_metadata`) before any
+  implementation; the runner wiring test was additionally confirmed RED
+  with `documents=ctx.documents` removed from the speak node. One
+  pre-existing expectation changed intentionally
+  (`test_evidence_block_lists_passages_with_metadata`: header gains
+  `publicado/versión: desconocida`). GREEN: `pytest -q tests` 860
+  passed, 2 skipped; `ruff check .` clean; `ruff format --check .`
+  clean; `mypy` no issues (210 files). Diff ≈ 190 src + 530 test lines.
+
 ## Next step
 
-T6 (document metadata in speaker context).
+T7 (frontend).
