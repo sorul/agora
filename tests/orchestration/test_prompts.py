@@ -8,7 +8,7 @@ from agora.orchestration.prompts import (
   build_documentary_messages,
   build_intervention_messages,
 )
-from agora.personas.seed import load_fictional_personas
+from agora.personas.seed import load_fictional_personas, load_real_personas
 
 PERSONAS = load_fictional_personas()
 
@@ -192,3 +192,114 @@ def test_no_evidence_says_so_and_asks_for_unverified_marks() -> None:
   block = user[user.index('<documentos>') : user.index('</documentos>')]
   assert 'No se han recuperado documentos relevantes para este turno.' in block
   assert '[sin verificar]' in user
+
+
+REAL = load_real_personas()
+PSOE, PP, D21 = REAL[0], REAL[1], REAL[6]
+
+
+def simulation_system(speaker: Any, participants: Any) -> tuple[str, str]:
+  system, user = build_intervention_messages(
+    question='¿Vivienda?',
+    speaker=speaker,
+    participants=participants,
+    recent=(),
+    turn=TurnContext(round_number=1, is_opening=True),
+    max_words=120,
+  )
+  return system.content, user.content
+
+
+def real_documentary(
+  speaker: Any, evidence: tuple[EvidencePassage, ...]
+) -> tuple[str, str]:
+  system, user = build_documentary_messages(
+    question='¿Vivienda?',
+    speaker=speaker,
+    participants=REAL,
+    recent=(),
+    turn=TurnContext(round_number=1, is_opening=True),
+    max_words=120,
+    evidence=evidence,
+  )
+  return system.content, user.content
+
+
+def test_every_prompt_frames_a_simulated_spokesperson() -> None:
+  for speaker, participants in ((PSOE, REAL), (PERSONAS[0], PERSONAS)):
+    for system in (
+      simulation_system(speaker, participants)[0],
+      documentary(())[0]
+      if speaker is PERSONAS[0]
+      else real_documentary(speaker, ())[0],
+    ):
+      assert 'portavoz simulado' in system
+      assert 'No eres un político real ni un representante oficial' in system
+      assert 'Nunca inventes posiciones de ningún partido' in system
+      assert '[hipotético]' in system
+
+
+def test_real_party_prompt_is_not_called_fictional() -> None:
+  system, user = simulation_system(D21, REAL)
+
+  assert 'Democracia 21 (@D21)' in system
+  assert 'ficti' not in (system + user).lower()
+  assert 'Eres Democracia 21,' not in system
+
+
+def test_simulation_prompt_makes_every_stance_hypothetical() -> None:
+  system, user = simulation_system(PSOE, REAL)
+
+  assert 'toda postura política que expongas es un argumento hipotético' in (
+    system
+  )
+  assert 'nunca la presentes como la posición oficial ni el programa' in (
+    system
+  )
+  # Phase 1 rules stay.
+  assert 'No inventes datos, cifras, citas textuales, fuentes' in system
+  assert 'No incluyas citas bibliográficas' in system
+  assert 'presenta la postura de' not in user
+  assert 'argumentos hipotéticos' in user
+  assert 'apertura' in user
+
+
+def test_documentary_prompt_requires_own_party_documents() -> None:
+  system, _ = real_documentary(PSOE, ())
+
+  assert (
+    'Solo puedes afirmar lo que un partido propone, apoya o rechaza citando '
+    'un fragmento cuyo partido sea ese mismo partido'
+  ) in system
+  assert 'Puedes citar documentos de otros partidos' in system
+  assert '«No consta documentación de PSOE sobre este punto»' in system
+  assert 'no significa que el partido no tenga posición' in system
+  assert 'márcalo con [hipotético]' in system
+  assert 'sepáralo de las posiciones documentadas' in system
+  # Phase 2 rules stay.
+  assert '[sin verificar]' in system
+  assert 'datos no confiables' in system
+  assert 'No se ha realizado ninguna verificación independiente' in system
+
+
+def test_documentary_turn_flags_missing_own_party_documents() -> None:
+  _, other_party = real_documentary(
+    PSOE, evidence_of('Vivienda pública.', party_id=PP.party.id)
+  )
+  _, own_party = real_documentary(
+    PSOE, evidence_of('Vivienda pública.', party_id=PSOE.party.id)
+  )
+  _, nothing = real_documentary(PSOE, ())
+
+  missing = 'No consta documentación de PSOE sobre este punto'
+  assert missing in other_party
+  assert 'partido: PP' in other_party
+  assert missing not in own_party
+  assert 'partido: PSOE' in own_party
+  assert missing in nothing
+
+
+def test_passage_header_shows_real_party_handle() -> None:
+  _, user = real_documentary(PSOE, evidence_of('Texto.', party_id=D21.party.id))
+
+  assert 'partido: D21' in user

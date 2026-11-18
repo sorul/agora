@@ -1,11 +1,14 @@
 """Production catalog of real parties over the REST API."""
 
+from typing import Any
+
 from fastapi.testclient import TestClient
 
 from agora.api.app import create_app
 from agora.config import Settings
 from agora.personas.seed import load_fictional_personas
 from tests.api.helpers import create_debate, is_final_status, read_until
+from tests.knowledge.fixtures import pdf_bytes
 
 REAL_IDS = [
   'psoe',
@@ -141,3 +144,24 @@ def test_historical_fictional_debates_survive_the_real_catalog(
     assert [p['id'] for p in again.get('/api/parties').json()] == (
       FICTIONAL_IDS
     )
+
+
+def test_documents_are_associated_only_through_party_id(
+  real_client: TestClient,
+) -> None:
+  def upload(name: str, text: str, **form: str) -> dict[str, Any]:
+    response = real_client.post(
+      '/api/documents',
+      files={'file': (name, pdf_bytes([text]))},
+      data=form,
+    )
+    assert response.status_code == 201, response.text
+    return dict(response.json()['document'])
+
+  unassigned = upload('programa_psoe.pdf', 'Vivienda y alquiler.')
+  assigned = upload('programa.pdf', 'Empleo y jornada.', party_id='psoe')
+
+  assert unassigned['party_id'] is None
+  assert unassigned['source_type'] == 'reference'
+  assert assigned['party_id'] == 'psoe'
+  assert assigned['source_type'] == 'party_program'

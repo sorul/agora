@@ -82,7 +82,7 @@ frontend colors/badges/mentions/accessibility, tests, docs.
 - [x] **T1 Catalog, colors, migration 7, identity** — model, fixture,
   seed, repository, settings, API party schema, mentions pattern, test
   fixture migration. Route: delegated (writer trigger).
-- [ ] **T2 Political-accuracy prompts + FakeLLM** — prompt rules for both
+- [x] **T2 Political-accuracy prompts + FakeLLM** — prompt rules for both
   modes, FakeLLM hypothetical phrasing, document association tests.
   Route: delegated (same writer as T1).
 - [ ] **T3 Frontend identity** — colors, contrast, badges, mentions,
@@ -118,6 +118,20 @@ npx tsc -b && npx oxlint`.
   `real_client` tests. Checks: pytest 469 passed / 2 skipped, ruff
   check clean, ruff format clean, mypy clean.
 
+- T1 commit: fbac05b.
+- T2 done: both prompt modes frame a simulated spokesperson (never a
+  real politician or official representative) and forbid inventing
+  party positions; simulation mode labels every stance `[hipotético]`;
+  documentary mode allows party positions only with own-party passages,
+  requires «No consta documentación de <partido> sobre este punto» (also
+  injected per turn when no passage is from the speaker's party), keeps
+  absence of evidence ≠ no position and separates `[hipotético]`
+  arguments. FakeLLM bodies are hypothetical (`[hipotético]`, no official
+  claims), widened mention regex, flags missing own-party documents.
+  Document association tests (filename never infers a party). Checks:
+  pytest 479 passed / 2 skipped, ruff check clean, ruff format clean,
+  mypy clean.
+
 ## Next step
 
-T2.
+T3.
