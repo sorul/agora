@@ -1,4 +1,4 @@
-# Agora architecture (Phase 2.1)
+# Agora architecture (Phase 3)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -33,6 +33,18 @@ Phase 2.1 switches to seven real Spanish parties:
 | Political-accuracy prompt rules | [Political accuracy](#political-accuracy) |
 | Colors and contrast in the UI | [Party identity in the UI](#party-identity-in-the-ui) |
 
+Phase 3 adds an independent fact-checker that runs after every round of
+a documentary debate:
+
+| Feature | Where to read |
+|---------|---------------|
+| Claim kinds, verdicts, pipeline, cache, attribution rules | [Fact-checking](#fact-checking) |
+| `fact_check` graph node and round verification outcomes | [Orchestration](#orchestration) |
+| Feedback to participants in the next round | [Feedback to participants](#feedback-to-participants) |
+| Migration 8, `verifications` in the REST detail, `round.verified` | [Migrations](#migrations), [HTTP API](#http-api), [WebSocket protocol](#websocket-protocol-wsdebatesid) |
+| Citation validation vs. factual verification | [Factual integrity](#factual-integrity) |
+| Verification panel in the UI | [Frontend](#frontend) |
+
 ## Quick path
 
 | Goal | Command |
@@ -54,7 +66,8 @@ curl + WebSocket path without the UI.
 ```text
 POST /api/debates ──> debate stored as `created`
 WS /ws/debates/{id} ──> snapshot; client sends {"type":"start"}
-DebateRunner task ──> graph: select_speaker -> speak -> ... -> finish
+DebateRunner task ──> graph: select_speaker -> speak -> ... -> end_round
+                              -> fact_check -> next round | finish
   speak ──> MeteredLLMClient (budget check) ──> FakeLLM | LiteLLM (stream)
   every step ──> EventBus (seq) ──> every subscribed WebSocket
 ```
@@ -81,7 +94,7 @@ The backend uses a screaming layout: top-level packages name features.
 | `agora.persistence.sqlite` | Connection, migrations, debate/persona/round/cost repositories | Adapter |
 | `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
 | `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
-| `agora.verification` | `Claim` (unused until Phase 3) | Domain |
+| `agora.verification` | Claims, verdicts, round verifications; repository and document-lookup ports; `FactChecker` service, Spanish prompts, JSON schemas, `round_report` serializer | Domain + port + application |
 | `agora.config` | `Settings` (pydantic-settings, `AGORA_*`) | Composition |
 
 Dependencies point inwards:
@@ -109,6 +122,20 @@ orchestration receives; it wraps the inner `FakeLLM` or LiteLLM client.
 | Recording | Write-ahead call ledger: one row per call, updated in place (see below). |
 | Currency | litellm prices are USD; converted with `AGORA_USD_TO_EUR_RATE`. Money is `Decimal` in EUR, sent as decimal strings. |
 | Refusal effect | Debate becomes `paused` with the reason and a Spanish message. |
+
+The fact-checker uses the same metered client as the speakers, so its
+calls count towards the debate budget and appear in the ledger:
+
+| Field | Value |
+|-------|-------|
+| `agent_id` | `fact_checker` |
+| `purpose` | `claim_extraction` (one batched call per round) or `fact_check` (one batched call per round, only when some claim needs it) |
+| `round_number` | The verified round |
+| Model | `AGORA_FACT_CHECK_MODEL`, else `AGORA_DEFAULT_MODEL` |
+| Temperature | `0.0` |
+
+The pre-call guard applies before each verification call: a refusal
+records the round verification `paused` and pauses the debate.
 
 The LiteLLM adapter forces the local price map
 (`LITELLM_LOCAL_MODEL_COST_MAP=True`, no network at import), silences
@@ -207,9 +234,10 @@ rounds.
 
 | Piece | Responsibility |
 |-------|----------------|
-| Graph | `initialize -> select_speaker -> speak` or `end_round -> finish`; JSON-only state, thread id = debate id, explicit `recursion_limit`. |
+| Graph | `initialize -> select_speaker -> speak` or `end_round -> fact_check -> select_speaker` (or `finish`); JSON-only state, thread id = debate id, explicit `recursion_limit` = `rounds * (2 * max_interventions_per_round + 5) + 10`. |
 | `DebateContext` | Runtime dependencies (repositories, metered client, event sink) closed over by nodes, plus the live intervention mirror. |
 | `DebateRunner` | One task and one SQLite connection per running debate; start/stop/shutdown; maps outcomes to statuses. |
+| `RoundFactCheckStage` | Built by the runner on the debate connection; verifies each finished round (the last one included) and publishes `round.verified` after persisting. |
 | `EventBus` | Assigns a per-debate monotonic, durable `seq` (see below); emission is atomic; bounded queue (1000) per subscriber; an overflowing subscriber is dropped. |
 
 **Why one SQLite connection per debate run.** Repositories commit per
@@ -231,6 +259,24 @@ serialize the only write (debate creation) with a lock.
 
 On stop, the live intervention is announced as `intervention.cancelled`,
 its partial text is discarded and the open round is closed `cancelled`.
+
+The `fact_check` node runs after `end_round`, so `round.verified` comes
+before the next `round.started` and before the final `debate.status`.
+Its outcome is stored per round:
+
+| Round verification | When | Debate |
+|--------------------|------|--------|
+| `completed` | Claims extracted and assessed (possibly none) | Continues |
+| `failed` | Invalid JSON or schema, LLM error (`invalid_output: …`, `llm_error: …`), source policy refusal (`external_source_disabled`), unexpected error (`internal_error`), crash (`interrupted`) | Continues; no feedback from that round |
+| `paused` | Budget refusal (`budget`) | `paused` (existing runner path) |
+| `cancelled` | Stop or shutdown during the verification | `stopped` |
+| `not_applicable` | Simulation mode or `fact_check_enabled = false`; no LLM call, `model` and `cost_eur` are `null` | Continues |
+
+- **Idempotent**: a round already `completed`, `failed`, `cancelled` or
+  `not_applicable` is neither re-verified nor re-announced.
+- **Never invented**: a failed round has no verdicts and is never shown
+  as verified.
+- `cost_eur` is the sum of the round's `fact_checker` ledger rows.
 
 ### Durable event ordering
 
@@ -257,11 +303,13 @@ in its own transaction:
 
 1. Open rounds -> `cancelled`.
 2. `pending` ledger rows -> `incomplete` (keeping the worst case).
-3. Status -> `interrupted`, reason `server_crash`.
-4. The checkpoint's `next_sequence` is compared with the persisted
+3. `pending` round verifications -> `failed`, error `interrupted`
+   (never resumed, so never duplicated).
+4. Status -> `interrupted`, reason `server_crash`.
+5. The checkpoint's `next_sequence` is compared with the persisted
    interventions; a mismatch is logged (ids and numbers only) and the
    reason becomes `server_crash:checkpoint_mismatch`.
-5. A `debate.status` event with the message 'El debate se interrumpió por
+6. A `debate.status` event with the message 'El debate se interrumpió por
    un cierre inesperado del servidor.' is published.
 
 Recovery is idempotent (only `running` rows change) and never resumes
@@ -276,6 +324,7 @@ generation: `start` on an interrupted debate answers `not_startable`.
 | 5 | `debate_event_sequences` table and `interventions.event_seq` (nullable) |
 | 6 | `documents`, `intervention_citations`, `retrieval_logs` tables; `interventions.evidence_status` and `invalid_citation_markers` |
 | 7 | `parties.color` (nullable: legacy rows fall back to `#6B7280`) and `parties.catalog_order` (default 0) |
+| 8 | `round_verifications` (one row per debate round), `claims` (with nullable verdict columns), `claim_evidence` (passages per verdict; `document_id` is not a foreign key, like citations), `verification_cache` |
 
 The `interrupted` status needs no migration (status is TEXT).
 
@@ -411,6 +460,107 @@ bodies are `[hipotético]`, it never claims an official programme, and it
 says «No consta documentación de mi partido sobre este punto» when no
 passage of its party is listed.
 
+## Fact-checking
+
+**An independent, politically neutral fact-checker assesses each
+documentary round against the local corpus only.** Model knowledge, the
+debate itself and the web are never evidence. It runs in
+`agora.verification.service.FactChecker`, driven by the `fact_check`
+graph node (see [Orchestration](#orchestration)).
+
+| Claim kind | Meaning | Verified? |
+|------------|---------|-----------|
+| `factual` | Checkable fact: data, figures, events | Yes |
+| `party_position` | Attributes a proposal or stance to a party (`target_party_id`, own party included) | Yes, only with that party's documents |
+| `prediction` | Future effect or result | No: always `not_verifiable` |
+| `opinion` | Value judgement | No: always `not_verifiable` |
+| `rhetorical` | Questions, slogans, rhetoric | No: always `not_verifiable` |
+
+| Verdict | Meaning |
+|---------|---------|
+| `supported` | At least one retrieved passage supports the claim |
+| `contradicted` | At least one retrieved passage contradicts it |
+| `insufficient_evidence` | No usable, consistent evidence; never read as false |
+| `not_verifiable` | Prediction, opinion or rhetoric; carries no evidence |
+
+Each verdict also has a neutral Spanish `explanation`, an `uncertainty`
+(`low`/`medium`/`high`) and evidence passages with a relation
+(`supports`, `contradicts`, `context`).
+
+### Pipeline per round
+
+1. **Extract**: one batched `claim_extraction` call for all party
+   interventions of the round (none when the round has none). The JSON
+   output is schema-validated. A claim is kept only when its `quote` is an
+   exact substring of the intervention; duplicates within an intervention
+   are dropped; at most 3 claims per intervention and 12 per round. A
+   party position whose target is not a participant is dropped.
+2. **Classify**: predictions, opinions and rhetoric get `not_verifiable`
+   deterministically, with no further call.
+3. **Retrieve** per verifiable claim through the local `RetrievalService`
+   (at most 4 passages, 3000 characters). Party positions query the
+   target party's documents first, then the whole corpus. A retrieval
+   failure means no evidence.
+4. **Decide early**: no passages, or a party position without any passage
+   of the target party, gives `insufficient_evidence` with no call.
+5. **Cache**: key = sha256 of normalized claim text, kind, target party,
+   verifier model, `PROMPT_VERSION` and the sorted evidence fingerprints
+   `chunk_id@content_hash@embedding_space`. Hits are reused (markers
+   remapped by chunk) and flagged `from_cache`. When a passage's document
+   hash or embedding space is unknown, the claim is never cached.
+6. **Verify**: one batched `fact_check` call for the remaining claims
+   (identical claims share one entry); passages are numbered `E1..En` per
+   claim. Outcomes are written to the cache.
+7. **Post-validate** deterministically (also on cache hits):
+
+| Rule | Effect |
+|------|--------|
+| Unknown or repeated `E` markers | Dropped; evidence is never fabricated |
+| `supported` without a `supports` passage, `contradicted` without a `contradicts` one | `insufficient_evidence`, high uncertainty |
+| Both supporting and contradicting evidence | `insufficient_evidence`, high uncertainty; never resolved for either side |
+| Party position: passage of another party | Downgraded to `context`, so it cannot prove or refute the position |
+| Non-verifiable kind | Always `not_verifiable`, no evidence |
+
+A claim the verifier leaves out keeps no verdict («Sin resultado» in the
+UI); when none of the requested verdicts comes back, the round fails.
+The result is persisted atomically per round (`save_round`).
+
+### Attribution and injection rules
+
+| Rule | Behaviour |
+|------|-----------|
+| Neutrality | The prompts never rank or compare parties, endorse positions or declare winners. |
+| Party documents | A party's position is supported or contradicted only by documents uploaded with that `party_id`; a program not mentioning a proposal is not opposition to it. |
+| Programs | A program proves a party proposes something, not that the measure works. |
+| Dates and nuance | The verifier is told to weigh dates, scope and conditions, and to raise uncertainty for old or conflicting passages. |
+| Untrusted data | Interventions, claims and passages sit inside `<intervenciones>`, `<afirmacion>` and `<documentos>` blocks marked as untrusted; `<`/`>` become guillemets and `[F..]`/`[E..]` become `(F..)`/`(E..)`, so no text can close a block or forge a marker. |
+| Local only | `web_search_enabled` makes the fact-checker refuse (`ExternalSourceDisabledError`); only a local `RetrievalService` is accepted. |
+
+Bump `PROMPT_VERSION` (now `fact-check-v1`) whenever a fact-check prompt
+changes, so old verdicts are never reused.
+
+`FakeLLM` answers both purposes deterministically
+(`agora/llm/fake_fact_check.py`): at most two claims per intervention (a
+sentence with a digit is `factual`, proposal phrasing is an own-party
+`party_position`); a claim is `supported` when one passage holds at least
+60 % of its long words (for party positions, only target-party passages),
+otherwise `insufficient_evidence`. It never answers `contradicted`.
+
+### Feedback to participants
+
+From round 2 on, documentary prompts receive the **previous round's**
+findings, only when that verification is `completed`:
+
+1. The speaker's own `contradicted`, then `insufficient_evidence` claims.
+2. Other participants' `contradicted` claims.
+3. At most 6 items; quotes ≤ 200 and explanations ≤ 240 characters,
+   single-line and neutralized.
+
+The section «Verificación independiente de la ronda N» comes with rules:
+rectify own contradicted claims, never present contradicted claims as
+facts, insufficient evidence neither confirms nor refutes. Without
+findings the prompts are unchanged. Past interventions are never edited.
+
 ## Embedding model
 
 **`intfloat/multilingual-e5-small`**, chosen because it is:
@@ -442,7 +592,18 @@ passage of its party is listed.
 | `POST` | `/api/documents/{id}/reindex` | `200`; `404` unknown; `410` managed copy missing |
 | `DELETE` | `/api/documents/{id}` | `204`; `404` unknown |
 | `GET` | `/api/documents/{id}/chunks/{chunk_id}` | The stored passage (file, page, section, text); `404` if not in the active index |
-| `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs}`; `404` if unknown |
+| `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
+
+`config.fact_check_enabled` (default `true`) is accepted on creation and
+returned by the defaults; it only takes effect in documentary mode.
+`verifications` lists one entry per round verification (empty for older
+debates or before the first round ends), with the same shape as the
+`round.verified` payload: `round_number`, `status`, `model`, `error`,
+`claim_count`, `cost_eur` (decimal string or `null`), `started_at`,
+`completed_at` and `findings` (claim, kind, quote, normalized text,
+verdict, explanation, uncertainty, `from_cache`, evidence passages). One
+serializer (`verification/report.round_report`) builds both, so live and
+stored views never diverge.
 
 ## WebSocket protocol (`/ws/debates/{id}`)
 
@@ -455,6 +616,7 @@ Client messages: `{"type":"start"}` and `{"type":"stop"}`.
 | `debate.status` | `status`, `reason`, `message` | `message` is Spanish or `null`. |
 | `round.started` | `round_number` | |
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
+| `round.verified` | Same as a REST `verifications` entry | After the round's verification is persisted; also for `paused`, `cancelled` and `not_applicable`. Before the next `round.started`. |
 | `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
 | `intervention.token` | `text` | Append to that intervention id only. |
 | `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
@@ -482,6 +644,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_DEFAULT_MODEL` | `fake/debate` | Model when a spokesperson has no override. |
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
 | `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature. |
+| `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model; falls back to `AGORA_DEFAULT_MODEL`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |
 | `AGORA_FAKE_PRICE_USD_PER_1K_TOKENS` | `0` | Price of `fake/*` models. |
@@ -508,7 +671,8 @@ from the environment.
 
 Debate limits (`DebateConfig`, per debate): `rounds` 3,
 `max_interventions_per_round` 10, `max_words_per_intervention` 300
-(20–2000), `max_cost_eur` 1.0, `grounding_mode` `simulation`.
+(20–2000), `max_cost_eur` 1.0, `grounding_mode` `simulation`,
+`fact_check_enabled` `true` (documentary only).
 
 ## Factual integrity
 
@@ -518,7 +682,8 @@ Debate limits (`DebateConfig`, per debate): `rounds` 3,
 | Positions | Never invented: only documents associated with the party back its position (see [Political accuracy](#political-accuracy)). |
 | Simulation | `grounding_mode = simulation`: no documents, no citations, stances labelled `[hipotético]`; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
 | Documentary | Only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status instead of "Declaración simulada". |
-| No fact-check | Party programs show declared positions, not proven effects; nothing is independently verified (Phase 3). |
+| Citation validation | Per intervention (`evidence_status`): a valid `[Fn]` marker proves the passage was retrieved for that turn, not that the claim is true. |
+| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Simulation rounds are `not_applicable`, never "verified". |
 | Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
 
 ## Frontend
@@ -533,8 +698,22 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/debateReducer.ts` | Pure: snapshot reset, `seq` cursor, live text keyed by intervention id, error clearing |
 | `src/debate/useDebateSocket.ts` | One live socket, dispatches events, `start()`/`stop()`/`retry()`, bounded reconnect |
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
-| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios), `DebateStatusBar`, `InterventionList`, `InterventionCard` (evidence badge, `[sin verificar]` marks), `CitationList` (on-demand passages), `DocumentUploadForm`, `DocumentList`, `StopButton` |
+| `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color |
+| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks), `CitationList` (on-demand passages), `RoundVerificationPanel`, `DocumentUploadForm`, `DocumentList`, `StopButton` |
 | `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
+
+### Verification panel
+
+| Piece | Behaviour |
+|-------|-----------|
+| State | `round.verified` is part of the event union; the reducer loads `verifications` from the snapshot (`?? []` for older payloads), upserts by `round_number` and keeps them sorted; replays are dropped by the `seq` cursor. |
+| Panel | «Verificación independiente · Ronda N» after the round's interventions: round status, the note that a valid citation does not mean a supported claim, then one finding per claim (kind, quote, normalized text when different, verdict, uncertainty, explanation). |
+| Evidence | Opens on demand with a button (`aria-expanded`/`aria-controls`); each passage shows its file, party and relation. |
+| Anchors | Findings link to `#intervention-<id>`; intervention cards carry that id. |
+| Neutral | No per-party scores, counts or rankings. Verdict colors are fixed status colors (never party colors) with text and border style. |
+| Statuses | Failure codes map to Spanish reasons (unknown ones read `Motivo: …`); `not_applicable` reads «No aplica en modo simulación» or «verificación desactivada». |
+| Labels | The intervention badge reads «Validación de citas: …», kept apart from the verdicts. |
+| Setup | «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
 
 ### Party identity in the UI
 
@@ -593,7 +772,13 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Old collections stay | After a model change, the previous `agora_chunks__<space>` collection is left on disk. |
 | Hashing embedder | Lexical bag of words for tests/dev; useless as real semantic search. |
 | Model-specific threshold | `AGORA_RETRIEVAL_MIN_SCORE` must be recalibrated for any other model. |
-| No independent fact-checking | Citations prove a passage exists and was retrieved, not that it is true (Phase 3). |
+| Feedback horizon | Participants only see findings of the immediately previous round. |
+| Fake verifier | The deterministic `FakeLLM` fact-checker never returns `contradicted`; that path is covered with scripted responses. |
+| Cache gaps | Claims whose passages lack a known document hash or embedding space are never cached (each run calls the verifier). |
+| No document dates or versions | Documents only carry ingested/updated times and `content_hash`; outdated passages are caught only if the model reads dates inside them. |
+| Exact quotes | An extracted claim whose quote does not match the intervention verbatim is dropped. |
+| Retrieval-bound quality | The verifier sees only passages above `AGORA_RETRIEVAL_MIN_SCORE` and within the per-claim top-k/character limits; missing passages give `insufficient_evidence`. |
+| Party attribution | Relies on the explicit `party_id` given at upload; unattributed documents never prove a party position. |
 
 ### `.env.example`
 
@@ -608,7 +793,6 @@ the lines to append
 
 | Item | Phase |
 |------|-------|
-| Fact-checker | 3 |
 | OCR for scanned PDFs | Later |
 | Pause/resume, budget extension, moderator interventions, topic change | Later |
 | LLM coordinator fallback | 5 |

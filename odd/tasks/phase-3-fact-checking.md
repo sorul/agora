@@ -103,8 +103,13 @@ panel, tests, docs.
 - [x] **T4 Frontend** — protocol/reducer/types, verification panel per
   round with expandable evidence, labels, Vitest. Route: delegated
   (writer trigger: 2+ non-trivial files). Commit `d6d1f3b`.
-- [ ] **T5 Docs + close** — architecture.md (phase table, migrations,
-  factual integrity, limitations), this document. Route: inline.
+- [x] **T5 Docs + close** — architecture.md (phase table, module map,
+  LLM cost, orchestration outcomes, recovery, migration 8, new
+  "Fact-checking" section, REST/WS, settings, factual integrity,
+  frontend panel, limitations, deferred), this document. Route: delegated
+  (one bounded docs writer; reading to prepare the write). Commit:
+  `docs: document phase 3 fact-checking` (hash in the follow-up
+  `docs: record phase 3 close evidence` commit, see Progress).
 
 ## Acceptance criteria
 
@@ -217,8 +222,76 @@ Frontend: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 
 - T4 done (`d6d1f3b`). Checks: `npm test` 186 passed (13 files);
   typecheck, lint (oxlint), build clean.
+- T5 done: `docs/architecture.md` documents Phase 3; full checks below.
+  Phase 3 COMPLETE on `feat/phase-3-fact-checking` (not pushed, not
+  merged; delivery `single-pr`).
+
+### Phase 3 commits (`git log --oneline main..HEAD`)
+
+| Commit | Message |
+|--------|---------|
+| `a50464a` | feat(verification): add claim verdict models and storage |
+| `f60cf03` | feat(verification): add evidence-based fact checker service |
+| `503e792` | docs: track phase 3 fact-checking tasks |
+| `ed2150a` | feat(orchestration): verify each round with the fact checker |
+| `29fda95` | feat(api): expose round verifications |
+| `7593355` | docs: record phase 3 round verification progress |
+| `d6d1f3b` | feat(frontend): display round fact-check results |
+| `4702004` | docs: record phase 3 frontend task evidence |
+| T5 | docs: document phase 3 fact-checking (+ close-evidence follow-up) |
+
+## Verification evidence (T5, full checks)
+
+| Command | Result |
+|---------|--------|
+| `poetry run pytest -q` | 556 passed, 2 skipped |
+| `poetry run ruff check .` | All checks passed |
+| `poetry run ruff format --check .` | 183 files already formatted |
+| `poetry run mypy` | Success: no issues found in 174 source files |
+| `npm test` (frontend) | 186 passed (13 files) |
+| `npm run typecheck` | `tsc -b` exit 0 |
+| `npm run lint` | oxlint exit 0, no findings |
+| `npm run build` | built (JS 256.10 kB, CSS 7.63 kB) |
+
+## Definition of done (evidence)
+
+The brief's exact 16.1–16.14 wording is not stored in the repository;
+the mapping below follows the Phase 3 scope and should be read against
+the brief.
+
+| # | Area | Evidence |
+|---|------|----------|
+| 1 | Claim kinds and verdicts (domain) | `verification/models.py`; `tests/domain/test_supporting_models.py` (`a50464a`) |
+| 2 | Migration 8 + repository | `persistence/sqlite/migrations.py`; `tests/persistence/test_verification_repository.py`, `test_migrations.py` (`a50464a`) |
+| 3 | Batched claim extraction, exact quotes, limits | `verification/service.py`; `tests/verification/test_fact_checker.py` (`f60cf03`) |
+| 4 | Deterministic `not_verifiable` | `tests/verification/test_fact_checker.py` (`f60cf03`) |
+| 5 | Local retrieval only; web search refused | `tests/verification/test_fact_checker.py`, `test_fake_stack.py` (`f60cf03`) |
+| 6 | Cache (prompt version + evidence fingerprints) | `tests/verification/test_fact_checker.py` (`f60cf03`) |
+| 7 | Deterministic post-validation + attribution rules | `tests/verification/test_fact_checker.py` (`f60cf03`) |
+| 8 | Prompt-injection neutralization, neutral prompts | `verification/prompts.py`, `knowledge/untrusted.py`; `tests/verification/test_fact_checker.py` (`f60cf03`) |
+| 9 | Failures recorded, never invented verdicts | `tests/verification/test_fact_checker.py`, `tests/orchestration/test_round_fact_check.py` (`f60cf03`, `ed2150a`) |
+| 10 | Graph stage, budget pause, cancel, idempotency, recovery | `orchestration/fact_check.py`, `graph.py`, `recovery_repository.py`; `tests/orchestration/test_round_fact_check.py`, `test_recovery.py` (`ed2150a`) |
+| 11 | Feedback to next round | `orchestration/prompts.py`; `tests/orchestration/test_prompts.py`, `tests/llm/test_fake_responder.py` (`ed2150a`) |
+| 12 | REST `verifications` + WS `round.verified` | `api/schemas.py`, `api/queries.py`, `verification/report.py`; `tests/api/test_round_verifications.py` (`29fda95`) |
+| 13 | Spanish frontend panel, toggle, labels | `RoundVerificationPanel.tsx`, `debateReducer.ts`, `labels.ts`, `views.ts`; `RoundVerificationPanel.test.tsx`, `debateReducer.test.ts`, `DebateContainer.test.tsx`, `DebateSetupContainer.test.tsx` (`d6d1f3b`) |
+| 14 | FakeLLM only, docs, all checks green | `llm/fake_fact_check.py`, `tests/llm/test_fake_fact_check.py`; `docs/architecture.md`; checks above (T5) |
+
+## Known limitations
+
+- Feedback only from the immediately previous round.
+- The deterministic FakeLLM verifier never returns `contradicted`
+  (covered with scripted responses in tests).
+- Cache skipped when a passage's document hash or embedding space is
+  unknown.
+- No document dates/versions beyond ingested/updated times and
+  `content_hash`: "outdated" handling relies on the model reading dates
+  in passages.
+- Quotes must match the intervention exactly.
+- Verifier quality is bounded by the retrieval threshold and per-claim
+  top-k/character limits.
+- Party attribution depends on explicit `party_id` upload metadata.
 
 ## Next step
 
-T5 (docs + close): architecture.md frontend table (panel, labels,
-`round.verified`), phase table, migrations, limitations.
+Phase 3 is complete. Phase 4 requires explicit authorization. Push, PR
+and merge remain the user's decisions.
