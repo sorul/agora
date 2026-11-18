@@ -165,6 +165,38 @@ or mid-round intervention (Phase 4).
   verdict, high uncertainty) and `undated_source` (raises uncertainty).
   Dates alone never imply a position change. Cache fingerprints include
   temporal metadata; `PROMPT_VERSION` bumped.
+- As implemented (T3):
+  - Migration 11: the five `documents` columns, `claims.flags` and
+    `verification_cache.flags` (`'[]'`), `claim_evidence.publication_date`
+    / `document_version` (NULL for historical rows).
+  - Validation in `knowledge.models` (`parse_iso_date`: strict
+    `YYYY-MM-DD`, real dates; labels: printable, whitespace collapsed,
+    version ≤60, title ≤200, blank → None); `knowledge.metadata` holds
+    `parse_metadata` (Spanish `MetadataFieldError`), `source_versions`
+    and ordering (dated oldest first, undated last, then version, id).
+  - Repository `save` never writes metadata columns of an existing row;
+    only `update_metadata` does (sets `metadata_updated_at`). Ingestion
+    re-reads the row after processing; an unchanged upload with new
+    metadata is a metadata edit. `KnowledgeRuntime.update_metadata`
+    writes through the locked repo without building the stack (no
+    embedder, no Qdrant).
+  - Upload form: blank/omitted metadata keeps stored values (clearing is
+    PATCH-only with explicit null). 422 `loc ['body', field]`.
+  - `version_ambiguity`: siblings exist and some member is undated, or
+    two share a date with different labels.
+  - Verifier: `SourceContext` per passage (from `DocumentLookup.get` +
+    `list_documents`); flags recomputed in `_settle` on every reuse
+    (cached verdicts reflect the current corpus). `temporal_conflict` =
+    supports and contradicts from different documents of the same source
+    key + party, or same party with different known dates; undated
+    conflicts stay plain conflicts (no flag). Debate (speaker) passage
+    header unchanged (optional item skipped).
+  - Pending (blocked, outside the T3 edit surface): persisting
+    `ClaimVerdict.flags`, evidence snapshots and cache flags requires
+    `src/agora/persistence/sqlite/verification_repository.py`. Until then
+    REST/`round.verified` findings (built from storage) always show
+    `flags: []` and evidence `publication_date`/`document_version` null;
+    statuses and uncertainty from the temporal rules do persist.
 
 ## Tasks
 
@@ -174,7 +206,10 @@ or mid-round intervention (Phase 4).
   controls).
 - [x] **T2 Persistent feedback + corrections** — backend + tests. Route:
   delegated (one writer; 2+ non-trivial files). Commit `25f782d`.
-- [ ] **T3 Document dates/versions** — backend + tests. Route: delegated.
+- [ ] **T3 Document dates/versions** — backend + tests. Route: delegated
+  (one writer; 2+ non-trivial files). Commits `888b366` (knowledge,
+  migration 11, REST) and `0becd4f` (verification). Remaining: T3b
+  persist flags/evidence snapshots in `verification_repository.py`.
 - [ ] **T4 Frontend** — failure controls, pending contradictions view,
   document metadata. Route: delegated.
 - [ ] **T5 Docs + close**. Route: delegated (large doc read).
@@ -199,6 +234,14 @@ Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
   changed failed first and were updated. Single commit (graph.py mixes
   both halves; no interactive staging). Docs pending for T5.
 
+- T3 (partial): 625 passed, 2 skipped; ruff check/format and mypy clean;
+  commit `888b366` also verified alone in a temporary worktree (615
+  passed). New tests written after the implementation; RED evidence by
+  mutation: letting `save` overwrite metadata fails the reupload/reindex
+  test; disabling the temporal rule or the metadata fingerprint fails 3
+  temporal tests.
+
 ## Next step
 
-T3.
+T3b (authorize `src/agora/persistence/sqlite/verification_repository.py`
+and its tests), then T4.
