@@ -2,6 +2,8 @@ import type { GroundingMode } from '../api/types.ts'
 
 interface SimulationNoticeProps {
   mode?: GroundingMode
+  // Documentary debates with the independent per-round fact-check.
+  factCheck?: boolean
 }
 
 const NOTICES: Record<GroundingMode, string> = {
@@ -16,10 +18,19 @@ const NOTICES: Record<GroundingMode, string> = {
     'de los hechos.',
 }
 
-export function SimulationNotice({ mode = 'simulation' }: SimulationNoticeProps) {
+const FACT_CHECK_NOTICE =
+  'Modo documental: las intervenciones citan documentos locales ' +
+  'indexados. Las afirmaciones marcadas como [sin verificar] no tienen ' +
+  'respaldo documental. Tras cada ronda, un verificador independiente ' +
+  'evalúa las afirmaciones solo con esos documentos.'
+
+export function SimulationNotice({
+  mode = 'simulation',
+  factCheck = false,
+}: SimulationNoticeProps) {
   return (
     <p className="notice" role="note">
-      {NOTICES[mode]}
+      {mode === 'documentary' && factCheck ? FACT_CHECK_NOTICE : NOTICES[mode]}
     </p>
   )
 }

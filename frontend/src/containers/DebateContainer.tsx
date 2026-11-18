@@ -7,7 +7,11 @@ import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { StopButton } from '../components/StopButton.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
-import { type PassageState, interventionViews } from '../debate/views.ts'
+import {
+  type PassageState,
+  interventionViews,
+  verificationViews,
+} from '../debate/views.ts'
 
 interface DebateContainerProps {
   debateId: string
@@ -74,7 +78,10 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       ) : (
         <>
           <h2 id="debate-title">{state.debate.question}</h2>
-          <SimulationNotice mode={state.debate.config.grounding_mode} />
+          <SimulationNotice
+            mode={state.debate.config.grounding_mode}
+            factCheck={state.debate.config.fact_check_enabled ?? false}
+          />
           <DebateStatusBar
             status={state.debate.status}
             reason={state.debate.status_reason}
@@ -89,6 +96,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             items={interventionViews(state)}
             passages={passages}
             onRequestPassage={requestPassage}
+            verifications={verificationViews(state)}
           />
         </>
       )}

@@ -7,6 +7,8 @@
 // - `intervention.completed` replaces the live text with the persisted
 //   intervention.
 // - A snapshot or a status change clears the latest error.
+// - `round.verified` upserts the round's verification by round number;
+//   replays and older events are dropped by the `seq` cursor.
 
 import type {
   Costs,
@@ -14,6 +16,7 @@ import type {
   Intervention,
   Party,
   Round,
+  RoundVerification,
 } from '../api/types.ts'
 import type { LiveInterventionPayload, ServerEvent } from './protocol.ts'
 
@@ -29,6 +32,8 @@ export interface DebateState {
   interventions: Intervention[]
   live: Record<string, LiveIntervention>
   costs: Costs | null
+  // Independent fact-check per round, ordered by round number.
+  verifications: RoundVerification[]
   // Spanish explanation of the latest status change, when the server sent one.
   statusMessage: string | null
   // Latest server or client error. Cleared by `dismissError`, by the next
@@ -50,6 +55,7 @@ export const initialDebateState: DebateState = {
   interventions: [],
   live: {},
   costs: null,
+  verifications: [],
   statusMessage: null,
   error: null,
 }
@@ -92,6 +98,8 @@ function fromSnapshot(
     interventions: sortInterventions(payload.interventions),
     live: live === null ? {} : { [live.intervention_id]: live },
     costs: payload.costs,
+    // Absent in payloads from servers older than Phase 3.
+    verifications: sortVerifications(payload.verifications ?? []),
   }
 }
 
@@ -180,6 +188,18 @@ function applyLive(
       const id = event.intervention_id
       return id === null ? state : { ...state, live: without(state.live, id) }
     }
+    case 'round.verified': {
+      const value = event.payload
+      return {
+        ...state,
+        verifications: sortVerifications([
+          ...state.verifications.filter(
+            (v) => v.round_number !== value.round_number,
+          ),
+          value,
+        ]),
+      }
+    }
     case 'cost.updated':
       return { ...state, costs: event.payload }
   }
@@ -208,4 +228,8 @@ function sortInterventions(values: Intervention[]): Intervention[] {
   return [...values].sort(
     (a, b) => a.round_number - b.round_number || a.sequence - b.sequence,
   )
+}
+
+function sortVerifications(values: RoundVerification[]): RoundVerification[] {
+  return [...values].sort((a, b) => a.round_number - b.round_number)
 }

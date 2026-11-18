@@ -1,14 +1,19 @@
 // Spanish labels for codes sent by the backend.
 
 import type {
+  ClaimKind,
   DebateStatus,
   DocumentFormat,
   DocumentStatus,
+  EvidenceRelation,
   EvidenceStatus,
   GroundingMode,
   IngestAction,
   InterventionKind,
+  RoundVerificationStatus,
   SourceType,
+  Uncertainty,
+  VerificationStatus,
 } from '../api/types.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
@@ -100,4 +105,87 @@ export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
   supported: 'Con respaldo documental',
   unsupported: 'Sin respaldo documental',
   no_evidence: 'Sin evidencia disponible',
+}
+
+// Citation validation only: a marker points to a passage retrieved for
+// that turn. Not to be confused with the independent fact-check below.
+export const CITATION_VALIDATION_TITLE = 'Validación de citas'
+
+// Independent fact-check of a round (Phase 3).
+export const FACT_CHECK_NOTE =
+  'Evaluación independiente basada únicamente en los documentos ' +
+  'disponibles. Una cita válida no implica que la afirmación esté ' +
+  'respaldada.'
+
+export function roundVerificationLabel(
+  status: RoundVerificationStatus,
+  mode: GroundingMode,
+): string {
+  switch (status) {
+    case 'pending':
+      return 'Verificando…'
+    case 'completed':
+      return 'Completada'
+    case 'failed':
+      return 'No disponible (fallo)'
+    case 'paused':
+      return 'En pausa por presupuesto'
+    case 'cancelled':
+      return 'Cancelada'
+    case 'not_applicable':
+      return mode === 'simulation'
+        ? 'No aplica en modo simulación'
+        : 'No aplica: verificación desactivada'
+  }
+}
+
+const VERIFICATION_ERROR_LABELS: Record<string, string> = {
+  invalid_output: 'El verificador devolvió una respuesta no válida.',
+  llm_error: 'El modelo de lenguaje del verificador no respondió correctamente.',
+  external_source_disabled:
+    'La verificación necesitaba una fuente externa y están desactivadas.',
+  internal_error: 'Se produjo un error interno durante la verificación.',
+  budget: 'Se alcanzó el presupuesto máximo del debate.',
+  interrupted:
+    'La verificación se interrumpió por un cierre inesperado del servidor.',
+}
+
+// Errors look like `code` or `code: detail` (e.g.
+// `invalid_output: claim_extraction`); only the code is translated.
+export function verificationErrorLabel(error: string | null): string | null {
+  if (error === null) {
+    return null
+  }
+  const code = error.split(':', 1)[0].trim()
+  return VERIFICATION_ERROR_LABELS[code] ?? `Motivo: ${error}`
+}
+
+export const VERIFICATION_STATUS_LABELS: Record<VerificationStatus, string> = {
+  supported: 'Respaldada',
+  contradicted: 'Contradicha',
+  insufficient_evidence: 'Evidencia insuficiente',
+  not_verifiable: 'No verificable',
+}
+
+// A claim the verifier returned no verdict for.
+export const NO_VERDICT_LABEL = 'Sin resultado'
+
+export const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+  factual: 'Hecho verificable',
+  party_position: 'Posición política',
+  prediction: 'Predicción',
+  opinion: 'Opinión',
+  rhetorical: 'Expresión retórica',
+}
+
+export const UNCERTAINTY_LABELS: Record<Uncertainty, string> = {
+  low: 'baja',
+  medium: 'media',
+  high: 'alta',
+}
+
+export const EVIDENCE_RELATION_LABELS: Record<EvidenceRelation, string> = {
+  supports: 'Respalda',
+  contradicts: 'Contradice',
+  context: 'Contexto',
 }

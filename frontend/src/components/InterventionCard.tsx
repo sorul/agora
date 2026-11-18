@@ -5,7 +5,11 @@ import type {
   GroundingMode,
   InterventionKind,
 } from '../api/types.ts'
-import { EVIDENCE_STATUS_LABELS, KIND_LABELS } from '../debate/labels.ts'
+import {
+  CITATION_VALIDATION_TITLE,
+  EVIDENCE_STATUS_LABELS,
+  KIND_LABELS,
+} from '../debate/labels.ts'
 import type { PassageState } from '../debate/views.ts'
 import { partyColorVars } from '../ui/partyColor.ts'
 import { type MentionTarget, tokenizeContent } from '../ui/richText.ts'
@@ -13,6 +17,8 @@ import { CitationList } from './CitationList.tsx'
 import { PartyBadge } from './PartyBadge.tsx'
 
 interface InterventionCardProps {
+  // DOM id, so fact-check findings can link to the card.
+  anchorId?: string
   acronym: string
   partyName: string
   color: string
@@ -74,6 +80,7 @@ function renderContent(
 }
 
 export function InterventionCard({
+  anchorId,
   acronym,
   partyName,
   color,
@@ -94,6 +101,7 @@ export function InterventionCard({
 }: InterventionCardProps) {
   return (
     <article
+      id={anchorId}
       className="intervention"
       aria-busy={streaming}
       style={partyColorVars(color)}
@@ -114,7 +122,9 @@ export function InterventionCard({
           <span className="simulated">Declaración simulada</span>
         )}
         {mode === 'documentary' && evidenceStatus !== null && (
+          // Citation validation, not the independent fact-check.
           <span className={`evidence evidence-${evidenceStatus}`}>
+            <span className="evidence-kind">{`${CITATION_VALIDATION_TITLE}: `}</span>
             {EVIDENCE_STATUS_LABELS[evidenceStatus]}
           </span>
         )}

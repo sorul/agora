@@ -12,10 +12,13 @@ import {
   citation,
   completed,
   detail,
+  finding,
   intervention,
+  roundVerification,
   snapshot,
   started,
   token,
+  verified,
 } from '../test/fixtures.ts'
 import { DebateContainer } from './DebateContainer.tsx'
 
@@ -355,5 +358,129 @@ describe('DebateContainer documentary mode', () => {
     expect(
       await screen.findByText('El fragmento ya no está disponible en el índice.'),
     ).toBeDefined()
+  })
+})
+
+describe('DebateContainer round verifications', () => {
+  function documentaryRunning(seq: number, overrides = {}) {
+    return snapshot(seq, {
+      debate: {
+        ...detail().debate,
+        status: 'running',
+        config: { ...detail().debate.config, grounding_mode: 'documentary' },
+      },
+      interventions: [
+        intervention('i-1', 'Ampliaremos el autobús [F1].', {
+          citations: [citation('doc-1:0001')],
+          evidence_status: 'supported',
+        }),
+        intervention('i-2', 'Segunda ronda.', { round_number: 2 }),
+      ],
+      ...overrides,
+    })
+  }
+
+  function connect(first = documentaryRunning(5)) {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(first)
+    return socket
+  }
+
+  function panelOf(round: number) {
+    return screen.queryByRole('region', {
+      name: `Verificación independiente · Ronda ${round}`,
+    })
+  }
+
+  it('shows a round.verified event after the round interventions', () => {
+    const socket = connect()
+    expect(panelOf(1)).toBeNull()
+
+    socket.receive(
+      verified(
+        6,
+        roundVerification(1, {
+          findings: [
+            finding('c-1', {
+              status: 'contradicted',
+              explanation: 'El documento dice lo contrario.',
+            }),
+          ],
+        }),
+      ),
+    )
+
+    const panel = panelOf(1)!
+    expect(panel).not.toBeNull()
+    expect(screen.getByText('Contradicha')).toBeDefined()
+    expect(screen.getByText('El documento dice lo contrario.')).toBeDefined()
+    // Citation validation stays a separate, labelled badge.
+    expect(screen.getByText('Con respaldo documental').textContent).toBe(
+      'Validación de citas: Con respaldo documental',
+    )
+    const cards = screen.getAllByRole('article')
+    expect(
+      cards[0].compareDocumentPosition(panel) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      panel.compareDocumentPosition(cards[1]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(cards[0].id).toBe('intervention-i-1')
+  })
+
+  it('replaces a pending verification and ignores its replay', () => {
+    const socket = connect(
+      documentaryRunning(5, {
+        verifications: [
+          roundVerification(1, { status: 'pending', findings: [] }),
+        ],
+      }),
+    )
+    expect(screen.getByText('Verificando…')).toBeDefined()
+
+    const done = verified(6, roundVerification(1))
+    socket.receive(done)
+    socket.receive(done)
+
+    expect(screen.queryByText('Verificando…')).toBeNull()
+    expect(screen.getAllByText('Completada')).toHaveLength(1)
+    expect(screen.getAllByText('Respaldada')).toHaveLength(1)
+  })
+
+  it('renders a historical debate without verifications', () => {
+    connect(
+      snapshot(3, {
+        debate: { ...detail().debate, status: 'finished' },
+        interventions: [intervention('i-1', 'Hola.')],
+        verifications: [],
+      }),
+    )
+
+    expect(screen.getByText('Hola.')).toBeDefined()
+    expect(screen.queryByText(/Verificación independiente/)).toBeNull()
+  })
+
+  it('marks simulation rounds as not applicable', () => {
+    connect(
+      snapshot(3, {
+        debate: { ...detail().debate, status: 'running' },
+        interventions: [intervention('i-1', 'Hola.')],
+        verifications: [
+          roundVerification(1, {
+            status: 'not_applicable',
+            model: null,
+            cost_eur: null,
+            findings: [],
+          }),
+        ],
+      }),
+    )
+
+    expect(screen.getByText('No aplica en modo simulación')).toBeDefined()
+    expect(screen.queryByText('Completada')).toBeNull()
   })
 })

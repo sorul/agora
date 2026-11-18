@@ -5,11 +5,14 @@ import {
   completed,
   defaults,
   detail,
+  finding,
   intervention,
+  roundVerification,
   snapshot,
   started,
   startedPayload,
   token,
+  verified,
 } from '../test/fixtures.ts'
 import {
   type DebateState,
@@ -341,5 +344,68 @@ describe('documentary interventions', () => {
       evidenceStatus: null,
       citations: [],
     })
+  })
+})
+
+describe('debateReducer round verifications', () => {
+  it('loads the verifications of the snapshot ordered by round', () => {
+    const state = apply([
+      snapshot(3, {
+        verifications: [roundVerification(2), roundVerification(1)],
+      }),
+    ])
+
+    expect(state.verifications.map((v) => v.round_number)).toEqual([1, 2])
+  })
+
+  it('treats a snapshot without verifications as none', () => {
+    const payload = snapshot(3).payload as Partial<
+      ReturnType<typeof snapshot>['payload']
+    >
+    delete payload.verifications
+    const state = apply([
+      { ...snapshot(3), payload: payload as ReturnType<typeof snapshot>['payload'] },
+    ])
+
+    expect(state.verifications).toEqual([])
+  })
+
+  it('upserts a round verification by round number', () => {
+    const pending = roundVerification(1, { status: 'pending', findings: [] })
+    const done = roundVerification(1, {
+      findings: [finding('c-1'), finding('c-2', { status: 'contradicted' })],
+    })
+    const state = apply([
+      snapshot(1, { verifications: [pending] }),
+      verified(2, roundVerification(2)),
+      verified(3, done),
+    ])
+
+    expect(state.cursor).toBe(3)
+    expect(state.verifications.map((v) => v.round_number)).toEqual([1, 2])
+    expect(state.verifications[0]).toEqual(done)
+  })
+
+  it('ignores replayed and out-of-order verification events', () => {
+    const done = roundVerification(1)
+    const stale = roundVerification(1, { status: 'pending', findings: [] })
+    const state = apply([
+      snapshot(1),
+      verified(5, done),
+      verified(5, done),
+      verified(4, stale),
+    ])
+
+    expect(state.verifications).toEqual([done])
+  })
+
+  it('drops verification events already reflected in the snapshot', () => {
+    const done = roundVerification(1)
+    const state = apply([
+      snapshot(8, { verifications: [done] }),
+      verified(6, roundVerification(1, { status: 'failed', error: 'budget' })),
+    ])
+
+    expect(state.verifications).toEqual([done])
   })
 })

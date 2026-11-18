@@ -100,8 +100,9 @@ panel, tests, docs.
   setting, REST DTOs, WS event, e2e FakeLLM tests. Route: delegated
   (writer trigger: 2+ non-trivial files). Commits `ed2150a`
   (orchestration), `29fda95` (api).
-- [ ] **T4 Frontend** — protocol/reducer/types, verification panel per
-  round with expandable evidence, labels, Vitest. Route: delegated.
+- [x] **T4 Frontend** — protocol/reducer/types, verification panel per
+  round with expandable evidence, labels, Vitest. Route: delegated
+  (writer trigger: 2+ non-trivial files). Commit `COMMIT_T4`.
 - [ ] **T5 Docs + close** — architecture.md (phase table, migrations,
   factual integrity, limitations), this document. Route: inline.
 
@@ -179,6 +180,33 @@ Frontend: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 - Size: ~1500 authored lines (≈ 60 % tests); one coherent behavior,
   delivery strategy remains `single-pr`.
 
+## T4 implementation choices
+
+- Types mirror `verification/report.round_report`; `round.verified`
+  added to the union and `SERVER_EVENT_TYPES`. The reducer keeps
+  `verifications` sorted by round, loads them from the snapshot
+  (`?? []` for older payloads) and upserts by `round_number`; replays and
+  older events are dropped by the existing `seq` cursor.
+- `verificationViews` resolves parties (claim party, else speaker;
+  target party; evidence party) to name/handle/color; the normalized text
+  is shown only when it differs from the quote.
+- `RoundVerificationPanel` («Verificación independiente · Ronda N») goes
+  after the round's interventions in `InterventionList`; findings link to
+  `#intervention-<id>` (cards now carry that id). Evidence opens with a
+  button (`aria-expanded`/`aria-controls`). No per-party aggregates.
+  Verdict/status colors are fixed non-party colors plus text and border
+  style. Failure codes map to Spanish reasons (`code[: detail]`), unknown
+  ones show `Motivo: …`; `not_applicable` reads «No aplica en modo
+  simulación» (or «verificación desactivada» in documentary mode).
+- The citation badge now reads «Validación de citas: …» (label text kept,
+  existing tests unchanged).
+- Setup form: «Verificación de hechos» checkbox only in documentary mode
+  (defaults from `fact_check_enabled`); `fact_check_enabled` is sent only
+  for documentary debates. `SimulationNotice` gets `factCheck` and no
+  longer says «no independent verification» when it is on.
+- Test-first: reducer RED observed (5 failing) before implementation;
+  the panel tests were written before the component.
+
 ## Progress
 
 - Branch created; exploration done.
@@ -187,7 +215,10 @@ Frontend: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 - T3 done (`ed2150a`, `29fda95`). Checks: pytest 556 passed / 2 skipped;
   ruff check, ruff format --check, mypy clean.
 
+- T4 done (`COMMIT_T4`). Checks: `npm test` 186 passed (13 files);
+  typecheck, lint (oxlint), build clean.
+
 ## Next step
 
-T4 (frontend): consume `round.verified` and `detail.verifications`;
-`debate.config.fact_check_enabled`.
+T5 (docs + close): architecture.md frontend table (panel, labels,
+`round.verified`), phase table, migrations, limitations.

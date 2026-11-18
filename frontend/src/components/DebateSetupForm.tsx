@@ -85,6 +85,10 @@ export function DebateSetupForm({
     maxCost: defaults.max_cost_eur,
   })
   const [mode, setMode] = useState<GroundingMode>(defaults.grounding_mode)
+  // Older servers omit it; the backend default is on.
+  const [factCheck, setFactCheck] = useState(
+    defaults.fact_check_enabled ?? true,
+  )
   const [errors, setErrors] = useState<Errors>({})
 
   const toggleParty = (id: string) =>
@@ -110,13 +114,15 @@ export function DebateSetupForm({
         max_words_per_intervention: Number(limits.maxWords),
         max_cost_eur: parseEurInput(limits.maxCost),
         grounding_mode: mode,
+        // Only documentary debates are fact-checked.
+        ...(mode === 'documentary' ? { fact_check_enabled: factCheck } : {}),
       },
     })
   }
 
   return (
     <form className="setup" onSubmit={handleSubmit} noValidate>
-      <SimulationNotice mode={mode} />
+      <SimulationNotice mode={mode} factCheck={factCheck} />
 
       <div className="field">
         <label htmlFor="question">Pregunta del debate</label>
@@ -153,10 +159,26 @@ export function DebateSetupForm({
           ))}
         </div>
         {mode === 'documentary' && (
-          <p className="hint">
-            Las intervenciones se apoyan en los documentos locales indexados.
-            No se realiza verificación independiente de hechos.
-          </p>
+          <>
+            <p className="hint">
+              Las intervenciones se apoyan en los documentos locales
+              indexados.
+            </p>
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={factCheck}
+                onChange={(e) => setFactCheck(e.target.checked)}
+                aria-describedby="fact-check-help"
+              />{' '}
+              Verificación de hechos
+            </label>
+            <p id="fact-check-help" className="hint">
+              Solo en modo documental: tras cada ronda, un verificador
+              independiente evalúa las afirmaciones únicamente con los
+              documentos disponibles.
+            </p>
+          </>
         )}
       </fieldset>
 

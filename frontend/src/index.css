@@ -504,3 +504,131 @@ mark.hypothetical {
   color: inherit;
   font-style: italic;
 }
+
+.evidence-kind {
+  font-weight: 400;
+}
+
+/* Independent fact-check per round. Status colors are fixed and differ
+   from every party color; each one pairs with its text label. */
+.verification {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.verification header,
+.finding-head,
+.finding-meta,
+.finding-evidence li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.verification h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.round-check,
+.verdict,
+.relation {
+  padding: 0 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.round-check-failed {
+  color: var(--danger);
+}
+
+.round-check-pending,
+.round-check-paused,
+.round-check-cancelled,
+.round-check-not_applicable {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.verification-reason {
+  margin: 0.25rem 0;
+  color: var(--danger);
+}
+
+.findings {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.claim-kind {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.verdict-supported {
+  color: #0f5f63;
+}
+
+.verdict-contradicted {
+  color: #8a2a6b;
+  border-width: 2px;
+}
+
+.verdict-insufficient_evidence,
+.verdict-none {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.verdict-not_verifiable {
+  color: var(--muted);
+  border-style: dotted;
+}
+
+.claim-quote {
+  margin: 0.4rem 0;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.claim-text,
+.claim-target,
+.claim-explanation {
+  margin: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.finding-meta {
+  margin: 0.25rem 0;
+  font-size: 0.85rem;
+}
+
+.finding-evidence ol {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.finding-evidence li {
+  margin-top: 0.4rem;
+}
+
+.finding-evidence .passage-text {
+  flex-basis: 100%;
+}
+
+.toggle {
+  display: block;
+  margin-top: 0.5rem;
+}

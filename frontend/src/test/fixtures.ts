@@ -6,6 +6,9 @@ import type {
   DocumentOut,
   Intervention,
   Party,
+  RoundVerification,
+  VerificationEvidence,
+  VerificationFinding,
 } from '../api/types.ts'
 import type {
   InterventionStartedPayload,
@@ -23,6 +26,7 @@ export const defaults: DebateConfig = {
   web_search_enabled: false,
   grounding_mode: 'simulation',
   memory_recent_interventions: 10,
+  fact_check_enabled: true,
 }
 
 export const debateDefaults: DebateDefaults = {
@@ -99,6 +103,7 @@ export function detail(overrides: Partial<DebateDetail> = {}): DebateDetail {
       estimated_eur: '0',
       has_incomplete: false,
     },
+    verifications: [],
     ...overrides,
   }
 }
@@ -232,5 +237,72 @@ export function citation(
     section: null,
     excerpt: 'Ampliaremos la red de autobuses urbanos.',
     ...overrides,
+  }
+}
+
+export function evidence(
+  marker: string,
+  overrides: Partial<VerificationEvidence> = {},
+): VerificationEvidence {
+  return {
+    marker,
+    document_id: 'doc-1',
+    chunk_id: `doc-1:${marker}`,
+    filename: 'programa.pdf',
+    party_id: 'p-alfa',
+    excerpt: 'Ampliaremos la red de autobuses urbanos.',
+    relation: 'supports',
+    ...overrides,
+  }
+}
+
+export function finding(
+  claimId: string,
+  overrides: Partial<VerificationFinding> = {},
+): VerificationFinding {
+  return {
+    claim_id: claimId,
+    intervention_id: 'i-1',
+    speaker_id: 'p-alfa',
+    party_id: 'p-alfa',
+    target_party_id: null,
+    kind: 'factual',
+    quote: 'Ampliaremos el autobús',
+    text: 'Ampliaremos el autobús',
+    status: 'supported',
+    explanation: 'El programa recoge la ampliación.',
+    uncertainty: 'low',
+    from_cache: false,
+    verified_at: '2026-11-17T10:05:00Z',
+    evidence: [evidence('E1')],
+    ...overrides,
+  }
+}
+
+export function roundVerification(
+  roundNumber: number,
+  overrides: Partial<RoundVerification> = {},
+): RoundVerification {
+  return {
+    round_number: roundNumber,
+    status: 'completed',
+    model: 'fake-model',
+    error: null,
+    claim_count: 1,
+    cost_eur: '0.001',
+    started_at: '2026-11-17T10:04:00Z',
+    completed_at: '2026-11-17T10:05:00Z',
+    findings: [finding(`c-${roundNumber}`)],
+    ...overrides,
+  }
+}
+
+export function verified(seq: number, value: RoundVerification): ServerEvent {
+  return {
+    type: 'round.verified',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: value,
   }
 }

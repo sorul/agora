@@ -8,6 +8,7 @@ import type {
   DebateStatus,
   Intervention,
   InterventionKind,
+  RoundVerification,
 } from '../api/types.ts'
 
 export interface InterventionStartedPayload {
@@ -55,6 +56,8 @@ export type RoundCompletedEvent = Envelope<
     reason: string | null
   }
 >
+// Same shape as each `DebateDetail.verifications` entry.
+export type RoundVerifiedEvent = Envelope<'round.verified', RoundVerification>
 export type InterventionStartedEvent = Envelope<
   'intervention.started',
   InterventionStartedPayload
@@ -87,6 +90,7 @@ export type ServerEvent =
   | StatusEvent
   | RoundStartedEvent
   | RoundCompletedEvent
+  | RoundVerifiedEvent
   | InterventionStartedEvent
   | InterventionTokenEvent
   | InterventionCompletedEvent
@@ -105,6 +109,7 @@ const SERVER_EVENT_TYPES = new Set<string>([
   'debate.status',
   'round.started',
   'round.completed',
+  'round.verified',
   'intervention.started',
   'intervention.token',
   'intervention.completed',
