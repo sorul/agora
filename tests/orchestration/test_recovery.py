@@ -33,7 +33,14 @@ from agora.persistence.sqlite.recovery_repository import (
   SqliteRecoveryRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.verification_repository import (
+  SqliteVerificationRepository,
+)
 from agora.personas.seed import load_personas, seed_personas
+from agora.verification.models import (
+  RoundVerification,
+  RoundVerificationStatus,
+)
 
 PARTY_IDS = tuple(p.party.id for p in load_personas())
 
@@ -255,3 +262,47 @@ async def test_an_interrupted_debate_cannot_be_started(
       await runner.start('d1')
 
   assert caught.value.status is DebateStatus.INTERRUPTED
+
+
+async def test_pending_round_verifications_fail_as_interrupted(
+  settings: Settings,
+) -> None:
+  conn = await open_database(settings.database_path)
+  try:
+    repo = SqliteVerificationRepository(conn)
+    for debate_id, status in (
+      ('running', DebateStatus.RUNNING),
+      ('paused', DebateStatus.PAUSED),
+    ):
+      await add_debate(conn, debate_id, status)
+      await repo.upsert_round(
+        RoundVerification(debate_id=debate_id, round_number=2)
+      )
+    await repo.upsert_round(
+      RoundVerification(
+        debate_id='running',
+        round_number=1,
+        status=RoundVerificationStatus.COMPLETED,
+        claim_count=0,
+      )
+    )
+  finally:
+    await conn.close()
+
+  await reconcile(settings, EventBus())
+  await reconcile(settings, EventBus())
+
+  conn = await open_database(settings.database_path)
+  try:
+    repo = SqliteVerificationRepository(conn)
+    running = await repo.list_rounds('running')
+    paused = await repo.list_rounds('paused')
+  finally:
+    await conn.close()
+  assert [(r.round_number, r.status, r.error) for r in running] == [
+    (1, RoundVerificationStatus.COMPLETED, None),
+    (2, RoundVerificationStatus.FAILED, 'interrupted'),
+  ]
+  assert running[1].completed_at is not None
+  # Only debates left running by the crash are reconciled.
+  assert [r.status for r in paused] == [RoundVerificationStatus.PENDING]

@@ -8,6 +8,8 @@ serves requests, each one is reconciled in its own transaction:
 - its open round becomes `cancelled`;
 - its `pending` ledger rows become `incomplete`, keeping their worst-case
   estimate (the partial output is unknown), so budgets never under-count;
+- its `pending` round verifications become `failed` with error
+  `interrupted` (never resumed, so never duplicated);
 - its status becomes `interrupted` with reason `server_crash`.
 
 Completed interventions and costs are kept and generation is never
@@ -51,8 +53,9 @@ class RecoveryStore(Protocol):
     self, debate_id: str, *, reason: str, ended_at: datetime
   ) -> bool:
     """In one transaction, if the debate is still `running`: cancel its
-    running rounds, turn its pending ledger rows into incomplete ones and
-    set status `interrupted`. False when it was no longer running."""
+    running rounds, turn its pending ledger rows into incomplete ones,
+    fail its pending round verifications (error `interrupted`) and set
+    status `interrupted`. False when it was no longer running."""
     ...
 
 

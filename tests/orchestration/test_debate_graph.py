@@ -17,8 +17,8 @@ from agora.personas.seed import load_personas, seed_personas
 
 
 def test_recursion_limit_covers_every_turn_of_every_round() -> None:
-  assert recursion_limit(3, 10) == 3 * 24 + 10
-  assert recursion_limit(1, 1) == 16
+  assert recursion_limit(3, 10) == 3 * 25 + 10
+  assert recursion_limit(1, 1) == 17
 
 
 async def test_graph_state_is_checkpointed_by_debate_id(tmp_path: Path) -> None:

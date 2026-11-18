@@ -19,6 +19,11 @@ speaker's party (`partido: <agent_acronym>`) it says that no
 documentation of its party was found. With an empty block it cites
 nothing and marks its claim `[sin verificar]`.
 
+When the prompt's «Verificación independiente» section lists one of the
+speaker's own claims as contradicted (a `- Tu afirmación — Contradicha:`
+line), the answer starts by acknowledging it. The fake fact-checker never
+answers `contradicted`, so this only happens with scripted verdicts.
+
 Fact-checker requests (`purpose` `claim_extraction` or `fact_check`) are
 answered by `FactCheckResponder` with deterministic JSON and do not count
 as debate calls.
@@ -41,6 +46,11 @@ _LISTED_PARTY = re.compile(r'^\[F\d+\] \(.*partido: ([^,)]+)\)', re.MULTILINE)
 _NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
 _HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80
+_OWN_CONTRADICTED = re.compile(r'^- Tu afirmación — Contradicha:', re.M)
+_RECTIFICATION = (
+  'Rectifico: la verificación independiente contradice una afirmación mía '
+  'anterior y no la mantengo.'
+)
 
 _OPENERS = (
   'Gracias por la pregunta.',
@@ -107,6 +117,8 @@ class SpanishDebateResponder:
       body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
       sentences.append(f'{_HYPOTHETICAL} {body}' if offset == 0 else body)
     sentences.append(_CLOSERS[(seed // 11) % len(_CLOSERS)])
+    if _OWN_CONTRADICTED.search(request.messages[-1].content):
+      sentences.insert(0, _RECTIFICATION)
     words = ' '.join(sentences).split()
     return ' '.join(words[: self._max_words(request)])
 

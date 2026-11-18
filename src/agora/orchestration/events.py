@@ -13,6 +13,12 @@ Event types and payload fields:
 - `round.started`: `round_number`.
 - `round.completed`: `round_number`, `status` (`completed`|`cancelled`),
   `reason` (coordinator end reason, or `None`).
+- `round.verified`: the round's fact-check state, published after it is
+  persisted (see `agora.verification.report.round_report`):
+  `round_number`, `status` (`completed`|`failed`|`paused`|`cancelled`|
+  `not_applicable`), `model`, `error`, `claim_count`, `cost_eur`
+  (decimal string or `None`), `started_at`, `completed_at` and
+  `findings` (claims with their verdict and evidence passages).
 - `intervention.started`: `intervention_id`, `party_id`, `acronym`,
   `display_name`, `round_number`, `sequence`, `kind`, `reason`
   (coordinator selection reason), `addressed_by` (party id or `None`).
@@ -38,6 +44,7 @@ EventType = Literal[
   'debate.status',
   'round.started',
   'round.completed',
+  'round.verified',
   'intervention.started',
   'intervention.token',
   'intervention.completed',

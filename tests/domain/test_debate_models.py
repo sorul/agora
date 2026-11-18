@@ -184,3 +184,12 @@ def test_debate_config_accepts_documentary_mode() -> None:
   assert DebateConfig(grounding_mode='documentary').grounding_mode == (
     'documentary'
   )
+
+
+def test_configs_stored_before_fact_checking_enable_it() -> None:
+  stored = '{"rounds": 2, "grounding_mode": "documentary"}'
+
+  config = DebateConfig.model_validate_json(stored)
+
+  assert config.fact_check_enabled is True
+  assert DebateConfig(fact_check_enabled=False).fact_check_enabled is False

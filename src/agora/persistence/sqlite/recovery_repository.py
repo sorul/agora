@@ -33,7 +33,7 @@ class SqliteRecoveryRepository:
     self, debate_id: str, *, reason: str, ended_at: datetime
   ) -> bool:
     # sqlite3 opens one implicit transaction before the first UPDATE; the
-    # three updates commit (or roll back) together.
+    # four updates commit (or roll back) together.
     try:
       cursor = await self._conn.execute(
         'UPDATE debates SET status = ?, status_reason = ?'
@@ -62,6 +62,13 @@ class SqliteRecoveryRepository:
         "UPDATE cost_records SET accounting_status = 'incomplete',"
         " estimated = 1 WHERE debate_id = ? AND accounting_status = 'pending'",
         (debate_id,),
+      )
+      # A verification cut off by the crash is never resumed.
+      await self._conn.execute(
+        "UPDATE round_verifications SET status = 'failed',"
+        " error = 'interrupted', completed_at = ?"
+        " WHERE debate_id = ? AND status = 'pending'",
+        (ended_at.isoformat(), debate_id),
       )
     except BaseException:
       await self._conn.rollback()

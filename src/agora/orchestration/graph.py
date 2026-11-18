@@ -1,10 +1,11 @@
 """Dynamic debate graph.
 
 `initialize → select_speaker → (speak → select_speaker)* → end_round →
-(select_speaker … | finish)`. The deterministic coordinator decides each
-turn. Nodes close over a `DebateContext` holding the runtime dependencies
-(repositories, the metered LLM client, the event sink), so the graph state
-itself stays JSON-only and checkpointable under thread id = debate id.
+fact_check → (select_speaker … | finish)`. The deterministic coordinator
+decides each turn. Nodes close over a `DebateContext` holding the runtime
+dependencies (repositories, the metered LLM client, the event sink, the
+fact-check stage), so the graph state itself stays JSON-only and
+checkpointable under thread id = debate id.
 
 Every status change is persisted first and published afterwards. The
 intervention being generated is mirrored in `DebateContext.live` so late
@@ -24,6 +25,12 @@ In documentary mode the speak node first retrieves evidence for the turn
 and, after streaming, validates the cited `[Fn]` markers before the
 intervention is persisted; retrieval failures mean "no evidence", never
 a failed debate.
+
+The `fact_check` node verifies every finished round, the last one
+included, before the next round starts or the debate finishes (see
+`orchestration.fact_check`). The next round's prompts carry that round's
+completed findings as independent feedback; a round whose verification
+failed or did not apply gives none.
 """
 
 from collections.abc import AsyncIterator, Sequence
@@ -55,6 +62,7 @@ from agora.orchestration.coordinator import (
   start_round,
 )
 from agora.orchestration.events import EventSink
+from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.grounding import (
   EvidencePassage,
   RetrievalProvider,
@@ -70,6 +78,7 @@ from agora.orchestration.prompts import (
 from agora.orchestration.state import DebateGraphState
 from agora.orchestration.word_limit import WordLimiter
 from agora.personas.models import Participant
+from agora.verification.models import RoundVerificationStatus, VerifiedClaim
 
 
 @dataclass
@@ -116,6 +125,7 @@ class DebateContext:
   max_tokens_headroom: Decimal = Decimal('1.25')
   retrieval: RetrievalProvider | None = None
   retrieval_logs: RetrievalLogRepository | None = None
+  fact_check: RoundFactCheckStage | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -144,6 +154,18 @@ class DebateContext:
       {'status': status.value, 'reason': reason, 'message': message},
     )
 
+  async def round_feedback(self, number: int) -> tuple[VerifiedClaim, ...]:
+    """Findings of round `number` when its verification completed."""
+    if self.fact_check is None or number < 1:
+      return ()
+    repo = self.fact_check.verifications
+    verification = await repo.get_round(self.debate_id, number)
+    if verification is None or (
+      verification.status is not RoundVerificationStatus.COMPLETED
+    ):
+      return ()
+    return tuple(await repo.list_claims(self.debate_id, round_number=number))
+
   async def begin_round(self, number: int) -> None:
     await self.rounds.start_round(self.debate_id, number)
     self.open_round = number
@@ -153,8 +175,9 @@ class DebateContext:
 
 
 def recursion_limit(rounds: int, max_interventions_per_round: int) -> int:
-  """Super-step budget: two steps per turn plus round and debate overhead."""
-  return rounds * (max_interventions_per_round * 2 + 4) + 10
+  """Super-step budget: two steps per turn plus round (select, end,
+  fact check) and debate overhead."""
+  return rounds * (max_interventions_per_round * 2 + 5) + 10
 
 
 def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
@@ -218,7 +241,9 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     )
     documentary = config.grounding_mode == 'documentary'
     evidence: tuple[EvidencePassage, ...] = ()
+    feedback: tuple[VerifiedClaim, ...] = ()
     if documentary:
+      feedback = await ctx.round_feedback(coordinator.round_number - 1)
       evidence = await retrieve_evidence(
         ctx.retrieval,
         build_retrieval_query(ctx.debate.topic, recent),
@@ -235,6 +260,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         turn=turn,
         max_words=config.max_words_per_intervention,
         evidence=evidence,
+        feedback=feedback,
       )
     else:
       messages = build_intervention_messages(
@@ -244,6 +270,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         recent=recent,
         turn=turn,
         max_words=config.max_words_per_intervention,
+        feedback=feedback,
       )
     request = LLMRequest(
       messages=messages,
@@ -337,14 +364,26 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         'reason': decision.reason,
       },
     )
-    if number >= config.rounds:
-      return {'decision': None, 'done': True}
+    return {'decision': None, 'done': number >= config.rounds}
+
+  async def fact_check(state: DebateGraphState) -> dict[str, Any]:
+    coordinator = _coordinator(state)
+    number = coordinator.round_number
+    if ctx.fact_check is not None:
+      interventions = await ctx.debates.list_interventions(ctx.debate_id)
+      await ctx.fact_check.run(
+        debate=ctx.debate,
+        participants=ctx.participants,
+        round_number=number,
+        interventions=interventions,
+      )
+    if state['done']:
+      return {}
     await ctx.begin_round(number + 1)
     return {
       'coordinator': start_round(coordinator, number + 1).model_dump(
         mode='json'
       ),
-      'decision': None,
     }
 
   async def finish(state: DebateGraphState) -> dict[str, Any]:
@@ -367,6 +406,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   graph.add_node('select_speaker', select_speaker)
   graph.add_node('speak', speak)
   graph.add_node('end_round', end_round)
+  graph.add_node('fact_check', fact_check)
   graph.add_node('finish', finish)
   graph.add_edge(START, 'initialize')
   graph.add_edge('initialize', 'select_speaker')
@@ -374,8 +414,9 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     'select_speaker', after_select, ['speak', 'end_round']
   )
   graph.add_edge('speak', 'select_speaker')
+  graph.add_edge('end_round', 'fact_check')
   graph.add_conditional_edges(
-    'end_round', after_round, ['select_speaker', 'finish']
+    'fact_check', after_round, ['select_speaker', 'finish']
   )
   graph.add_edge('finish', END)
   return graph

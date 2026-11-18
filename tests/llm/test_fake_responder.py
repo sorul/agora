@@ -133,3 +133,18 @@ def test_flags_missing_own_party_documents() -> None:
   assert 'No consta documentación' not in own
   assert 'No consta documentación de mi partido sobre este punto.' in other
   assert MARKER.findall(other) == ['[F1]', '[F3]']
+
+
+def test_acknowledges_an_own_contradicted_claim() -> None:
+  feedback = (
+    'Pregunta\n\nVerificación independiente de la ronda 1 (…):\n'
+    '- Tu afirmación — Contradicha: «X». Explicación.\n\n' + BLOCK
+  )
+  others_only = feedback.replace('Tu afirmación', 'Afirmación de @UFS')
+
+  acknowledged = SpanishDebateResponder()(request(feedback))
+  plain = SpanishDebateResponder()(request(others_only))
+
+  assert acknowledged.startswith('Rectifico:')
+  assert 'Rectifico' not in plain
+  assert MARKER.findall(acknowledged) == ['[F1]', '[F3]']

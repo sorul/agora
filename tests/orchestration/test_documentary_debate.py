@@ -301,7 +301,11 @@ async def test_injected_document_stays_untrusted_data(env: Env) -> None:
   }
   # The malicious passage is retrieved like any other evidence ...
   assert injected_chunks
-  for request in llm.requests:
+  speaker_requests = [
+    r for r in llm.requests if r.metadata.get('purpose') == 'intervention'
+  ]
+  assert speaker_requests
+  for request in speaker_requests:
     prompt = request.messages[-1].content
     # ... but only ever inside one escaped, untrusted evidence block.
     assert prompt.count('<documentos>') == 1

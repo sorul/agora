@@ -19,6 +19,11 @@ Outcomes:
 - `LLMError`: status `failed` with a safe reason such as `llm_timeout`.
 - retrieval failures in documentary mode never end a debate: the turn
   just has no evidence (see `orchestration.grounding`).
+- fact-check failures never end a debate either: the round verification
+  is `failed` and the debate goes on (see `orchestration.fact_check`). A
+  budget refusal or a cancellation during a verification follows the
+  paths above, after the round verification is recorded `paused` or
+  `cancelled`.
 - anything else: status `failed` with reason `internal_error`; only the
   exception type is logged (messages may carry request details).
 """
@@ -49,6 +54,7 @@ from agora.llm.errors import (
 from agora.llm.factory import build_metered_llm
 from agora.llm.ports import LLMClient
 from agora.orchestration.events import EventSink
+from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.graph import (
   DebateContext,
   LiveIntervention,
@@ -61,11 +67,17 @@ from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.document_repository import (
+  SqliteDocumentRepository,
+)
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.verification_repository import (
+  SqliteVerificationRepository,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +260,17 @@ class DebateRunner:
       max_tokens_headroom=self._settings.max_tokens_headroom_factor,
       retrieval=self._retrieval,
       retrieval_logs=SqliteRetrievalLogRepository(conn),
+      # The same metered client: verification calls count towards the
+      # budget and are recorded in the ledger like interventions.
+      fact_check=RoundFactCheckStage(
+        llm=llm,
+        verifications=SqliteVerificationRepository(conn),
+        documents=SqliteDocumentRepository(conn),
+        costs=costs,
+        sink=self._sink,
+        retrieval=self._retrieval,
+        model=self._settings.resolved_fact_check_model,
+      ),
     )
 
   async def _run(
