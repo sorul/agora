@@ -403,7 +403,7 @@ kept from previous phases; work-unit commits per task on the branch.
   2 skipped (4 consecutive full runs); `ruff check .` clean;
   `ruff format --check .` clean; `mypy` no issues (194 files).
 
-- T3 done (commit pending; route: delegated, one writer). RED
+- T3 done (commit 9a46253; route: delegated, one writer). RED
   observed only for the recovery rule
   (`test_moderator_rows_unknown_to_the_checkpoint_are_no_mismatch`
   failed with `server_crash:checkpoint_mismatch` against the T2
