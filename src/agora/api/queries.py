@@ -9,11 +9,16 @@ from agora.api.schemas import (
   InterventionOut,
   PartyOut,
   RoundOut,
+  RoundVerificationOut,
 )
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.verification_repository import (
+  SqliteVerificationRepository,
+)
+from agora.verification.models import VerifiedClaim
 
 
 async def load_debate_detail(
@@ -32,10 +37,18 @@ async def load_debate_detail(
   costs = SqliteCostRepository(conn)
   by_agent = await costs.totals_by_agent(debate_id)
   by_status = await costs.totals_by_status(debate_id)
+  verifications = SqliteVerificationRepository(conn)
+  claims: dict[int, list[VerifiedClaim]] = {}
+  for item in await verifications.list_claims(debate_id):
+    claims.setdefault(item.claim.round_number, []).append(item)
   return DebateDetailOut(
     debate=DebateOut.of(debate),
     participants=[PartyOut.of(p) for p in participants],
     rounds=[RoundOut.of(r) for r in rounds],
     interventions=[InterventionOut.of(i) for i in interventions],
     costs=CostsOut.of(by_agent, debate.config.max_cost_eur, by_status),
+    verifications=[
+      RoundVerificationOut.of(v, claims.get(v.round_number, ()))
+      for v in await verifications.list_rounds(debate_id)
+    ],
   )

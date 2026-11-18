@@ -3,6 +3,7 @@
 Money is always a decimal string in euros; datetimes are ISO 8601.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -35,6 +36,8 @@ from agora.knowledge.models import (
   DocumentStatus,
 )
 from agora.personas.models import Participant
+from agora.verification.models import RoundVerification, VerifiedClaim
+from agora.verification.report import round_report
 
 
 class _Out(BaseModel):
@@ -91,6 +94,7 @@ class DebateConfigOut(_Out):
   web_search_enabled: bool
   grounding_mode: str
   memory_recent_interventions: int
+  fact_check_enabled: bool = True
 
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
@@ -100,6 +104,7 @@ class DebateConfigOut(_Out):
       max_words_per_intervention=config.max_words_per_intervention,
       max_cost_eur=format_eur(config.max_cost_eur),
       web_search_enabled=config.web_search_enabled,
+      fact_check_enabled=config.fact_check_enabled,
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
     )
@@ -132,6 +137,7 @@ class DebateConfigIn(BaseModel):
   web_search_enabled: bool | None = None
   grounding_mode: str | None = None
   memory_recent_interventions: int | None = None
+  fact_check_enabled: bool | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -272,12 +278,84 @@ class CostsOut(_Out):
     )
 
 
+class VerificationEvidenceOut(_Out):
+  """A corpus passage a verdict relies on. `relation` is `supports`,
+  `contradicts` or `context`; `marker` (`E1`..) is per claim."""
+
+  marker: str
+  document_id: str
+  chunk_id: str
+  filename: str
+  party_id: str | None
+  excerpt: str
+  relation: str
+
+
+class VerificationFindingOut(_Out):
+  """An extracted claim and its verdict.
+
+  `kind`: `factual`, `party_position`, `prediction`, `opinion` or
+  `rhetorical`. `status`: `supported`, `contradicted`,
+  `insufficient_evidence`, `not_verifiable`, or `None` when the verifier
+  returned no verdict (then `explanation`, `uncertainty` and
+  `verified_at` are `None` too). `uncertainty`: `low`, `medium`, `high`.
+  """
+
+  claim_id: str
+  intervention_id: str
+  speaker_id: str
+  party_id: str | None
+  target_party_id: str | None
+  kind: str
+  quote: str
+  text: str
+  status: str | None
+  explanation: str | None
+  uncertainty: str | None
+  from_cache: bool
+  verified_at: datetime | None
+  evidence: list[VerificationEvidenceOut]
+
+
+class RoundVerificationOut(_Out):
+  """Fact-check state of one round; same shape as the `round.verified`
+  event payload.
+
+  `status`: `pending`, `completed`, `failed`, `paused`, `cancelled` or
+  `not_applicable` (simulation mode or fact-checking disabled: never
+  checked). `error` is a code such as `invalid_output: fact_check`,
+  `llm_error: …`, `external_source_disabled`, `internal_error`, `budget`
+  or `interrupted`. `cost_eur` (decimal string) sums the ledger rows of
+  agent `fact_checker` with purposes `claim_extraction` and `fact_check`
+  for that round; `None` when not applicable."""
+
+  round_number: int
+  status: str
+  model: str | None
+  error: str | None
+  claim_count: int
+  cost_eur: str | None
+  started_at: datetime
+  completed_at: datetime | None
+  findings: list[VerificationFindingOut]
+
+  @classmethod
+  def of(
+    cls, verification: RoundVerification, claims: Sequence[VerifiedClaim]
+  ) -> 'RoundVerificationOut':
+    return cls.model_validate(round_report(verification, claims))
+
+
 class DebateDetailOut(_Out):
+  """`verifications` lists one entry per fact-checked round (empty for
+  debates from before Phase 3 or not started yet)."""
+
   debate: DebateOut
   participants: list[PartyOut]
   rounds: list[RoundOut]
   interventions: list[InterventionOut]
   costs: CostsOut
+  verifications: list[RoundVerificationOut] = Field(default_factory=list)
 
 
 class DocumentOut(_Out):
