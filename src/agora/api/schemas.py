@@ -21,6 +21,7 @@ from agora.billing.models import (
   CostBreakdown,
   format_eur,
 )
+from agora.debate.budget import BudgetChange
 from agora.debate.models import (
   GROUNDING_MODES,
   Debate,
@@ -412,12 +413,37 @@ class RoundVerificationOut(_Out):
     return cls.model_validate(round_report(verification, claims, attempts))
 
 
+class BudgetChangeOut(_Out):
+  """One accepted `set_budget`: amounts as decimal strings;
+  `committed_eur` is what was committed when it was applied."""
+
+  previous_eur: str
+  new_eur: str
+  committed_eur: str
+  command_id: str | None
+  created_at: datetime
+
+  @classmethod
+  def of(cls, change: BudgetChange) -> 'BudgetChangeOut':
+    return cls(
+      previous_eur=format_eur(change.previous_eur),
+      new_eur=format_eur(change.new_eur),
+      committed_eur=format_eur(change.committed_eur),
+      command_id=change.command_id,
+      created_at=change.created_at,
+    )
+
+
 class DebateDetailOut(_Out):
   """`verifications` lists one entry per fact-checked round (empty for
   debates from before Phase 3 or not started yet). `interventions` holds
   party turns and moderator rows (messages, topic changes) in sequence
   order; `current_topic` is the latest topic change, else the initial
-  question (`debate.question`)."""
+  question (`debate.question`). `costs.max_cost_eur` is the current limit
+  (after any `set_budget`) and `costs.total_eur` the committed spend;
+  `budget_changes` lists the moderator's budget changes, oldest first.
+  A round verification waiting for the moderator carries its `error`
+  (`budget` when the budget refused it) and `attempts`."""
 
   debate: DebateOut
   participants: list[PartyOut]
@@ -426,6 +452,7 @@ class DebateDetailOut(_Out):
   costs: CostsOut
   verifications: list[RoundVerificationOut] = Field(default_factory=list)
   current_topic: str | None = None
+  budget_changes: list[BudgetChangeOut] = Field(default_factory=list)
 
 
 class DocumentVersionOut(_Out):

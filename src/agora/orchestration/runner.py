@@ -96,6 +96,26 @@ round number (0 before any round), and is announced as
   at any point of a run: persisted without cancelling anything, under
   the context's transcript lock and after the sequence reserved for the
   turn in progress, so it applies from the next turn on.
+
+`set_budget` replaces the debate's cost limit (`max_cost_eur`) in any
+non-terminal status (`created`, `running`, `pausing`, `paused`,
+`awaiting_verification`, `interrupted`; `not_running` otherwise). The
+new limit may not be below what is already committed
+(`budget_below_committed`): the ledger total of the debate, every
+accounting status included (`pending` worst cases, `incomplete`
+estimates), or, while a run is live, its guard's spent plus reserved
+when that is higher (a reservation not yet in the ledger). Lowering the
+limit is allowed down to that amount. A live run's `BudgetGuard` gets
+the new limit synchronously (check and change with no await in between,
+so no reservation can slip past it) and is put back should the write
+fail; the next call is refused or allowed against the new limit at
+once. The change is stored in `debates.config` plus a `budget_changes`
+row (one transaction) and announced as `budget.updated`. It never
+resumes or pauses anything: a `budget_exhausted` debate stays `paused`
+until `resume` (whose budget re-check now passes), and an
+`awaiting_verification` debate refused by the budget waits for
+`retry_verification` (its new attempt runs with a guard seeded from
+the new limit and the ledger).
 """
 
 import asyncio
@@ -111,6 +131,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from agora.billing.budget import (
+  BudgetBelowCommittedError,
   BudgetExceededError,
   BudgetGuard,
   cost_eur,
@@ -119,12 +140,13 @@ from agora.billing.budget import (
 from agora.billing.metered import CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
+from agora.debate.budget import BudgetChange, below_committed_message
 from agora.debate.errors import (
   DebateNotFoundError,
   InvalidStatusTransitionError,
   ModeratorInputRejectedError,
 )
-from agora.debate.lifecycle import STOPPABLE_WITHOUT_TASK
+from agora.debate.lifecycle import STOPPABLE_WITHOUT_TASK, TERMINAL_STATUSES
 from agora.debate.models import (
   MODERATOR_SPEAKER_ID,
   Debate,
@@ -157,6 +179,7 @@ from agora.orchestration.graph import (
 )
 from agora.orchestration.grounding import RetrievalProvider
 from agora.orchestration.state import initial_state
+from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
@@ -172,6 +195,7 @@ from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
 from agora.personas.models import Participant
+from agora.shared.types import utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -269,6 +293,11 @@ class DebateRunner:
     self._connect = connect or (lambda: open_database(settings.database_path))
     self._retrieval = retrieval_provider
     self._runs: dict[str, _Run] = {}
+
+  @property
+  def max_budget_eur(self) -> Decimal:
+    """The highest limit `set_budget` accepts (`Settings`)."""
+    return self._settings.max_budget_eur
 
   def is_running(self, debate_id: str) -> bool:
     return debate_id in self._runs
@@ -380,6 +409,79 @@ class DebateRunner:
         )
     await self.wait(debate_id)
     return await self._moderate_idle(debate_id, entry, relaunch=relaunch)
+
+  async def set_budget(
+    self,
+    debate_id: str,
+    max_cost_eur: Decimal,
+    *,
+    command_id: str | None = None,
+  ) -> BudgetChange:
+    """Replace the debate's cost limit (see the module doc) and return
+    the stored change. Never resumes or pauses anything.
+
+    Raises `DebateNotFoundError` or `ModeratorInputRejectedError`
+    (`not_running` for a terminal debate, `budget_below_committed`).
+    """
+    conn = await self._connect()
+    try:
+      debate = await SqliteDebateRepository(conn).get(debate_id)
+      if debate is None:
+        raise DebateNotFoundError(debate_id)
+      if debate.status in TERMINAL_STATUSES:
+        raise ModeratorInputRejectedError('not_running')
+      ledger = await SqliteCostRepository(conn).total_for_debate(debate_id)
+      run = self._runs.get(debate_id)
+      ctx = None if run is None else run.context
+      guard = None if ctx is None else ctx.budget
+      committed = ledger if guard is None else max(ledger, guard.committed)
+      if max_cost_eur < committed:
+        raise _below_committed(committed)
+      previous = debate.config.max_cost_eur
+      live_previous = None if guard is None else guard.max_cost_eur
+      if guard is not None:
+        # Synchronous check and change: no reservation lands in between.
+        try:
+          guard.set_limit(max_cost_eur)
+        except BudgetBelowCommittedError as error:
+          raise _below_committed(error.committed_eur) from error
+      change = BudgetChange(
+        debate_id=debate_id,
+        previous_eur=previous,
+        new_eur=max_cost_eur,
+        committed_eur=committed,
+        command_id=command_id,
+        created_at=utc_now(),
+      )
+      applied = False
+      try:
+        applied = await SqliteBudgetRepository(conn).apply(change)
+      finally:
+        if not applied and guard is not None and live_previous is not None:
+          # Not stored: the live limit goes back to the persisted one.
+          guard.max_cost_eur = live_previous
+      if not applied:
+        # It ended (finished, stopped, failed) meanwhile.
+        raise ModeratorInputRejectedError('not_running')
+      if ctx is not None:
+        config = ctx.debate.config.model_copy(
+          update={'max_cost_eur': max_cost_eur}
+        )
+        ctx.debate = ctx.debate.model_copy(update={'config': config})
+    finally:
+      await conn.close()
+    await self._sink.publish(
+      'budget.updated',
+      debate_id,
+      {
+        'max_cost_eur': format_eur(max_cost_eur),
+        'previous_eur': format_eur(previous),
+        'committed_eur': format_eur(committed),
+        'remaining_eur': format_eur(max(max_cost_eur - committed, Decimal(0))),
+        'command_id': command_id,
+      },
+    )
+    return change
 
   async def _validate(self, debate_id: str, entry: ModeratorInput) -> None:
     conn = await self._connect()
@@ -711,6 +813,7 @@ class DebateRunner:
         timeout_seconds=self._settings.fact_check_timeout_seconds,
       ),
       status=debate.status,
+      budget=budget,
     )
 
   def _ensure_budget(
@@ -1015,6 +1118,12 @@ async def _decision_round(ctx: DebateContext, action: Action) -> int:
   if awaiting is None:
     raise DebateNotAwaitingVerificationError(ctx.debate_id, ctx.status)
   return awaiting.round_number
+
+
+def _below_committed(committed: Decimal) -> ModeratorInputRejectedError:
+  return ModeratorInputRejectedError(
+    'budget_below_committed', below_committed_message(committed)
+  )
 
 
 def _check_moderatable(debate: Debate) -> None:

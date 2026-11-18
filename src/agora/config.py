@@ -49,6 +49,9 @@ class Settings(BaseSettings):
   # Extra `max_tokens` over the word limit, so the provider rarely cuts a
   # word in half; the streaming word limiter enforces the exact limit.
   max_tokens_headroom_factor: Annotated[Decimal, Field(ge=1)] = Decimal('1.25')
+  # Highest limit a moderator may set with `set_budget` (EUR): a guard
+  # against a typo turning into an unbounded spend.
+  max_budget_eur: Annotated[Decimal, Field(gt=0)] = Decimal('100')
   # Model id -> (input, output) USD per 1k tokens, as JSON in the env var.
   price_overrides_usd_per_1k_tokens: dict[str, tuple[Decimal, Decimal]] = {}
 

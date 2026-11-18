@@ -38,6 +38,14 @@ class BudgetExceededError(Exception):
     self.remaining_eur = remaining_eur
 
 
+class BudgetBelowCommittedError(ValueError):
+  """A new limit would be below the spend already committed."""
+
+  def __init__(self, committed_eur: Decimal) -> None:
+    super().__init__(f'committed={committed_eur}')
+    self.committed_eur = committed_eur
+
+
 def cost_eur(
   price: ModelPrice, usage: TokenUsage, *, fx_usd_to_eur: Decimal
 ) -> Decimal:
@@ -83,8 +91,22 @@ class BudgetGuard:
     self._reserved = Decimal('0')
 
   @property
+  def committed(self) -> Decimal:
+    """Spent plus reserved for calls in flight."""
+    return self.spent + self._reserved
+
+  @property
   def remaining(self) -> Decimal:
-    return self.max_cost_eur - self.spent - self._reserved
+    return self.max_cost_eur - self.committed
+
+  def set_limit(self, max_cost_eur: Decimal) -> None:
+    """Replace the limit; refused (`BudgetBelowCommittedError`) below
+    what is already committed. Synchronous, so no reservation can land
+    between the check and the change."""
+    committed = self.committed
+    if max_cost_eur < committed:
+      raise BudgetBelowCommittedError(committed)
+    self.max_cost_eur = max_cost_eur
 
   def reserve(self, estimate_eur: Decimal) -> None:
     """Reserve `estimate_eur` or raise `BudgetExceededError`."""

@@ -66,7 +66,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from agora.billing.budget import max_tokens_for_words
+from agora.billing.budget import BudgetGuard, max_tokens_for_words
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -154,6 +154,8 @@ class DebateContext:
   retrieval: RetrievalProvider | None = None
   retrieval_logs: RetrievalLogRepository | None = None
   fact_check: RoundFactCheckStage | None = None
+  # The guard behind `llm`, so `set_budget` can change the live limit.
+  budget: BudgetGuard | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED

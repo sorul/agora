@@ -347,4 +347,19 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE interventions ADD COLUMN message_kind TEXT;
   ALTER TABLE interventions ADD COLUMN refers_to_intervention_id TEXT;
   """,
+  # 14: Phase 4 budget changes. History of the moderator's `set_budget`
+  # commands; the current limit stays in `debates.config.max_cost_eur`.
+  # Amounts are decimal text, like the cost ledger.
+  """
+  CREATE TABLE budget_changes (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    previous_eur TEXT NOT NULL,
+    new_eur TEXT NOT NULL,
+    committed_eur TEXT NOT NULL,
+    command_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX budget_changes_debate ON budget_changes (debate_id, id);
+  """,
 )

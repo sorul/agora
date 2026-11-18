@@ -328,9 +328,74 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
 
 ### Budget (T4)
 
-- `set_budget {max_cost_eur}`: server-side validation (> committed ledger
+- `set_budget {max_cost_eur}`: server-side validation (≥ committed ledger
   total incl. reservations, finite, ≤ a sane cap); persisted in
   `debates.config` + `budget_changes` history; never resumes by itself.
+
+### As implemented (T4)
+
+- Command `set_budget {max_cost_eur}` (`CommandType`), payload parsed by
+  `agora.debate.budget.parse_budget` → `invalid_payload` with a Spanish
+  message: a JSON number only (int/float; bool, string, null refused;
+  a NaN literal parses as float and is refused as not finite), > 0, at
+  most 4 decimals (`BUDGET_DECIMALS`: a ten-thousandth of a euro), at
+  most `Settings.max_budget_eur` (new setting, default 100 €, env
+  `AGORA_MAX_BUDGET_EUR`). Floats are converted through `repr`
+  (shortest form, `2.5` not `2.4999…`).
+- Committed (`budget_below_committed`, message states the amount): the
+  ledger total of the debate over every accounting status (`actual`,
+  `estimated`, `pending` worst cases, `incomplete` estimates; the same
+  sum `_prepare` seeds the guard's `spent` with) or, while a run is
+  live, `max(ledger, guard.spent + guard.reserved)` (new
+  `BudgetGuard.committed`). A limit equal to the committed amount is
+  accepted (remaining 0); lowering is allowed down to it.
+- Accepted statuses: every non-terminal one (`created`, `running`,
+  `pausing`, `paused`, `awaiting_verification`, `interrupted`);
+  terminal → `not_running`. `created` is accepted because changing the
+  limit before starting is harmless. Never resumes, pauses or changes the
+  status (tested for paused and awaiting).
+- Live run (`DebateRunner.set_budget`): `DebateContext.budget` exposes
+  the run's guard; `BudgetGuard.set_limit` re-checks against its own
+  committed and changes the limit synchronously (no await between check
+  and change, so no reservation slips past), the context's `debate`
+  copy gets the new config, and the guard is put back if the write
+  fails. Ordering against other commands comes from the T1 service lock.
+- Persistence: migration 14 `budget_changes(id, debate_id, previous_eur,
+  new_eur, committed_eur, command_id, created_at)` (decimal text, FK
+  cascade, index on `(debate_id, id)`; plain INTEGER PRIMARY KEY, no
+  AUTOINCREMENT, so no `sqlite_sequence` table). New
+  `SqliteBudgetRepository.apply` writes `debates.config.max_cost_eur`
+  and the history row in one transaction guarded by `status NOT IN
+  terminal` in the same `UPDATE`; `list_changes`.
+- Event `budget.updated` (new `EventType`): `max_cost_eur`,
+  `previous_eur`, `committed_eur`, `remaining_eur` (decimal strings,
+  remaining never negative), `command_id`. `cost.updated` already
+  carried `max_cost_eur` from the live guard, so it reflects the change
+  from the next call on. Snapshot/REST detail: `costs.max_cost_eur` /
+  `remaining_eur` come from the updated config; new
+  `budget_changes: [{previous_eur, new_eur, committed_eur, command_id,
+  created_at}]`. Round verifications already exposed `error` (`budget`)
+  and `attempts` (Phase 3.1); unchanged.
+- Verification controls: `retry_verification` / `skip_verification`
+  already went through the T1 service (command id, dedupe,
+  `expected_status`, acks); tested again together with `set_budget`
+  (retry after a budget refusal: interventions and speaker calls
+  unchanged, claims not duplicated, attempts `1 paused budget`, `2
+  completed`). Skip stays `skipped`, never verified (Phase 3.1 tests).
+- Metered audit: the only `LLMClient` orchestration receives is the one
+  `_prepare` builds with the run's guard; speakers (`graph.speak`) and
+  the fact-check stage (claim extraction + verification) use it; the
+  coordinator is deterministic and memory summaries make no LLM call.
+  Test: lowering the live limit to the committed amount right after a
+  round ends makes that round's verification refused (`budget`) before
+  any verifier call.
+- Notes for T7: send `{type: 'set_budget', command_id, payload:
+  {max_cost_eur: <number>}, expected_status?}`; rejections
+  `invalid_payload`, `budget_below_committed`, `not_running`,
+  `stale_command`; listen to `budget.updated`; snapshot
+  `budget_changes` and `costs`. A `paused/budget_exhausted` debate needs
+  `set_budget` then `resume`; an `awaiting_verification` one with round
+  error `budget` needs `set_budget` then `retry_verification`.
 
 ### Natural-language corrections (T5)
 
@@ -360,8 +425,9 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
 - [x] **T3 Moderator messages, directed questions, topic changes** —
   backend + prompts + tests. Route: delegated (one writer; 2+
   non-trivial files: domain, persistence, graph, runner, prompts, API).
-- [ ] **T4 Budget increase + verification controls integration** —
-  backend + tests. Route: delegated (one writer).
+- [x] **T4 Budget increase + verification controls integration** —
+  backend + tests. Route: delegated (one writer; 2+ non-trivial files:
+  domain, billing, persistence, runner, service, API).
 - [ ] **T5 Natural-language corrections** — stream filter, resolution
   rules, relation table, compatibility. Route: delegated (one writer).
 - [ ] **T6 Document metadata in speaker context** — Route: delegated.
@@ -414,6 +480,19 @@ kept from previous phases; work-unit commits per task on the branch.
   unit: messages and topic changes share the transcript/lock/memory
   machinery).
 
+- T4 done (commit COMMIT_T4; route: delegated, one writer). RED
+  observed retroactively: the tests were written after the
+  implementation, then run against the pre-T4 source (src reverted,
+  new modules moved away): collection failed (`ModuleNotFoundError:
+  agora.persistence.sqlite.budget_repository`, `ImportError` for
+  `agora.debate.budget` / `BudgetBelowCommittedError`). One test
+  assumption was wrong and fixed: a `budget_exhausted` resume can pass
+  the lower-bound precheck and pause again at its first call (as T2
+  documented), so the test asserts "pauses again, no new turn" instead
+  of a rejection. GREEN: `pytest -q tests` 795 passed, 2 skipped; new
+  budget tests stable over 3 extra runs; `ruff check .` clean;
+  `ruff format --check .` clean; `mypy` no issues (206 files).
+
 ## Next step
 
-T4 (budget increase + verification controls integration).
+T5 (natural-language corrections).

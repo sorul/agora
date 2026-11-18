@@ -7,7 +7,8 @@ commands without an id are applied and never recorded. `expected_status`
 makes the command conditional on the persisted status (`stale_command`
 otherwise). `payload` carries the arguments of `moderator_message`
 (`text`, `addressed_to`, `message_kind`, `refers_to_intervention_id`) and
-`change_topic` (`topic`), validated by `agora.debate.moderation`; the
+`change_topic` (`topic`), validated by `agora.debate.moderation`, and
+`set_budget` (`max_cost_eur`), validated by `agora.debate.budget`; the
 other commands ignore it.
 """
 
@@ -27,6 +28,7 @@ CommandType = Literal[
   'skip_verification',
   'moderator_message',
   'change_topic',
+  'set_budget',
 ]
 COMMAND_TYPES: tuple[CommandType, ...] = (
   'start',
@@ -37,6 +39,7 @@ COMMAND_TYPES: tuple[CommandType, ...] = (
   'skip_verification',
   'moderator_message',
   'change_topic',
+  'set_budget',
 )
 CommandStatus = Literal['accepted', 'rejected']
 COMMAND_ID_PATTERN = r'^[A-Za-z0-9_-]{1,64}$'

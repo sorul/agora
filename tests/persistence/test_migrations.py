@@ -403,8 +403,51 @@ async def test_v13_adds_moderator_columns_keeping_old_interventions(
   finally:
     await conn.close()
 
-  assert user_version == (len(MIGRATIONS),) == (13,)
+  assert user_version == (len(MIGRATIONS),)
   assert old.content == 'Hola'
   assert old.message_kind is None
   assert old.refers_to_intervention_id is None
   assert old.is_party_turn
+
+
+async def test_v14_adds_budget_changes_keeping_old_debates(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:13], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', ?, 'paused', '2026-06-01T10:00:00+00:00')",
+    (json.dumps(V1_CONFIG),),
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute('PRAGMA table_info(budget_changes)') as cursor:
+      columns = {row[1] for row in await cursor.fetchall()}
+    async with conn.execute('SELECT COUNT(*) FROM budget_changes') as cursor:
+      count = await cursor.fetchone()
+    async with conn.execute("SELECT config FROM debates WHERE id = 'd1'") as c:
+      config = await c.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),) == (14,)
+  assert columns == {
+    'id',
+    'debate_id',
+    'previous_eur',
+    'new_eur',
+    'committed_eur',
+    'command_id',
+    'created_at',
+  }
+  assert count == (0,)
+  assert config is not None
+  assert json.loads(config[0]) == V1_CONFIG

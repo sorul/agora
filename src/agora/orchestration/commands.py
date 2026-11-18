@@ -19,7 +19,10 @@ service only orders, validates, deduplicates and records commands.
   `change_topic` validate their payload first (`invalid_payload`, with
   a specific Spanish message), then the runner checks the debate
   (`not_running`, `invalid_recipient`, `invalid_reference`; see
-  `DebateRunner.moderate`).
+  `DebateRunner.moderate`). `set_budget` likewise (`invalid_payload`,
+  see `agora.debate.budget`; then `not_running` for a terminal debate
+  and `budget_below_committed` with the committed amount, see
+  `DebateRunner.set_budget`).
 - Acceptance is returned only after the effect is persisted: `stop` waits
   for the task to record `stopped` (or persists it itself for a debate
   without a task); `pause` waits for `paused` (a debate already `pausing`
@@ -27,7 +30,8 @@ service only orders, validates, deduplicates and records commands.
   verification decisions wait for the run's first persisted status
   change; a moderator message or topic change is acknowledged once its
   row is persisted and announced (and, for a message that cut a turn,
-  once the run is relaunched).
+  once the run is relaunched); a budget change once the new limit is
+  stored (and applied to a live run).
 - Concurrent `resume` commands: the lock applies them one after the
   other, so the first relaunches the task and is acknowledged once
   `running` is persisted; the next finds the task (runner `_runs`
@@ -46,6 +50,7 @@ from collections.abc import Awaitable, Callable
 
 import aiosqlite
 
+from agora.debate.budget import parse_budget
 from agora.debate.commands import CommandRecord, ModeratorCommand
 from agora.debate.errors import (
   DebateNotFoundError,
@@ -74,7 +79,7 @@ REJECTION_MESSAGES: dict[str, str] = {
   'invalid_message': (
     'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
     ' "pause", "resume", "retry_verification", "skip_verification",'
-    ' "moderator_message" o "change_topic".'
+    ' "moderator_message", "change_topic" o "set_budget".'
   ),
   'invalid_payload': 'Los datos de la orden no son válidos.',
   'invalid_recipient': (
@@ -96,6 +101,9 @@ REJECTION_MESSAGES: dict[str, str] = {
   ),
   'not_awaiting_verification': (
     'El debate no está esperando una decisión sobre la verificación.'
+  ),
+  'budget_below_committed': (
+    'El nuevo presupuesto no puede ser inferior al coste ya comprometido.'
   ),
   'stale_command': (
     'La orden no se aplicó: el estado del debate ha cambiado desde que se'
@@ -146,6 +154,8 @@ class ModeratorCommandService:
       code = 'stale_command'
     elif command.type in ('moderator_message', 'change_topic'):
       code, message = await self._moderate(debate_id, command)
+    elif command.type == 'set_budget':
+      code, message = await self._set_budget(debate_id, command)
     else:
       code = await self._apply(debate_id, command)
     record = CommandRecord(
@@ -179,6 +189,21 @@ class ModeratorCommandService:
     )
     try:
       await self._runner.moderate(debate_id, parse(command.payload))
+    except ModeratorInputRejectedError as error:
+      return error.code, error.message
+    except DebateNotFoundError:
+      return 'debate_not_found', None
+    return None, None
+
+  async def _set_budget(
+    self, debate_id: str, command: ModeratorCommand
+  ) -> tuple[str | None, str | None]:
+    """Apply a budget change; same result shape as `_moderate`."""
+    try:
+      amount = parse_budget(command.payload, cap=self._runner.max_budget_eur)
+      await self._runner.set_budget(
+        debate_id, amount, command_id=command.command_id
+      )
     except ModeratorInputRejectedError as error:
       return error.code, error.message
     except DebateNotFoundError:

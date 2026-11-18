@@ -36,6 +36,14 @@ answer without applying the command again.
 `DebateRunner.moderate`); rejections: `invalid_payload`,
 `invalid_recipient`, `invalid_reference`, `not_running`.
 
+`set_budget` (payload `max_cost_eur`: a JSON number, finite, > 0, at
+most 4 decimals, at most `Settings.max_budget_eur`) replaces the cost
+limit in any non-terminal status, announced as `budget.updated` and
+reflected in later snapshots (`costs`, `budget_changes`); it never
+resumes the debate (see `DebateRunner.set_budget`). Rejections:
+`invalid_payload`, `budget_below_committed` (the message states the
+committed amount), `not_running` (terminal debate).
+
 A malformed message with a valid id is rejected with `invalid_message`
 and not recorded. Messages
 without an id keep the legacy behavior: nothing on success, an `error`

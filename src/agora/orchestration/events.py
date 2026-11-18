@@ -43,7 +43,14 @@ Event types and payload fields:
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
   `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
   `estimated_eur` (estimated, incomplete or pending calls) as decimal
-  strings, plus `has_incomplete` (bool).
+  strings, plus `has_incomplete` (bool). `max_cost_eur` is the live
+  limit, so it reflects a `set_budget` applied during the run.
+- `budget.updated`: the moderator changed the cost limit (`set_budget`):
+  `max_cost_eur` (new), `previous_eur`, `committed_eur` (ledger total,
+  or the live guard's spent plus reserved when higher) and
+  `remaining_eur` (`max_cost_eur - committed_eur`, never negative) as
+  decimal strings, plus `command_id` (or `None`). The status does not
+  change.
 - `error`: `code`, `message` (Spanish).
 
 Connection-only messages (`ConnectionMessageType`) are sent by the
@@ -75,6 +82,7 @@ EventType = Literal[
   'intervention.completed',
   'intervention.cancelled',
   'cost.updated',
+  'budget.updated',
   'error',
 ]
 
