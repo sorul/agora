@@ -254,7 +254,7 @@ async def test_v7_adds_party_color_to_v6_database(tmp_path: Path) -> None:
   finally:
     await conn.close()
 
-  assert user_version == (7,)
+  assert user_version == (len(MIGRATIONS),)
   assert legacy is not None
   assert legacy.color is None
   assert legacy.catalog_order == 0

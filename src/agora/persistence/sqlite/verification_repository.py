@@ -1,0 +1,317 @@
+"""SQLite implementation of the `VerificationRepository` port.
+
+A round is saved in one transaction: its state row is upserted, its
+previous claims (and, by cascade, their evidence) are deleted and the new
+claims, verdict columns and evidence rows are inserted, so re-saving a
+round is idempotent and a failure leaves the earlier state intact.
+"""
+
+import sqlite3
+from collections.abc import Sequence
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+import aiosqlite
+from pydantic import TypeAdapter
+
+from agora.debate.errors import DebateNotFoundError
+from agora.verification.models import (
+  CachedVerdict,
+  Claim,
+  ClaimKind,
+  ClaimVerdict,
+  EvidenceRef,
+  EvidenceRelation,
+  RoundVerification,
+  RoundVerificationStatus,
+  Uncertainty,
+  VerificationStatus,
+  VerifiedClaim,
+)
+
+_EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])
+
+_ROUND_COLUMNS = (
+  'debate_id, round_number, status, model, error, claim_count, cost_eur, '
+  'started_at, completed_at'
+)
+_CLAIM_COLUMNS = (
+  'id, debate_id, round_number, position, intervention_id, speaker_id, '
+  'party_id, target_party_id, kind, quote, text, status, explanation, '
+  'uncertainty, model, cache_key, from_cache, verified_at'
+)
+_EVIDENCE_COLUMNS = (
+  'claim_id, position, marker, document_id, chunk_id, filename, party_id, '
+  'excerpt, relation'
+)
+
+
+class SqliteVerificationRepository:
+  """Stores fact-check rounds, claims, verdicts, evidence and the cache."""
+
+  def __init__(self, conn: aiosqlite.Connection) -> None:
+    self._conn = conn
+
+  async def upsert_round(self, verification: RoundVerification) -> None:
+    try:
+      await self._upsert_round(verification)
+    except sqlite3.IntegrityError as error:
+      await self._conn.rollback()
+      raise DebateNotFoundError(verification.debate_id) from error
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+
+  async def save_round(
+    self,
+    verification: RoundVerification,
+    claims: Sequence[Claim],
+    verdicts: Sequence[ClaimVerdict],
+  ) -> None:
+    _check_round(verification, claims, verdicts)
+    by_claim = {v.claim_id: v for v in verdicts}
+    try:
+      await self._upsert_round(verification)
+      await self._conn.execute(
+        'DELETE FROM claims WHERE debate_id = ? AND round_number = ?',
+        (verification.debate_id, verification.round_number),
+      )
+      await self._conn.executemany(
+        f'INSERT INTO claims ({_CLAIM_COLUMNS})'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          _claim_row(position, claim, by_claim.get(claim.id))
+          for position, claim in enumerate(claims)
+        ],
+      )
+      await self._conn.executemany(
+        f'INSERT INTO claim_evidence ({_EVIDENCE_COLUMNS})'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          (
+            verdict.claim_id,
+            position,
+            e.marker,
+            e.document_id,
+            e.chunk_id,
+            e.filename,
+            e.party_id,
+            e.excerpt,
+            e.relation.value,
+          )
+          for verdict in verdicts
+          for position, e in enumerate(verdict.evidence)
+        ],
+      )
+    except sqlite3.IntegrityError as error:
+      await self._conn.rollback()
+      if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
+        raise DebateNotFoundError(verification.debate_id) from error
+      raise
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+
+  async def get_round(
+    self, debate_id: str, round_number: int
+  ) -> RoundVerification | None:
+    async with self._conn.execute(
+      f'SELECT {_ROUND_COLUMNS} FROM round_verifications'
+      ' WHERE debate_id = ? AND round_number = ?',
+      (debate_id, round_number),
+    ) as cursor:
+      row = await cursor.fetchone()
+    return None if row is None else _to_round(row)
+
+  async def list_rounds(self, debate_id: str) -> list[RoundVerification]:
+    async with self._conn.execute(
+      f'SELECT {_ROUND_COLUMNS} FROM round_verifications'
+      ' WHERE debate_id = ? ORDER BY round_number',
+      (debate_id,),
+    ) as cursor:
+      rows = await cursor.fetchall()
+    return [_to_round(row) for row in rows]
+
+  async def list_claims(
+    self, debate_id: str, *, round_number: int | None = None
+  ) -> list[VerifiedClaim]:
+    query = f'SELECT {_CLAIM_COLUMNS} FROM claims WHERE debate_id = ?'
+    params: list[Any] = [debate_id]
+    if round_number is not None:
+      query += ' AND round_number = ?'
+      params.append(round_number)
+    query += ' ORDER BY round_number, position'
+    async with self._conn.execute(query, params) as cursor:
+      rows = list(await cursor.fetchall())
+    evidence = await self._evidence([row[0] for row in rows])
+    return [_to_verified(row, evidence.get(row[0], ())) for row in rows]
+
+  async def get_cached(self, cache_key: str) -> CachedVerdict | None:
+    async with self._conn.execute(
+      'SELECT cache_key, status, explanation, uncertainty, evidence, model,'
+      ' created_at FROM verification_cache WHERE cache_key = ?',
+      (cache_key,),
+    ) as cursor:
+      row = await cursor.fetchone()
+    if row is None:
+      return None
+    return CachedVerdict(
+      cache_key=row[0],
+      status=VerificationStatus(row[1]),
+      explanation=row[2],
+      uncertainty=Uncertainty(row[3]),
+      evidence=_EVIDENCE.validate_json(row[4]),
+      model=row[5],
+      created_at=datetime.fromisoformat(row[6]),
+    )
+
+  async def put_cached(self, entry: CachedVerdict) -> None:
+    await self._conn.execute(
+      'INSERT OR REPLACE INTO verification_cache (cache_key, status,'
+      ' explanation, uncertainty, evidence, model, created_at)'
+      ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+      (
+        entry.cache_key,
+        entry.status.value,
+        entry.explanation,
+        entry.uncertainty.value,
+        _EVIDENCE.dump_json(entry.evidence).decode(),
+        entry.model,
+        entry.created_at.isoformat(),
+      ),
+    )
+    await self._conn.commit()
+
+  async def _upsert_round(self, verification: RoundVerification) -> None:
+    await self._conn.execute(
+      f'INSERT OR REPLACE INTO round_verifications ({_ROUND_COLUMNS})'
+      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      (
+        verification.debate_id,
+        verification.round_number,
+        verification.status.value,
+        verification.model,
+        verification.error,
+        verification.claim_count,
+        None if verification.cost_eur is None else str(verification.cost_eur),
+        verification.started_at.isoformat(),
+        None
+        if verification.completed_at is None
+        else verification.completed_at.isoformat(),
+      ),
+    )
+
+  async def _evidence(
+    self, claim_ids: list[str]
+  ) -> dict[str, tuple[EvidenceRef, ...]]:
+    if not claim_ids:
+      return {}
+    placeholders = ', '.join('?' for _ in claim_ids)
+    async with self._conn.execute(
+      f'SELECT {_EVIDENCE_COLUMNS} FROM claim_evidence'
+      f' WHERE claim_id IN ({placeholders}) ORDER BY claim_id, position',
+      claim_ids,
+    ) as cursor:
+      rows = await cursor.fetchall()
+    grouped: dict[str, list[EvidenceRef]] = {}
+    for row in rows:
+      grouped.setdefault(row[0], []).append(
+        EvidenceRef(
+          marker=row[2],
+          document_id=row[3],
+          chunk_id=row[4],
+          filename=row[5],
+          party_id=row[6],
+          excerpt=row[7],
+          relation=EvidenceRelation(row[8]),
+        )
+      )
+    return {claim_id: tuple(refs) for claim_id, refs in grouped.items()}
+
+
+def _check_round(
+  verification: RoundVerification,
+  claims: Sequence[Claim],
+  verdicts: Sequence[ClaimVerdict],
+) -> None:
+  key = (verification.debate_id, verification.round_number)
+  if any((c.debate_id, c.round_number) != key for c in claims):
+    raise ValueError('every claim must belong to the saved round')
+  ids = {c.id for c in claims}
+  if len(ids) != len(claims):
+    raise ValueError('claim ids must be unique')
+  if any(v.claim_id not in ids for v in verdicts):
+    raise ValueError('a verdict references a claim outside the round')
+  if len({v.claim_id for v in verdicts}) != len(verdicts):
+    raise ValueError('at most one verdict per claim')
+
+
+def _claim_row(
+  position: int, claim: Claim, verdict: ClaimVerdict | None
+) -> tuple[Any, ...]:
+  return (
+    claim.id,
+    claim.debate_id,
+    claim.round_number,
+    position,
+    claim.intervention_id,
+    claim.speaker_id,
+    claim.party_id,
+    claim.target_party_id,
+    claim.kind.value,
+    claim.quote,
+    claim.text,
+    None if verdict is None else verdict.status.value,
+    None if verdict is None else verdict.explanation,
+    None if verdict is None else verdict.uncertainty.value,
+    None if verdict is None else verdict.model,
+    None if verdict is None else verdict.cache_key,
+    0 if verdict is None else int(verdict.from_cache),
+    None if verdict is None else verdict.verified_at.isoformat(),
+  )
+
+
+def _to_round(row: Any) -> RoundVerification:
+  return RoundVerification(
+    debate_id=row[0],
+    round_number=row[1],
+    status=RoundVerificationStatus(row[2]),
+    model=row[3],
+    error=row[4],
+    claim_count=row[5],
+    cost_eur=None if row[6] is None else Decimal(row[6]),
+    started_at=datetime.fromisoformat(row[7]),
+    completed_at=None if row[8] is None else datetime.fromisoformat(row[8]),
+  )
+
+
+def _to_verified(row: Any, evidence: tuple[EvidenceRef, ...]) -> VerifiedClaim:
+  claim = Claim(
+    id=row[0],
+    debate_id=row[1],
+    round_number=row[2],
+    intervention_id=row[4],
+    speaker_id=row[5],
+    party_id=row[6],
+    target_party_id=row[7],
+    kind=ClaimKind(row[8]),
+    quote=row[9],
+    text=row[10],
+  )
+  if row[11] is None:
+    return VerifiedClaim(claim=claim)
+  verdict = ClaimVerdict(
+    claim_id=claim.id,
+    status=VerificationStatus(row[11]),
+    explanation=row[12],
+    uncertainty=Uncertainty(row[13]),
+    evidence=evidence,
+    model=row[14],
+    cache_key=row[15],
+    from_cache=bool(row[16]),
+    verified_at=datetime.fromisoformat(row[17]),
+  )
+  return VerifiedClaim(claim=claim, verdict=verdict)

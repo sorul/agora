@@ -206,4 +206,69 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE parties
     ADD COLUMN catalog_order INTEGER NOT NULL DEFAULT 0;
   """,
+  # 8: Phase 3 fact-checking. One state row per verified round, the
+  # claims extracted from its interventions with their verdict columns
+  # (NULL while unverified), the evidence passages each verdict relies on
+  # (`document_id` is not a foreign key, like citations) and a cache of
+  # verifier outcomes keyed by claim, model, prompt and evidence.
+  """
+  CREATE TABLE round_verifications (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    round_number INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    model TEXT,
+    error TEXT,
+    claim_count INTEGER NOT NULL DEFAULT 0,
+    cost_eur TEXT,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    PRIMARY KEY (debate_id, round_number)
+  );
+
+  CREATE TABLE claims (
+    id TEXT PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    round_number INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    speaker_id TEXT NOT NULL,
+    party_id TEXT,
+    target_party_id TEXT,
+    kind TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT,
+    explanation TEXT,
+    uncertainty TEXT,
+    model TEXT,
+    cache_key TEXT,
+    from_cache INTEGER NOT NULL DEFAULT 0,
+    verified_at TEXT,
+    UNIQUE (debate_id, round_number, position)
+  );
+
+  CREATE TABLE claim_evidence (
+    claim_id TEXT NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    marker TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    party_id TEXT,
+    excerpt TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    PRIMARY KEY (claim_id, position)
+  );
+
+  CREATE TABLE verification_cache (
+    cache_key TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    uncertainty TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  """,
 )
