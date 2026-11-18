@@ -14,7 +14,9 @@ from agora.personas.errors import (
 )
 from agora.personas.models import Participant, Party, Spokesperson
 
-_PARTY_COLUMNS = 'id, name, acronym, description, is_fictional'
+_PARTY_COLUMNS = (
+  'id, name, acronym, description, is_fictional, color, catalog_order'
+)
 _SPOKESPERSON_COLUMNS = (
   'id, party_id, display_name, communication_style, rhetorical_traits, model'
 )
@@ -29,16 +31,20 @@ class SqlitePersonaRepository:
   async def upsert_party(self, party: Party) -> None:
     try:
       await self._conn.execute(
-        f'INSERT INTO parties ({_PARTY_COLUMNS}) VALUES (?, ?, ?, ?, ?)'
+        f'INSERT INTO parties ({_PARTY_COLUMNS})'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?)'
         ' ON CONFLICT (id) DO UPDATE SET name = excluded.name,'
         ' acronym = excluded.acronym, description = excluded.description,'
-        ' is_fictional = excluded.is_fictional',
+        ' is_fictional = excluded.is_fictional, color = excluded.color,'
+        ' catalog_order = excluded.catalog_order',
         (
           party.id,
           party.name,
           party.acronym,
           party.description,
           int(party.is_fictional),
+          party.color,
+          party.catalog_order,
         ),
       )
     except sqlite3.IntegrityError as error:
@@ -81,9 +87,16 @@ class SqlitePersonaRepository:
       ) from error
     await self._conn.commit()
 
-  async def list_parties(self) -> list[Party]:
+  async def list_parties(
+    self, *, is_fictional: bool | None = None
+  ) -> list[Party]:
+    where, params = '', tuple[int, ...]()
+    if is_fictional is not None:
+      where, params = ' WHERE is_fictional = ?', (int(is_fictional),)
     async with self._conn.execute(
-      f'SELECT {_PARTY_COLUMNS} FROM parties ORDER BY name, id'
+      f'SELECT {_PARTY_COLUMNS} FROM parties{where}'
+      ' ORDER BY catalog_order, name, id',
+      params,
     ) as cursor:
       rows = await cursor.fetchall()
     return [_to_party(row) for row in rows]
@@ -125,6 +138,8 @@ def _to_party(row: sqlite3.Row | tuple[Any, ...]) -> Party:
     acronym=row[2],
     description=row[3],
     is_fictional=bool(row[4]),
+    color=row[5],
+    catalog_order=row[6],
   )
 
 

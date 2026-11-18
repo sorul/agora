@@ -48,10 +48,18 @@ class SpokespersonOut(_Out):
   rhetorical_traits: list[str]
 
 
+NEUTRAL_PARTY_COLOR = '#6B7280'
+"""Shown for parties stored before colors existed."""
+
+
 class PartyOut(_Out):
+  """A party and its spokesperson. `acronym` is the `@` mention handle;
+  `color` is application-defined `#RRGGBB` (not official branding)."""
+
   id: str
   name: str
   acronym: str
+  color: str
   description: str
   is_fictional: bool
   spokesperson: SpokespersonOut
@@ -63,6 +71,7 @@ class PartyOut(_Out):
       id=party.id,
       name=party.name,
       acronym=party.acronym,
+      color=party.color or NEUTRAL_PARTY_COLOR,
       description=party.description,
       is_fictional=party.is_fictional,
       spokesperson=SpokespersonOut(

@@ -13,6 +13,7 @@ def make_settings(tmp_path: Path, delay: float = 0.0) -> Settings:
     _env_file=None,
     data_dir=tmp_path / 'data',
     fake_stream_delay_seconds=delay,
+    persona_catalog='fictional',
   )
 
 

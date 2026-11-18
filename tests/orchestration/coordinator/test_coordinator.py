@@ -80,6 +80,29 @@ def test_mention_gives_the_addressee_priority() -> None:
   ]
 
 
+def test_real_handles_route_replies_within_the_debate() -> None:
+  state = CoordinatorState(
+    participants=(
+      ParticipantRef(party_id='psoe', acronym='PSOE'),
+      ParticipantRef(party_id='pp', acronym='PP'),
+      ParticipantRef(party_id='democracia21', acronym='D21'),
+    ),
+    round_number=1,
+    max_interventions_per_round=10,
+  )
+
+  turns, _, _ = run_round(
+    state, {'psoe': ['Pregunto a @VOX y a @D21, y también a @SALF.']}
+  )
+
+  # VOX and SALF are not in this debate, so only D21 owes a reply.
+  assert turns == [
+    ('psoe', 'opening'),
+    ('democracia21', 'pending_reply'),
+    ('pp', 'opening'),
+  ]
+
+
 def test_oldest_pending_reply_goes_first() -> None:
   state = new_state('PFN', 'UFS', 'MFC', round_number=2)
   state = apply_intervention(state, 'pfn', '@UFS y @MFC, respondan.')

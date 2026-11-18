@@ -32,13 +32,14 @@ from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.recovery_repository import (
   SqliteRecoveryRepository,
 )
-from agora.personas.seed import seed_fictional_personas
+from agora.personas.seed import seed_personas
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
   """Build the app; the lifespan owns every long-lived resource.
 
-  Startup opens and migrates the database, seeds the fictional personas,
+  Startup opens and migrates the database, seeds the configured persona
+  catalog (never deleting parties of other catalogs),
   opens the LangGraph checkpointer and builds the event bus (with durable
   per-debate sequence numbers), reconciles debates an unexpected
   termination left `running` (they become `interrupted`, see
@@ -58,7 +59,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       database = await open_database(resolved.database_path)
       stack.push_async_callback(database.close)
       await apply_migrations(database)
-      await seed_fictional_personas(SqlitePersonaRepository(database))
+      await seed_personas(
+        SqlitePersonaRepository(database), resolved.persona_catalog
+      )
       write_lock = asyncio.Lock()
       checkpointer = await stack.enter_async_context(
         open_checkpointer(resolved.checkpoints_path)

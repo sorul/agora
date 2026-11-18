@@ -15,11 +15,16 @@ from typing import cast
 import aiosqlite
 from fastapi import Request
 
+from agora.config import Settings
 from agora.knowledge.runtime import KnowledgeRuntime
 
 
 def get_database(request: Request) -> aiosqlite.Connection:
   return cast(aiosqlite.Connection, request.app.state.database)
+
+
+def get_app_settings(request: Request) -> Settings:
+  return cast(Settings, request.app.state.settings)
 
 
 def get_write_lock(request: Request) -> asyncio.Lock:

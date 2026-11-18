@@ -28,6 +28,7 @@ from fastapi import (
 )
 
 from agora.api.dependencies import get_database, get_knowledge
+from agora.api.routes.debates import INACTIVE_PARTY
 from agora.api.schemas import ChunkOut, DocumentIngestOut, DocumentOut
 from agora.knowledge.errors import (
   DocumentNotFoundError,
@@ -118,12 +119,18 @@ async def upload_document(
   if not filename:
     raise _unprocessable(['body', 'file'], 'El archivo no tiene nombre.')
   party_id = (party_id or '').strip() or None
-  if party_id is not None and (
-    await SqlitePersonaRepository(database).get_party(party_id) is None
-  ):
-    raise _unprocessable(
-      ['body', 'party_id'], f'Partido desconocido: {party_id}'
-    )
+  if party_id is not None:
+    # Only this explicit field associates a document with a party; the
+    # filename is never used to infer one.
+    party = await SqlitePersonaRepository(database).get_party(party_id)
+    if party is None:
+      raise _unprocessable(
+        ['body', 'party_id'], f'Partido desconocido: {party_id}'
+      )
+    if not party.in_catalog(knowledge.settings.persona_catalog):
+      raise _unprocessable(
+        ['body', 'party_id'], INACTIVE_PARTY.format(party_id)
+      )
   try:
     format_for_filename(filename)
   except UnsupportedFormatError:

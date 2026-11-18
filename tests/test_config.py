@@ -110,3 +110,17 @@ def test_web_search_cannot_be_enabled() -> None:
 def test_context_budget_must_fit_one_chunk() -> None:
   with pytest.raises(ValueError, match='retrieval_max_context_chars'):
     Settings(_env_file=None, chunk_size=1000, retrieval_max_context_chars=500)
+
+
+def test_persona_catalog_defaults_to_real(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  monkeypatch.delenv('AGORA_PERSONA_CATALOG', raising=False)
+  assert Settings(_env_file=None).persona_catalog == 'real'
+
+  monkeypatch.setenv('AGORA_PERSONA_CATALOG', 'fictional')
+  assert Settings(_env_file=None).persona_catalog == 'fictional'
+
+  monkeypatch.setenv('AGORA_PERSONA_CATALOG', 'imaginary')
+  with pytest.raises(ValueError):
+    Settings(_env_file=None)

@@ -198,4 +198,12 @@ MIGRATIONS: tuple[str, ...] = (
 
   CREATE INDEX idx_retrieval_logs_debate ON retrieval_logs (debate_id);
   """,
+  # 7: Phase 2.1 party identity. Application-defined `#RRGGBB` color
+  # (NULL for parties stored before, shown with a neutral fallback) and
+  # the party's position in its catalog, used to list it.
+  """
+  ALTER TABLE parties ADD COLUMN color TEXT;
+  ALTER TABLE parties
+    ADD COLUMN catalog_order INTEGER NOT NULL DEFAULT 0;
+  """,
 )

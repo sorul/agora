@@ -8,7 +8,11 @@ import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
 
-from agora.api.dependencies import get_database, get_write_lock
+from agora.api.dependencies import (
+  get_app_settings,
+  get_database,
+  get_write_lock,
+)
 from agora.api.queries import load_debate_detail
 from agora.api.schemas import (
   DebateCreateIn,
@@ -16,6 +20,7 @@ from agora.api.schemas import (
   DebateDetailOut,
   DebateOut,
 )
+from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
 from agora.debate.models import Debate, DebateConfig
 from agora.knowledge.models import DocumentStatus
@@ -29,6 +34,7 @@ from agora.personas.errors import PartyNotFoundError
 router = APIRouter(prefix='/api/debates', tags=['debates'])
 
 NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
+INACTIVE_PARTY = 'Partido no disponible en el catálogo activo: {}'
 
 
 def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
@@ -48,7 +54,10 @@ async def create_debate(
   body: DebateCreateIn,
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
   write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
+  settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> DebateOut:
+  """New debates only take parties of the active catalog; stored debates
+  with parties of another catalog stay readable."""
   overrides = body.config.overrides()
   if overrides.get('web_search_enabled'):
     raise _unprocessable(
@@ -70,13 +79,18 @@ async def create_debate(
       ['body', 'config', 'grounding_mode'], NO_INDEXED_DOCUMENTS
     )
   try:
-    await SqlitePersonaRepository(database).list_participants_for(
-      body.party_ids
-    )
+    participants = await SqlitePersonaRepository(
+      database
+    ).list_participants_for(body.party_ids)
   except PartyNotFoundError as error:
     raise _unprocessable(
       ['body', 'party_ids'], f'Partido desconocido: {error}'
     ) from None
+  for participant in participants:
+    if not participant.party.in_catalog(settings.persona_catalog):
+      raise _unprocessable(
+        ['body', 'party_ids'], INACTIVE_PARTY.format(participant.party.id)
+      )
   debate = Debate(
     id=uuid4().hex,
     topic=body.question,

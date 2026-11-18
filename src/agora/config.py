@@ -8,6 +8,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from agora.personas.models import PersonaCatalog
+
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 LLMBackend = Literal['fake', 'litellm']
 # Only local embedders exist; `hashing` is a deterministic dev/test backend.
@@ -26,6 +28,10 @@ class Settings(BaseSettings):
 
   data_dir: Path = Path('data')
   log_level: LogLevel = 'INFO'
+
+  # Parties seeded and offered for new debates. `fictional` is test data;
+  # parties of the other catalog stay stored for historical debates.
+  persona_catalog: PersonaCatalog = 'real'
 
   # LLM. `fake` needs no keys or network; `litellm` reads provider keys
   # (e.g. OPENAI_API_KEY) from the environment itself.

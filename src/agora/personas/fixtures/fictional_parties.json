@@ -6,6 +6,7 @@
         "id": "partido-ficticio-norte",
         "name": "Partido Ficticio del Norte",
         "acronym": "PFN",
+        "color": "#1F6FB2",
         "description": "Partido ficticio de datos de prueba con una orientación genérica hacia la prudencia fiscal y la gestión eficiente de lo público.",
         "is_fictional": true
       },
@@ -22,6 +23,7 @@
         "id": "union-ficticia-sur",
         "name": "Unión Ficticia del Sur",
         "acronym": "UFS",
+        "color": "#C2410C",
         "description": "Partido ficticio de datos de prueba con una orientación genérica hacia el refuerzo de los servicios públicos y la cohesión social.",
         "is_fictional": true
       },
@@ -38,6 +40,7 @@
         "id": "movimiento-ficticio-centro",
         "name": "Movimiento Ficticio del Centro",
         "acronym": "MFC",
+        "color": "#15803D",
         "description": "Partido ficticio de datos de prueba con una orientación genérica hacia el consenso, la reforma institucional y la innovación.",
         "is_fictional": true
       },
@@ -54,6 +57,7 @@
         "id": "alianza-ficticia-litoral",
         "name": "Alianza Ficticia del Litoral",
         "acronym": "AFL",
+        "color": "#7C3AED",
         "description": "Partido ficticio de datos de prueba con una orientación genérica hacia la sostenibilidad ambiental y el equilibrio territorial.",
         "is_fictional": true
       },
