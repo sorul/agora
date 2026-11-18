@@ -6,6 +6,7 @@ import type {
   DebateCreateInput,
   DebateDefaults,
   DocumentIngestOut,
+  DocumentMetadataPatch,
   DocumentOut,
   Party,
   UploadOptions,
@@ -17,17 +18,21 @@ export class ApiError extends Error {
   readonly messages: string[]
   // Id of the existing document a 409 duplicate upload collides with.
   readonly duplicateOf: string | null
+  // Validation message per body field (`loc: ['body', field]`).
+  readonly fieldErrors: Record<string, string>
 
   constructor(
     status: number,
     messages: string[],
     duplicateOf: string | null = null,
+    fieldErrors: Record<string, string> = {},
   ) {
     super(messages.join(' '))
     this.name = 'ApiError'
     this.status = status
     this.messages = messages
     this.duplicateOf = duplicateOf
+    this.fieldErrors = fieldErrors
   }
 }
 
@@ -44,6 +49,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
       response.status,
       errorMessages(response.status, body),
       duplicateOf(body),
+      fieldErrors(body),
     )
   }
   return body as T
@@ -86,6 +92,29 @@ function duplicateOf(body: unknown): string | null {
   return typeof id === 'string' ? id : null
 }
 
+// First message per field of a FastAPI validation error.
+function fieldErrors(body: unknown): Record<string, string> {
+  const detail = detailOf(body)
+  const fields: Record<string, string> = {}
+  if (!Array.isArray(detail)) {
+    return fields
+  }
+  for (const item of detail) {
+    const { loc, msg } = item as { loc?: unknown; msg?: unknown }
+    if (
+      Array.isArray(loc) &&
+      loc.length === 2 &&
+      loc[0] === 'body' &&
+      typeof loc[1] === 'string' &&
+      typeof msg === 'string' &&
+      !(loc[1] in fields)
+    ) {
+      fields[loc[1]] = msg
+    }
+  }
+  return fields
+}
+
 export function listParties(): Promise<Party[]> {
   return request<Party[]>('/api/parties')
 }
@@ -109,13 +138,31 @@ export function listDocuments(): Promise<DocumentOut[]> {
 // The browser sets the multipart boundary, so no content type is given.
 export function uploadDocument(
   file: File,
-  { partyId, sourceType }: UploadOptions = {},
+  { partyId, sourceType, metadata = {} }: UploadOptions = {},
 ): Promise<DocumentIngestOut> {
   const body = new FormData()
   body.append('file', file)
   if (partyId) body.append('party_id', partyId)
   if (sourceType) body.append('source_type', sourceType)
+  for (const [field, value] of Object.entries(metadata)) {
+    const trimmed = value?.trim() ?? ''
+    if (trimmed !== '') body.append(field, trimmed)
+  }
   return request<DocumentIngestOut>('/api/documents', { method: 'POST', body })
+}
+
+export function updateDocumentMetadata(
+  id: string,
+  patch: DocumentMetadataPatch,
+): Promise<DocumentOut> {
+  return request<DocumentOut>(
+    `/api/documents/${encodeURIComponent(id)}/metadata`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+  )
 }
 
 export function reindexDocument(

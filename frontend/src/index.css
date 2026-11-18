@@ -504,3 +504,262 @@ mark.hypothetical {
   color: inherit;
   font-style: italic;
 }
+
+.evidence-kind {
+  font-weight: 400;
+}
+
+/* Independent fact-check per round. Status colors are fixed and differ
+   from every party color; each one pairs with its text label. */
+.verification {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.verification header,
+.finding-head,
+.finding-meta,
+.finding-evidence li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.verification h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.round-check,
+.verdict,
+.relation {
+  padding: 0 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.round-check-failed {
+  color: var(--danger);
+}
+
+.round-check-pending,
+.round-check-paused,
+.round-check-cancelled,
+.round-check-skipped,
+.round-check-not_applicable {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.verification-reason {
+  margin: 0.25rem 0;
+  color: var(--danger);
+}
+
+.findings {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.claim-kind {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.verdict-supported {
+  color: #0f5f63;
+}
+
+.verdict-contradicted {
+  color: #8a2a6b;
+  border-width: 2px;
+}
+
+.verdict-insufficient_evidence,
+.verdict-none {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.verdict-not_verifiable {
+  color: var(--muted);
+  border-style: dotted;
+}
+
+.claim-quote {
+  margin: 0.4rem 0;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.claim-text,
+.claim-target,
+.claim-explanation {
+  margin: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.finding-meta {
+  margin: 0.25rem 0;
+  font-size: 0.85rem;
+}
+
+.finding-evidence ol {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.finding-evidence li {
+  margin-top: 0.4rem;
+}
+
+.finding-evidence .passage-text {
+  flex-basis: 100%;
+}
+
+.toggle {
+  display: block;
+  margin-top: 0.5rem;
+}
+
+/* Phase 3.1: failed verifications wait for the moderator. */
+.attempts ol {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+  font-size: 0.85rem;
+}
+
+.verification-decision {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid #e0a800;
+  background: var(--warning-bg);
+}
+
+.verification-decision p {
+  margin: 0.25rem 0;
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.decision-actions button {
+  margin-top: 0;
+}
+
+/* Phase 3.1: persistent contradictions and temporal warnings. */
+.contradictions {
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.contradictions h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.section-toggle {
+  font: inherit;
+  font-weight: 600;
+}
+
+.contradiction-list {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contradiction {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.finding-ref {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.resolution {
+  padding: 0 0.4rem;
+  border: 1px dashed currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.8rem;
+}
+
+.resolution-corrected {
+  border-style: solid;
+}
+
+.finding-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.finding-flags li {
+  padding: 0 0.4rem;
+  background: var(--warning-bg);
+  border-radius: 0.3rem;
+}
+
+.resolution-marker {
+  display: inline-block;
+  padding: 0 0.3rem;
+  border: 1px solid currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+/* Phase 3.1: document dates and versions. */
+.doc-date-unknown {
+  padding: 0 0.3rem;
+  border: 1px dashed currentColor;
+  border-radius: 0.3rem;
+  font-style: normal;
+}
+
+.doc-versions p {
+  margin: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.doc-warning {
+  padding: 0.25rem 0.5rem;
+  background: var(--warning-bg);
+  font-weight: 600;
+}
+
+.metadata-form {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+input[type='date'] {
+  box-sizing: border-box;
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+}

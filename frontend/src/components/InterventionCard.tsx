@@ -5,14 +5,21 @@ import type {
   GroundingMode,
   InterventionKind,
 } from '../api/types.ts'
-import { EVIDENCE_STATUS_LABELS, KIND_LABELS } from '../debate/labels.ts'
-import type { PassageState } from '../debate/views.ts'
+import {
+  CITATION_VALIDATION_TITLE,
+  EVIDENCE_STATUS_LABELS,
+  KIND_LABELS,
+  MARKER_LABELS,
+} from '../debate/labels.ts'
+import { type PassageState, findingAnchor } from '../debate/views.ts'
 import { partyColorVars } from '../ui/partyColor.ts'
 import { type MentionTarget, tokenizeContent } from '../ui/richText.ts'
 import { CitationList } from './CitationList.tsx'
 import { PartyBadge } from './PartyBadge.tsx'
 
 interface InterventionCardProps {
+  // DOM id, so fact-check findings can link to the card.
+  anchorId?: string
   acronym: string
   partyName: string
   color: string
@@ -33,14 +40,19 @@ interface InterventionCardProps {
   onRequestPassage?: (citation: Citation) => void
   // Debate participants by handle; other `@HANDLE`s stay plain text.
   mentionTargets?: Map<string, MentionTarget>
+  // Claim id by finding reference, to link resolution markers.
+  findingRefs?: Map<string, string>
 }
 
 const NO_TARGETS = new Map<string, MentionTarget>()
+const NO_REFS = new Map<string, string>()
 
 // Mentions keep their `@HANDLE` text; labels keep their own text too.
+// Resolution markers become chips; the raw marker stays in `title`.
 function renderContent(
   content: string,
   targets: Map<string, MentionTarget>,
+  refs: Map<string, string>,
 ): ReactNode[] {
   return tokenizeContent(content, targets).map((token, index) => {
     switch (token.kind) {
@@ -58,6 +70,25 @@ function renderContent(
             {token.text}
           </mark>
         )
+      case 'resolution': {
+        const label = `${MARKER_LABELS[token.resolution]} ${token.ref}`
+        const claimId = refs.get(token.ref)
+        const className = `resolution-marker resolution-marker-${token.resolution}`
+        return claimId === undefined ? (
+          <span key={index} className={className} title={token.text}>
+            {label}
+          </span>
+        ) : (
+          <a
+            key={index}
+            className={className}
+            title={token.text}
+            href={`#${findingAnchor(claimId)}`}
+          >
+            {label}
+          </a>
+        )
+      }
       case 'mention':
         return (
           <abbr
@@ -74,6 +105,7 @@ function renderContent(
 }
 
 export function InterventionCard({
+  anchorId,
   acronym,
   partyName,
   color,
@@ -91,9 +123,11 @@ export function InterventionCard({
   passages = {},
   onRequestPassage = () => {},
   mentionTargets = NO_TARGETS,
+  findingRefs = NO_REFS,
 }: InterventionCardProps) {
   return (
     <article
+      id={anchorId}
       className="intervention"
       aria-busy={streaming}
       style={partyColorVars(color)}
@@ -114,12 +148,14 @@ export function InterventionCard({
           <span className="simulated">Declaración simulada</span>
         )}
         {mode === 'documentary' && evidenceStatus !== null && (
+          // Citation validation, not the independent fact-check.
           <span className={`evidence evidence-${evidenceStatus}`}>
+            <span className="evidence-kind">{`${CITATION_VALIDATION_TITLE}: `}</span>
             {EVIDENCE_STATUS_LABELS[evidenceStatus]}
           </span>
         )}
       </header>
-      <p className="content">{renderContent(content, mentionTargets)}</p>
+      <p className="content">{renderContent(content, mentionTargets, findingRefs)}</p>
       {citations.length > 0 && (
         <CitationList
           citations={citations}

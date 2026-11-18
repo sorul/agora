@@ -18,10 +18,10 @@ import logging
 import os
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path, PurePath
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -34,6 +34,7 @@ from agora.knowledge.errors import (
   ManagedCopyMissingError,
 )
 from agora.knowledge.extraction.detect import format_for_filename
+from agora.knowledge.metadata import metadata_changes
 from agora.knowledge.models import (
   Document,
   DocumentStatus,
@@ -138,8 +139,14 @@ class IngestionService:
     *,
     party_id: str | None,
     source_type: SourceType,
+    metadata: Mapping[str, Any] | None = None,
   ) -> IngestionOutcome:
     """Store and index a document.
+
+    `metadata` holds validated temporal fields to set (see
+    `agora.knowledge.metadata.parse_metadata`); stored metadata is kept
+    otherwise. On an `unchanged` upload they are applied as a metadata
+    edit without re-embedding.
 
     Raises `DocumentTooLargeError` or `UnsupportedFormatError` before
     anything is stored, and `DuplicateDocumentError` when the same bytes
@@ -167,6 +174,9 @@ class IngestionService:
         and existing.source_type == source_type
         and self._is_current(existing)
       ):
+        changes = metadata_changes(existing, metadata or {})
+        if changes:
+          existing = await self._set_metadata(document_id, changes)
         return IngestionOutcome(document=existing, action='unchanged')
       now = self._clock()
       base = Document(
@@ -183,6 +193,11 @@ class IngestionService:
       await asyncio.to_thread(self._store_copy, base, data)
       document = await self._process(base, data)
       await asyncio.to_thread(self._prune_copies, document)
+      if metadata:
+        document = await self._set_metadata(document_id, metadata)
+      else:
+        # The row keeps the metadata stored before this upload.
+        document = await self._reload(document)
       return IngestionOutcome(
         document=document,
         action=_action(document, created=existing is None),
@@ -228,6 +243,20 @@ class IngestionService:
     """Mark documents of other embedding spaces as stale (at startup)."""
     async with self._lock:
       return await self._repo.mark_stale_except(self._embedder.space_id)
+
+  async def _set_metadata(
+    self, document_id: str, values: Mapping[str, Any]
+  ) -> Document:
+    updated = await self._repo.update_metadata(
+      document_id, values, updated_at=self._clock()
+    )
+    if updated is None:
+      raise DocumentNotFoundError(document_id)
+    return updated
+
+  async def _reload(self, document: Document) -> Document:
+    stored = await self._repo.get(document.id)
+    return document if stored is None else stored
 
   def _is_current(self, document: Document) -> bool:
     return (

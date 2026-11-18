@@ -5,6 +5,15 @@ from datetime import datetime
 import aiosqlite
 
 from agora.debate.models import DebateStatus, RoundStatus
+from agora.verification.models import RoundVerificationStatus
+
+_UNSETTLED = frozenset(
+  {
+    RoundVerificationStatus.PENDING.value,
+    RoundVerificationStatus.FAILED.value,
+    RoundVerificationStatus.PAUSED.value,
+  }
+)
 
 
 class SqliteRecoveryRepository:
@@ -29,17 +38,44 @@ class SqliteRecoveryRepository:
       row = await cursor.fetchone()
     return 0 if row is None else int(row[0])
 
+  async def unsettled_verification_round(self, debate_id: str) -> int | None:
+    async with self._conn.execute(
+      'SELECT number, status FROM rounds WHERE debate_id = ?'
+      ' ORDER BY number DESC',
+      (debate_id,),
+    ) as cursor:
+      rounds = list(await cursor.fetchall())
+    if not rounds or rounds[0][1] != RoundStatus.COMPLETED.value:
+      return None
+    if any(row[1] == RoundStatus.RUNNING.value for row in rounds):
+      return None
+    number = int(rounds[0][0])
+    async with self._conn.execute(
+      'SELECT status FROM round_verifications'
+      ' WHERE debate_id = ? AND round_number = ?',
+      (debate_id, number),
+    ) as cursor:
+      row = await cursor.fetchone()
+    if row is None or row[0] not in _UNSETTLED:
+      return None
+    return number
+
   async def mark_interrupted(
-    self, debate_id: str, *, reason: str, ended_at: datetime
+    self,
+    debate_id: str,
+    *,
+    reason: str,
+    ended_at: datetime,
+    status: DebateStatus = DebateStatus.INTERRUPTED,
   ) -> bool:
     # sqlite3 opens one implicit transaction before the first UPDATE; the
-    # three updates commit (or roll back) together.
+    # updates commit (or roll back) together.
     try:
       cursor = await self._conn.execute(
         'UPDATE debates SET status = ?, status_reason = ?'
         ' WHERE id = ? AND status = ?',
         (
-          DebateStatus.INTERRUPTED.value,
+          status.value,
           reason,
           debate_id,
           DebateStatus.RUNNING.value,
@@ -62,6 +98,19 @@ class SqliteRecoveryRepository:
         "UPDATE cost_records SET accounting_status = 'incomplete',"
         " estimated = 1 WHERE debate_id = ? AND accounting_status = 'pending'",
         (debate_id,),
+      )
+      # A verification cut off by the crash is never resumed.
+      await self._conn.execute(
+        "UPDATE round_verifications SET status = 'failed',"
+        " error = 'interrupted', completed_at = ?"
+        " WHERE debate_id = ? AND status = 'pending'",
+        (ended_at.isoformat(), debate_id),
+      )
+      await self._conn.execute(
+        "UPDATE verification_attempts SET status = 'failed',"
+        " error = 'interrupted', completed_at = ?"
+        " WHERE debate_id = ? AND status = 'pending'",
+        (ended_at.isoformat(), debate_id),
       )
     except BaseException:
       await self._conn.rollback()

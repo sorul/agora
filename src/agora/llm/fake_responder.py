@@ -18,6 +18,18 @@ a marker that was not provided. When no listed passage belongs to the
 speaker's party (`partido: <agent_acronym>`) it says that no
 documentation of its party was found. With an empty block it cites
 nothing and marks its claim `[sin verificar]`.
+
+When the prompt's «Verificación independiente» section lists open own
+contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
+Contradicha:` lines), the answer starts by rectifying them explicitly:
+one `[RECTIFICO V-xxxxxx]` marker per listed reference, then a fixed
+rectification sentence. Prompts without such a line get exactly the
+output they got before. The fake fact-checker never answers
+`contradicted`, so this only happens with scripted verdicts.
+
+Fact-checker requests (`purpose` `claim_extraction` or `fact_check`) are
+answered by `FactCheckResponder` with deterministic JSON and do not count
+as debate calls.
 """
 
 import hashlib
@@ -25,6 +37,7 @@ import math
 import re
 from decimal import Decimal
 
+from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES, FactCheckResponder
 from agora.llm.ports import LLMRequest
 
 _MENTION = re.compile(r'(?<![\w@])@([A-Z][A-Z0-9]{1,9})(?!\w)')
@@ -36,6 +49,14 @@ _LISTED_PARTY = re.compile(r'^\[F\d+\] \(.*partido: ([^,)]+)\)', re.MULTILINE)
 _NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
 _HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80
+_OWN_CONTRADICTED = re.compile(
+  r'^- \[(V-[0-9a-f]{6,64})\] Tu afirmación \(ronda \d+\) — Contradicha:',
+  re.M,
+)
+_RECTIFICATION = (
+  'Rectifico: la verificación independiente contradice una afirmación mía '
+  'anterior y no la mantengo.'
+)
 
 _OPENERS = (
   'Gracias por la pregunta.',
@@ -75,8 +96,12 @@ class SpanishDebateResponder:
   def __init__(self, *, words_to_tokens: Decimal = Decimal('1.6')) -> None:
     self._factor = words_to_tokens
     self._calls = 0
+    self._fact_check = FactCheckResponder()
 
   def __call__(self, request: LLMRequest) -> str:
+    if request.metadata.get('purpose') in FACT_CHECK_PURPOSES:
+      # Answered apart so fact-checking never shifts the debate output.
+      return self._fact_check(request)
     self._calls += 1
     seed = self._seed(request)
     sentences = [_OPENERS[seed % len(_OPENERS)]]
@@ -98,6 +123,10 @@ class SpanishDebateResponder:
       body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
       sentences.append(f'{_HYPOTHETICAL} {body}' if offset == 0 else body)
     sentences.append(_CLOSERS[(seed // 11) % len(_CLOSERS)])
+    refs = _OWN_CONTRADICTED.findall(request.messages[-1].content)
+    if refs:
+      markers = ' '.join(f'[RECTIFICO {ref}]' for ref in dict.fromkeys(refs))
+      sentences.insert(0, f'{markers} {_RECTIFICATION}')
     words = ' '.join(sentences).split()
     return ' '.join(words[: self._max_words(request)])
 

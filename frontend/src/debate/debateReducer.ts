@@ -7,6 +7,13 @@
 // - `intervention.completed` replaces the live text with the persisted
 //   intervention.
 // - A snapshot or a status change clears the latest error.
+// - `round.verified` upserts the round's verification by round number;
+//   replays and older events are dropped by the `seq` cursor.
+// - `claim.resolved` updates the matching finding by claim id; applying
+//   it twice gives the same state.
+// - A verification decision (retry / skip) sent by the moderator stays
+//   pending until the server answers with a status change, an error or a
+//   snapshot, so it cannot be sent twice.
 
 import type {
   Costs,
@@ -14,8 +21,13 @@ import type {
   Intervention,
   Party,
   Round,
+  RoundVerification,
 } from '../api/types.ts'
-import type { LiveInterventionPayload, ServerEvent } from './protocol.ts'
+import type {
+  LiveInterventionPayload,
+  ServerEvent,
+  VerificationDecision,
+} from './protocol.ts'
 
 export type LiveIntervention = LiveInterventionPayload
 
@@ -29,17 +41,22 @@ export interface DebateState {
   interventions: Intervention[]
   live: Record<string, LiveIntervention>
   costs: Costs | null
+  // Independent fact-check per round, ordered by round number.
+  verifications: RoundVerification[]
   // Spanish explanation of the latest status change, when the server sent one.
   statusMessage: string | null
   // Latest server or client error. Cleared by `dismissError`, by the next
   // snapshot and by the next status change (see `alerts.ts`).
   error: { code: string; message: string } | null
+  // Decision written to the socket and not answered yet.
+  decisionPending: VerificationDecision | null
 }
 
 export type DebateAction =
   | { type: 'event'; event: ServerEvent }
   | { type: 'error'; code: string; message: string }
   | { type: 'dismissError' }
+  | { type: 'decisionSent'; decision: VerificationDecision }
 
 export const initialDebateState: DebateState = {
   cursor: null,
@@ -50,8 +67,10 @@ export const initialDebateState: DebateState = {
   interventions: [],
   live: {},
   costs: null,
+  verifications: [],
   statusMessage: null,
   error: null,
+  decisionPending: null,
 }
 
 export function debateReducer(
@@ -59,14 +78,22 @@ export function debateReducer(
   action: DebateAction,
 ): DebateState {
   if (action.type === 'error') {
-    return { ...state, error: { code: action.code, message: action.message } }
+    return {
+      ...state,
+      error: { code: action.code, message: action.message },
+      decisionPending: null,
+    }
+  }
+  if (action.type === 'decisionSent') {
+    return { ...state, decisionPending: action.decision }
   }
   if (action.type === 'dismissError') {
     return state.error === null ? state : { ...state, error: null }
   }
   const { event } = action
   if (event.type === 'error') {
-    return { ...state, error: event.payload }
+    const { code, message } = event.payload
+    return { ...state, error: { code, message }, decisionPending: null }
   }
   if (event.type === 'debate.snapshot') {
     return fromSnapshot(event.payload, event.seq)
@@ -92,6 +119,8 @@ function fromSnapshot(
     interventions: sortInterventions(payload.interventions),
     live: live === null ? {} : { [live.intervention_id]: live },
     costs: payload.costs,
+    // Absent in payloads from servers older than Phase 3.
+    verifications: sortVerifications(payload.verifications ?? []),
   }
 }
 
@@ -111,6 +140,7 @@ function applyLive(
         statusMessage: message,
         // The debate moved on, so an earlier command error is stale.
         error: null,
+        decisionPending: null,
       }
     }
     case 'round.started': {
@@ -180,6 +210,44 @@ function applyLive(
       const id = event.intervention_id
       return id === null ? state : { ...state, live: without(state.live, id) }
     }
+    case 'round.verified': {
+      const value = event.payload
+      return {
+        ...state,
+        verifications: sortVerifications([
+          ...state.verifications.filter(
+            (v) => v.round_number !== value.round_number,
+          ),
+          value,
+        ]),
+      }
+    }
+    case 'claim.resolved': {
+      const value = event.payload
+      const known = state.verifications.some((v) =>
+        v.findings.some((f) => f.claim_id === value.claim_id),
+      )
+      if (!known) {
+        return state
+      }
+      return {
+        ...state,
+        verifications: state.verifications.map((v) => ({
+          ...v,
+          findings: v.findings.map((f) =>
+            f.claim_id === value.claim_id
+              ? {
+                  ...f,
+                  resolution: value.resolution,
+                  resolved_by_intervention_id:
+                    value.resolved_by_intervention_id,
+                  resolved_at: value.resolved_at,
+                }
+              : f,
+          ),
+        })),
+      }
+    }
     case 'cost.updated':
       return { ...state, costs: event.payload }
   }
@@ -208,4 +276,8 @@ function sortInterventions(values: Intervention[]): Intervention[] {
   return [...values].sort(
     (a, b) => a.round_number - b.round_number || a.sequence - b.sequence,
   )
+}
+
+function sortVerifications(values: RoundVerification[]): RoundVerification[] {
+  return [...values].sort((a, b) => a.round_number - b.round_number)
 }

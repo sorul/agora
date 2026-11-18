@@ -20,6 +20,7 @@ from agora.persistence.sqlite.document_repository import (
 )
 
 T0 = datetime(2026, 6, 1, 10, 0, tzinfo=UTC)
+T_EDIT = datetime(2026, 6, 2, tzinfo=UTC)
 
 
 def make_document(filename: str, **overrides: object) -> Document:
@@ -166,3 +167,42 @@ async def test_documents_survive_restart(tmp_path: Path) -> None:
     await reopened.close()
 
   assert loaded == document
+
+
+async def test_metadata_is_only_written_by_update_metadata(
+  repository: SqliteDocumentRepository,
+) -> None:
+  document = make_document('programa.pdf', publication_date='2023-05-10')
+  await repository.save(document)
+
+  updated = await repository.update_metadata(
+    document.id,
+    {'document_version': 'v2', 'source_title': 'Programa'},
+    updated_at=T_EDIT,
+  )
+  # A later ingestion save (fresh object, no metadata) keeps it.
+  await repository.save(make_document('programa.pdf', chunk_count=31))
+  stored = await repository.get(document.id)
+  cleared = await repository.update_metadata(
+    document.id, {'publication_date': None}, updated_at=T_EDIT
+  )
+  missing = await repository.update_metadata(
+    'doc-missing', {'document_version': 'v1'}, updated_at=T_EDIT
+  )
+
+  assert updated is not None
+  assert updated.publication_date is not None
+  assert updated.publication_date.isoformat() == '2023-05-10'
+  assert updated.metadata_updated_at == T_EDIT
+  assert stored is not None
+  assert stored.chunk_count == 31
+  assert stored.document_version == 'v2'
+  assert stored.source_key == 'programa'
+  assert cleared is not None
+  assert cleared.publication_date is None
+  assert cleared.document_version == 'v2'
+  assert missing is None
+  with pytest.raises(ValueError):
+    await repository.update_metadata(
+      document.id, {'filename': 'x.pdf'}, updated_at=T_EDIT
+    )

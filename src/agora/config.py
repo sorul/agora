@@ -34,6 +34,11 @@ class Settings(BaseSettings):
   llm_timeout_seconds: Annotated[float, Field(gt=0)] = 60.0
   llm_temperature: Annotated[float, Field(ge=0, le=2)] | None = 0.7
   fake_stream_delay_seconds: Annotated[float, Field(ge=0)] = 0.0
+  # Model of the independent fact-checker; `None` uses `default_model`.
+  fact_check_model: str | None = None
+  # Wall-clock limit of one round verification (every call included); a
+  # verification that exceeds it fails with error `timeout`.
+  fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0
 
   # Billing. The USD->EUR rate is an approximate, manually maintained value;
   # override it with AGORA_USD_TO_EUR_RATE.
@@ -83,6 +88,11 @@ class Settings(BaseSettings):
     if self.web_search_enabled:
       raise ValueError('web search is not implemented in this phase')
     return self
+
+  @property
+  def resolved_fact_check_model(self) -> str:
+    """The fact-checker model, falling back to `default_model`."""
+    return self.fact_check_model or self.default_model
 
   @property
   def database_path(self) -> Path:

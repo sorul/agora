@@ -8,6 +8,9 @@ from agora.debate.models import DebateStatus
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.document_repository import (
+  SqliteDocumentRepository,
+)
 from agora.persistence.sqlite.migrations import MIGRATIONS
 from agora.persistence.sqlite.persona_repository import (
   SqlitePersonaRepository,
@@ -254,7 +257,7 @@ async def test_v7_adds_party_color_to_v6_database(tmp_path: Path) -> None:
   finally:
     await conn.close()
 
-  assert user_version == (7,)
+  assert user_version == (len(MIGRATIONS),)
   assert legacy is not None
   assert legacy.color is None
   assert legacy.catalog_order == 0
@@ -271,3 +274,46 @@ async def test_fresh_database_has_party_color_column(tmp_path: Path) -> None:
 
   assert columns['color'][3] == 0  # nullable for legacy rows
   assert 'catalog_order' in columns
+
+
+async def test_v11_keeps_historical_documents_and_claims_unknown(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:10], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO documents (id, filename, party_id, source_type, format,'
+    ' content_hash, status, chunk_count, embedding_space, ingested_at,'
+    " updated_at) VALUES ('doc-1', 'programa.pdf', NULL, 'reference',"
+    f" 'pdf', '{'a' * 64}', 'indexed', 3, 'space',"
+    " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    legacy = await SqliteDocumentRepository(conn).get('doc-1')
+    columns = {}
+    for table in ('claims', 'claim_evidence', 'verification_cache'):
+      async with conn.execute(f'PRAGMA table_info({table})') as cursor:
+        columns[table] = {row[1]: row for row in await cursor.fetchall()}
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert legacy is not None
+  assert legacy.chunk_count == 3
+  assert legacy.publication_date is None
+  assert legacy.effective_date is None
+  assert legacy.document_version is None
+  assert legacy.source_title is None
+  assert legacy.metadata_updated_at is None
+  assert columns['claims']['flags'][4] == "'[]'"
+  assert columns['claim_evidence']['publication_date'][3] == 0
+  assert 'document_version' in columns['claim_evidence']
+  assert 'flags' in columns['verification_cache']

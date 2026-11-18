@@ -11,9 +11,12 @@ growing across server restarts, so the snapshot cursor after a restart
 is greater than or equal to every `seq` sent before it. Replies to this
 connection only (errors about client messages) carry `seq: null`.
 
-Client messages are JSON objects: `{"type": "start"}` or
-`{"type": "stop"}`. Disconnecting only unsubscribes; the debate keeps
-running.
+Client messages are JSON objects whose `type` is `start`, `stop`,
+`retry_verification` or `skip_verification`. The last two are the
+moderator's decision on an `awaiting_verification` debate (retry the
+failed round verification, or continue without it); in any other status
+they answer `not_awaiting_verification`. Disconnecting only unsubscribes;
+the debate keeps running.
 """
 
 import asyncio
@@ -29,6 +32,7 @@ from agora.debate.errors import DebateNotFoundError
 from agora.orchestration.event_bus import EventBus, Subscription
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
+  DebateNotAwaitingVerificationError,
   DebateNotStartableError,
   DebateRunner,
 )
@@ -44,12 +48,17 @@ Send = Callable[[dict[str, Any]], Awaitable[None]]
 _ERRORS = {
   'debate_not_found': 'El debate no existe.',
   'invalid_message': (
-    'Mensaje no válido: se espera JSON con "type" igual a "start" o "stop".'
+    'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
+    ' "retry_verification" o "skip_verification".'
   ),
   'already_running': 'El debate ya está en marcha.',
   'not_startable': 'Solo se puede iniciar un debate recién creado.',
   'not_running': 'El debate no está en marcha.',
+  'not_awaiting_verification': (
+    'El debate no está esperando una decisión sobre la verificación.'
+  ),
 }
+_COMMANDS = ('start', 'stop', 'retry_verification', 'skip_verification')
 
 
 def _envelope(
@@ -142,8 +151,8 @@ async def _receive(
     if message['type'] == 'websocket.disconnect':
       return
     command = _parse(message.get('text'))
-    if command == 'start':
-      code = await _start(runner, debate_id)
+    if command in ('start', 'retry_verification', 'skip_verification'):
+      code = await _launch(runner, debate_id, command)
     elif command == 'stop':
       stopped = await runner.stop(debate_id)
       code = None if stopped else 'not_running'
@@ -163,16 +172,25 @@ def _parse(text: str | None) -> str | None:
   if not isinstance(data, dict):
     return None
   command = data.get('type')
-  return command if command in ('start', 'stop') else None
+  return command if command in _COMMANDS else None
 
 
-async def _start(runner: DebateRunner, debate_id: str) -> str | None:
+async def _launch(
+  runner: DebateRunner, debate_id: str, command: str
+) -> str | None:
+  actions = {
+    'start': runner.start,
+    'retry_verification': runner.retry_verification,
+    'skip_verification': runner.skip_verification,
+  }
   try:
-    await runner.start(debate_id)
+    await actions[command](debate_id)
   except DebateAlreadyRunningError:
     return 'already_running'
   except DebateNotStartableError:
     return 'not_startable'
+  except DebateNotAwaitingVerificationError:
+    return 'not_awaiting_verification'
   except DebateNotFoundError:
     return 'debate_not_found'
   return None

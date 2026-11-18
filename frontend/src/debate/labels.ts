@@ -1,14 +1,21 @@
 // Spanish labels for codes sent by the backend.
 
 import type {
+  ClaimKind,
+  ClaimResolution,
   DebateStatus,
   DocumentFormat,
   DocumentStatus,
+  EvidenceRelation,
   EvidenceStatus,
+  FindingFlag,
   GroundingMode,
   IngestAction,
   InterventionKind,
+  RoundVerificationStatus,
   SourceType,
+  Uncertainty,
+  VerificationStatus,
 } from '../api/types.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
@@ -19,6 +26,7 @@ export const STATUS_LABELS: Record<DebateStatus, string> = {
   finished: 'Finalizado',
   failed: 'Con errores',
   interrupted: 'Interrumpido',
+  awaiting_verification: 'Esperando decisión sobre la verificación',
 }
 
 export const KIND_LABELS: Record<InterventionKind, string> = {
@@ -26,6 +34,10 @@ export const KIND_LABELS: Record<InterventionKind, string> = {
   reply: 'Réplica',
   moderator: 'Moderación',
 }
+
+const AWAITING_EXPLANATION =
+  'La verificación de una ronda no se completó. El debate no continuará ' +
+  'hasta que el moderador decida reintentarla o continuar sin verificar.'
 
 // Used when the status came from a snapshot, which carries only the code.
 const REASON_LABELS: Record<string, string> = {
@@ -38,6 +50,7 @@ const REASON_LABELS: Record<string, string> = {
   llm_authentication: 'El proveedor del modelo de lenguaje rechazó las credenciales.',
   llm_rate_limit: 'El proveedor del modelo de lenguaje limitó las peticiones.',
   internal_error: 'Se produjo un error interno y el debate se detuvo.',
+  verification_failed: AWAITING_EXPLANATION,
 }
 
 // Startup recovery records `server_crash`, optionally with a `:detail`
@@ -53,6 +66,7 @@ export const STATUS_EXPLANATIONS: Partial<Record<DebateStatus, string>> = {
   stopped: 'El debate se ha detenido.',
   failed: 'El debate terminó con errores.',
   interrupted: CRASH_LABEL,
+  awaiting_verification: AWAITING_EXPLANATION,
 }
 
 export function reasonLabel(reason: string | null): string | null {
@@ -101,3 +115,146 @@ export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
   unsupported: 'Sin respaldo documental',
   no_evidence: 'Sin evidencia disponible',
 }
+
+// Citation validation only: a marker points to a passage retrieved for
+// that turn. Not to be confused with the independent fact-check below.
+export const CITATION_VALIDATION_TITLE = 'Validación de citas'
+
+// Independent fact-check of a round (Phase 3).
+export const FACT_CHECK_NOTE =
+  'Evaluación independiente basada únicamente en los documentos ' +
+  'disponibles. Una cita válida no implica que la afirmación esté ' +
+  'respaldada.'
+
+export function roundVerificationLabel(
+  status: RoundVerificationStatus,
+  mode: GroundingMode,
+): string {
+  switch (status) {
+    case 'pending':
+      return 'Verificando…'
+    case 'completed':
+      return 'Completada'
+    case 'failed':
+      return 'No disponible (fallo)'
+    case 'paused':
+      return 'En pausa por presupuesto'
+    case 'cancelled':
+      return 'Cancelada'
+    case 'not_applicable':
+      return mode === 'simulation'
+        ? 'No aplica en modo simulación'
+        : 'No aplica: verificación desactivada'
+    case 'skipped':
+      return 'Continuada sin verificación'
+  }
+}
+
+// Outcome of one verification attempt.
+export const ATTEMPT_STATUS_LABELS: Record<RoundVerificationStatus, string> = {
+  pending: 'En curso',
+  completed: 'Completado',
+  failed: 'Fallido',
+  paused: 'Sin presupuesto',
+  cancelled: 'Cancelado',
+  not_applicable: 'No aplica',
+  skipped: 'Omitido',
+}
+
+const VERIFICATION_ERROR_LABELS: Record<string, string> = {
+  invalid_output: 'El verificador devolvió una respuesta no válida.',
+  llm_error: 'El modelo de lenguaje del verificador no respondió correctamente.',
+  external_source_disabled:
+    'La verificación necesitaba una fuente externa y están desactivadas.',
+  internal_error: 'Se produjo un error interno durante la verificación.',
+  timeout: 'El verificador superó el tiempo máximo.',
+  budget: 'Presupuesto insuficiente para verificar.',
+  interrupted:
+    'La verificación se interrumpió por un cierre inesperado del servidor.',
+}
+
+// Errors look like `code` or `code: detail` (e.g.
+// `invalid_output: claim_extraction`); only the code is translated.
+export function verificationErrorLabel(error: string | null): string | null {
+  if (error === null) {
+    return null
+  }
+  const code = error.split(':', 1)[0].trim()
+  return VERIFICATION_ERROR_LABELS[code] ?? `Motivo: ${error}`
+}
+
+export const VERIFICATION_STATUS_LABELS: Record<VerificationStatus, string> = {
+  supported: 'Respaldada',
+  contradicted: 'Contradicha',
+  insufficient_evidence: 'Evidencia insuficiente',
+  not_verifiable: 'No verificable',
+}
+
+// A claim the verifier returned no verdict for.
+export const NO_VERDICT_LABEL = 'Sin resultado'
+
+export const CLAIM_KIND_LABELS: Record<ClaimKind, string> = {
+  factual: 'Hecho verificable',
+  party_position: 'Posición política',
+  prediction: 'Predicción',
+  opinion: 'Opinión',
+  rhetorical: 'Expresión retórica',
+}
+
+export const UNCERTAINTY_LABELS: Record<Uncertainty, string> = {
+  low: 'baja',
+  medium: 'media',
+  high: 'alta',
+}
+
+export const EVIDENCE_RELATION_LABELS: Record<EvidenceRelation, string> = {
+  supports: 'Respalda',
+  contradicts: 'Contradice',
+  context: 'Contexto',
+}
+
+// Status of a contradicted claim across later rounds.
+export const RESOLUTION_LABELS: Record<ClaimResolution, string> = {
+  open: 'Pendiente',
+  acknowledged: 'Reconocida sin rectificar',
+  corrected: 'Rectificada',
+}
+
+// Chip of a `[RECTIFICO V-…]` / `[RECONOZCO V-…]` marker.
+export const MARKER_LABELS: Record<'corrected' | 'acknowledged', string> = {
+  corrected: 'Rectificación',
+  acknowledged: 'Reconocimiento',
+}
+
+export const FINDING_FLAG_LABELS: Record<FindingFlag, string> = {
+  temporal_conflict: 'Conflicto temporal entre versiones',
+  undated_source: 'Fuente sin fecha',
+  multiple_versions: 'Existen otras versiones de la fuente — revisar',
+}
+
+// Unknown flags from a newer server are shown as they are.
+export function findingFlagLabel(flag: string): string {
+  return FINDING_FLAG_LABELS[flag as FindingFlag] ?? `Aviso: ${flag}`
+}
+
+// `publicado: 2023-05-10 · versión v2`; a missing date is explicit.
+export function sourceDateText(
+  publicationDate: string | null,
+  version: string | null,
+): string {
+  const date =
+    publicationDate === null
+      ? 'fecha desconocida'
+      : `publicado: ${publicationDate}`
+  return version === null ? date : `${date} · versión ${version}`
+}
+
+// Document metadata (Phase 3.1).
+export const METADATA_FIELD_LABELS = {
+  publication_date: 'Fecha de publicación',
+  effective_date: 'Fecha de vigencia',
+  document_version: 'Versión',
+  source_title: 'Título de la fuente',
+} as const
+
+export const UNKNOWN_DATE_LABEL = 'Fecha desconocida'

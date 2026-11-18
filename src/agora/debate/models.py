@@ -21,6 +21,9 @@ class DebateStatus(StrEnum):
   FAILED = 'failed'
   # Cut off by an unexpected server termination; set at the next startup.
   INTERRUPTED = 'interrupted'
+  # Paused at a round boundary because that round's verification failed:
+  # the moderator decides to retry it or to continue without it.
+  AWAITING_VERIFICATION = 'awaiting_verification'
 
 
 class InterventionKind(StrEnum):
@@ -54,7 +57,10 @@ class DebateConfig(BaseModel):
   """Tunable limits of a debate, validated on construction.
 
   Unknown keys (such as the retired `max_intervention_tokens`) are ignored
-  so older stored configurations keep loading.
+  so older stored configurations keep loading; missing ones (such as
+  `fact_check_enabled` in configurations stored before Phase 3) take
+  their default. `fact_check_enabled` only has an effect in documentary
+  mode: simulation rounds are never fact-checked.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -65,6 +71,7 @@ class DebateConfig(BaseModel):
   grounding_mode: GroundingMode = 'simulation'
   parallel_openings: bool = True
   web_search_enabled: bool = False
+  fact_check_enabled: bool = True
   memory_recent_interventions: Annotated[int, Field(ge=1)] = 10
   memory_summary_enabled: bool = True
   max_cost_eur: Annotated[Decimal, Field(gt=0)] = Decimal('1.0')

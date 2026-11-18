@@ -11,13 +11,15 @@
 //   change or snapshot (see the reducer).
 //
 // Terminal debate states (`paused`, `stopped`, `failed`, `interrupted`)
-// are not alerts: the status bar derives them from the debate status and
+// and `awaiting_verification` (its `verification_failed` error event
+// included) are not alerts: the status bar derives them from the debate status and
 // always explains them.
 
 import type { DebateState } from './debateReducer.ts'
 import {
   type ConnectionState,
   MAX_RECONNECT_ATTEMPTS,
+  DECISION_NOT_SENT_CODE,
   STOP_NOT_SENT_CODE,
 } from './useDebateSocket.ts'
 
@@ -37,7 +39,12 @@ interface AlertInput {
   reconnectAttempt: number
 }
 
-const CONNECTION_ERRORS: ReadonlySet<string> = new Set([STOP_NOT_SENT_CODE])
+const CONNECTION_ERRORS: ReadonlySet<string> = new Set([
+  STOP_NOT_SENT_CODE,
+  DECISION_NOT_SENT_CODE,
+])
+// Explained by the status bar and the round panel instead.
+const STATE_ERRORS: ReadonlySet<string> = new Set(['verification_failed'])
 const BLOCKING_ERRORS: ReadonlySet<string> = new Set(['debate_not_found'])
 
 export function debateAlerts({
@@ -63,7 +70,7 @@ export function debateAlerts({
       canRetry: true,
     })
   }
-  if (error !== null) {
+  if (error !== null && !STATE_ERRORS.has(error.code)) {
     const kind: AlertKind = CONNECTION_ERRORS.has(error.code)
       ? 'connection'
       : BLOCKING_ERRORS.has(error.code)

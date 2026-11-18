@@ -4,8 +4,9 @@ Embedding and vector search are CPU/disk bound and synchronous; async
 services call them through `asyncio.to_thread`.
 """
 
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any, Protocol
 
 from agora.knowledge.models import (
   Chunk,
@@ -31,7 +32,19 @@ class DocumentRepository(Protocol):
   """Persistence of document metadata (the source of truth)."""
 
   async def save(self, document: Document) -> None:
-    """Insert or replace the document with the same id."""
+    """Insert the document, or replace the ingestion fields of the stored
+    one with the same id (its metadata is kept)."""
+    ...
+
+  async def update_metadata(
+    self,
+    document_id: str,
+    values: Mapping[str, Any],
+    *,
+    updated_at: datetime,
+  ) -> Document | None:
+    """Set the given metadata fields (`None` clears) and
+    `metadata_updated_at`; the updated document, or `None` if missing."""
     ...
 
   async def get(self, document_id: str) -> Document | None: ...

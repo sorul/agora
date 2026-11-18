@@ -3,7 +3,8 @@
 Money is always a decimal string in euros; datetimes are ISO 8601.
 """
 
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -28,6 +29,7 @@ from agora.debate.models import (
   Round,
 )
 from agora.knowledge.ingestion import IngestionAction
+from agora.knowledge.metadata import source_versions
 from agora.knowledge.models import (
   Chunk,
   Citation,
@@ -35,6 +37,12 @@ from agora.knowledge.models import (
   DocumentStatus,
 )
 from agora.personas.models import Participant
+from agora.verification.models import (
+  RoundVerification,
+  VerificationAttempt,
+  VerifiedClaim,
+)
+from agora.verification.report import round_report
 
 
 class _Out(BaseModel):
@@ -91,6 +99,7 @@ class DebateConfigOut(_Out):
   web_search_enabled: bool
   grounding_mode: str
   memory_recent_interventions: int
+  fact_check_enabled: bool = True
 
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
@@ -100,6 +109,7 @@ class DebateConfigOut(_Out):
       max_words_per_intervention=config.max_words_per_intervention,
       max_cost_eur=format_eur(config.max_cost_eur),
       web_search_enabled=config.web_search_enabled,
+      fact_check_enabled=config.fact_check_enabled,
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
     )
@@ -132,6 +142,7 @@ class DebateConfigIn(BaseModel):
   web_search_enabled: bool | None = None
   grounding_mode: str | None = None
   memory_recent_interventions: int | None = None
+  fact_check_enabled: bool | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -158,6 +169,11 @@ class DebateCreateIn(BaseModel):
 
 
 class DebateOut(_Out):
+  """`status`: `created`, `running`, `paused`, `stopped`, `finished`,
+  `failed`, `interrupted` or `awaiting_verification` (a round's
+  verification failed; the moderator retries it or continues without
+  it, see the WebSocket controls)."""
+
   id: str
   question: str
   party_ids: list[str]
@@ -272,17 +288,154 @@ class CostsOut(_Out):
     )
 
 
+class VerificationEvidenceOut(_Out):
+  """A corpus passage a verdict relies on. `relation` is `supports`,
+  `contradicts` or `context`; `marker` (`E1`..) is per claim.
+  `publication_date` / `document_version` snapshot the document's
+  metadata at verification time (`None` when unknown or verified before
+  they existed)."""
+
+  marker: str
+  document_id: str
+  chunk_id: str
+  filename: str
+  party_id: str | None
+  excerpt: str
+  relation: str
+  publication_date: date | None = None
+  document_version: str | None = None
+
+
+class VerificationFindingOut(_Out):
+  """An extracted claim and its verdict.
+
+  `kind`: `factual`, `party_position`, `prediction`, `opinion` or
+  `rhetorical`. `status`: `supported`, `contradicted`,
+  `insufficient_evidence`, `not_verifiable`, or `None` when the verifier
+  returned no verdict (then `explanation`, `uncertainty` and
+  `verified_at` are `None` too). `uncertainty`: `low`, `medium`, `high`.
+  `flags` lists deterministic temporal review flags: `temporal_conflict`
+  (supporting and contradicting evidence from different versions or
+  dates of one source or party: never resolved, `insufficient_evidence`),
+  `undated_source` (rests only on undated documents) and
+  `multiple_versions` (rests on a source with other versions).
+
+  `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
+  the debate) shown to the speakers. `resolution` (`open`,
+  `acknowledged`, `corrected`) is what the responsible speaker did about
+  a `contradicted` claim, set only by an explicit `[RECONOZCO V-…]` /
+  `[RECTIFICO V-…]` in a later intervention of theirs
+  (`resolved_by_intervention_id`, `resolved_at`); any other verdict stays
+  `open`. The debate's pending contradictions are derived from these
+  findings: `status == 'contradicted'` and `resolution != 'corrected'` in
+  rounds whose verification is `completed`.
+  """
+
+  claim_id: str
+  ref: str
+  round_number: int
+  intervention_id: str
+  speaker_id: str
+  party_id: str | None
+  target_party_id: str | None
+  kind: str
+  quote: str
+  text: str
+  status: str | None
+  explanation: str | None
+  uncertainty: str | None
+  flags: list[str] = Field(default_factory=list)
+  from_cache: bool
+  verified_at: datetime | None
+  evidence: list[VerificationEvidenceOut]
+  resolution: str = 'open'
+  resolved_by_intervention_id: str | None = None
+  resolved_at: datetime | None = None
+
+
+class VerificationAttemptOut(_Out):
+  """One run of a round verification. `cost_eur` (decimal string) is that
+  attempt's spend alone; `None` while running or after a crash."""
+
+  attempt: int
+  status: str
+  error: str | None
+  cost_eur: str | None
+  started_at: datetime
+  completed_at: datetime | None
+
+
+class RoundVerificationOut(_Out):
+  """Fact-check state of one round; same shape as the `round.verified`
+  event payload.
+
+  `status`: `pending`, `completed`, `failed`, `paused`, `cancelled`,
+  `not_applicable` (simulation mode or fact-checking disabled: never
+  checked) or `skipped` (failed, then the moderator continued without
+  it: never verified). `error` is a code such as
+  `invalid_output: fact_check`, `llm_error: …`, `external_source_disabled`,
+  `internal_error`, `timeout`, `budget` or `interrupted`. `cost_eur`
+  (decimal string) sums the ledger rows of agent `fact_checker` with
+  purposes `claim_extraction` and `fact_check` for that round over every
+  attempt; `None` when not applicable. `attempt` is the latest attempt
+  number and `attempts` the history, oldest first (empty for rounds
+  verified before Phase 3.1 and for `not_applicable` rounds)."""
+
+  round_number: int
+  status: str
+  attempt: int = 1
+  model: str | None
+  error: str | None
+  claim_count: int
+  cost_eur: str | None
+  started_at: datetime
+  completed_at: datetime | None
+  findings: list[VerificationFindingOut]
+  attempts: list[VerificationAttemptOut] = Field(default_factory=list)
+
+  @classmethod
+  def of(
+    cls,
+    verification: RoundVerification,
+    claims: Sequence[VerifiedClaim],
+    attempts: Sequence[VerificationAttempt] = (),
+  ) -> 'RoundVerificationOut':
+    return cls.model_validate(round_report(verification, claims, attempts))
+
+
 class DebateDetailOut(_Out):
+  """`verifications` lists one entry per fact-checked round (empty for
+  debates from before Phase 3 or not started yet)."""
+
   debate: DebateOut
   participants: list[PartyOut]
   rounds: list[RoundOut]
   interventions: list[InterventionOut]
   costs: CostsOut
+  verifications: list[RoundVerificationOut] = Field(default_factory=list)
+
+
+class DocumentVersionOut(_Out):
+  """Another version of the same source."""
+
+  document_id: str
+  filename: str
+  publication_date: date | None
+  document_version: str | None
 
 
 class DocumentOut(_Out):
   """A stored document. `stale` documents were indexed with another
-  embedding model and are not searchable until reindexed."""
+  embedding model and are not searchable until reindexed.
+
+  Temporal metadata is optional and `None` when unknown (never inferred):
+  `publication_date` and `effective_date` (`YYYY-MM-DD`),
+  `document_version`, `source_title` and `metadata_updated_at` (last
+  metadata edit). `source_key` is the case-folded title; documents of the
+  same party sharing it are versions of one source, listed in `versions`
+  (the others, dated oldest first, undated last; never by upload time).
+  `version_ambiguity` flags such a group for review when some version
+  has no publication date or two share a date with different labels."""
 
   id: str
   filename: str
@@ -298,9 +451,21 @@ class DocumentOut(_Out):
   embedding_space: str | None
   ingested_at: datetime
   updated_at: datetime
+  publication_date: date | None = None
+  effective_date: date | None = None
+  document_version: str | None = None
+  source_title: str | None = None
+  metadata_updated_at: datetime | None = None
+  source_key: str | None = None
+  versions: list[DocumentVersionOut] = Field(default_factory=list)
+  version_ambiguity: bool = False
 
   @classmethod
-  def of(cls, document: Document) -> 'DocumentOut':
+  def of(
+    cls, document: Document, corpus: Sequence[Document] = ()
+  ) -> 'DocumentOut':
+    """`corpus` holds the stored documents used to find other versions."""
+    group = source_versions(document, corpus)
     return cls(
       id=document.id,
       filename=document.filename,
@@ -318,7 +483,36 @@ class DocumentOut(_Out):
       embedding_space=document.embedding_space,
       ingested_at=document.ingested_at,
       updated_at=document.updated_at,
+      publication_date=document.publication_date,
+      effective_date=document.effective_date,
+      document_version=document.document_version,
+      source_title=document.source_title,
+      metadata_updated_at=document.metadata_updated_at,
+      source_key=document.source_key,
+      versions=[
+        DocumentVersionOut(
+          document_id=v.document_id,
+          filename=v.filename,
+          publication_date=v.publication_date,
+          document_version=v.document_version,
+        )
+        for v in group.versions
+      ],
+      version_ambiguity=group.ambiguous,
     )
+
+
+class DocumentMetadataIn(BaseModel):
+  """`PATCH /api/documents/{id}/metadata` body: only the fields sent
+  change; an explicit `null` (or blank) clears one. Values are validated
+  by the route so errors carry Spanish messages."""
+
+  model_config = ConfigDict(extra='forbid')
+
+  publication_date: Any = None
+  effective_date: Any = None
+  document_version: Any = None
+  source_title: Any = None
 
 
 class DocumentIngestOut(_Out):

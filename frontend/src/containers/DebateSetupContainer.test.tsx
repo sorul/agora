@@ -164,8 +164,7 @@ describe('DebateSetupContainer', () => {
 
     expect(
       screen.getByText(
-        'Las intervenciones se apoyan en los documentos locales indexados. ' +
-          'No se realiza verificación independiente de hechos.',
+        'Las intervenciones se apoyan en los documentos locales indexados.',
       ),
     ).toBeDefined()
     expect(screen.getByRole('note').textContent).toMatch(/^Modo documental/)
@@ -180,6 +179,37 @@ describe('DebateSetupContainer', () => {
       ([url, options]) => url === '/api/debates' && options?.method === 'POST',
     )!
     expect(JSON.parse(init.body).config.grounding_mode).toBe('documentary')
+    expect(JSON.parse(init.body).config.fact_check_enabled).toBe(true)
+  })
+
+  it('lets the moderator turn off fact-checking in documentary mode', async () => {
+    const onCreated = await renderLoaded()
+
+    expect(screen.queryByLabelText('Verificación de hechos')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Documental'))
+    const toggle = screen.getByLabelText<HTMLInputElement>(
+      'Verificación de hechos',
+    )
+    expect(toggle.checked).toBe(true)
+    expect(screen.getByText(/^Solo en modo documental/)).toBeDefined()
+    expect(screen.getByRole('note').textContent).toMatch(
+      /verificador independiente/,
+    )
+
+    fireEvent.click(toggle)
+    expect(screen.getByRole('note').textContent).toMatch(
+      /No se ha realizado una verificación independiente/,
+    )
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls.find(
+      ([url, options]) => url === '/api/debates' && options?.method === 'POST',
+    )!
+    expect(JSON.parse(init.body).config.fact_check_enabled).toBe(false)
   })
 
   it('reports that no documents are indexed for the documentary mode', async () => {

@@ -1,10 +1,19 @@
 """Knowledge domain models: documents, chunks, retrieval and citations."""
 
 import hashlib
+import re
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+  AfterValidator,
+  BaseModel,
+  BeforeValidator,
+  ConfigDict,
+  Field,
+  model_validator,
+)
 
 from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
 
@@ -76,8 +85,91 @@ def content_hash(data: bytes) -> str:
   return hashlib.sha256(data).hexdigest()
 
 
+DOCUMENT_VERSION_MAX_CHARS = 60
+SOURCE_TITLE_MAX_CHARS = 200
+
+INVALID_DATE = 'Fecha no válida: usa el formato AAAA-MM-DD con una fecha real.'
+NOT_TEXT = 'Debe ser un texto.'
+VERSION_TOO_LONG = (
+  f'La versión admite como máximo {DOCUMENT_VERSION_MAX_CHARS} caracteres.'
+)
+TITLE_TOO_LONG = (
+  'El título de la fuente admite como máximo '
+  f'{SOURCE_TITLE_MAX_CHARS} caracteres.'
+)
+
+_ISO_DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def parse_iso_date(value: object) -> date | None:
+  """A real calendar date from `YYYY-MM-DD` (or a `date`); blank is
+  `None`. Raises `ValueError` with a Spanish message otherwise."""
+  if value is None:
+    return None
+  if isinstance(value, date) and not isinstance(value, datetime):
+    return value
+  if isinstance(value, str):
+    text = value.strip()
+    if not text:
+      return None
+    if _ISO_DATE.match(text):
+      try:
+        return date.fromisoformat(text)
+      except ValueError:
+        pass
+  raise ValueError(INVALID_DATE)
+
+
+def clean_label(value: object, *, limit: int, too_long: str) -> str | None:
+  """Printable text with collapsed whitespace; blank is `None`."""
+  if value is None:
+    return None
+  if not isinstance(value, str):
+    raise ValueError(NOT_TEXT)
+  printable = ''.join(ch if ch.isprintable() else ' ' for ch in value)
+  text = ' '.join(printable.split())
+  if not text:
+    return None
+  if len(text) > limit:
+    raise ValueError(too_long)
+  return text
+
+
+def clean_version(value: object) -> str | None:
+  return clean_label(
+    value, limit=DOCUMENT_VERSION_MAX_CHARS, too_long=VERSION_TOO_LONG
+  )
+
+
+def clean_title(value: object) -> str | None:
+  return clean_label(
+    value, limit=SOURCE_TITLE_MAX_CHARS, too_long=TITLE_TOO_LONG
+  )
+
+
+def source_key_for(source_title: str | None) -> str | None:
+  """Case-folded title that groups the versions of one source."""
+  if source_title is None:
+    return None
+  key = ' '.join(source_title.split()).casefold()
+  return key or None
+
+
+OptionalDate = Annotated[date | None, BeforeValidator(parse_iso_date)]
+OptionalVersion = Annotated[str | None, AfterValidator(clean_version)]
+OptionalTitle = Annotated[str | None, AfterValidator(clean_title)]
+
+
 class Document(BaseModel):
-  """An ingested source document; the SQLite row is the source of truth."""
+  """An ingested source document; the SQLite row is the source of truth.
+
+  `publication_date`, `effective_date` (laws: in force from),
+  `document_version` and `source_title` are optional metadata provided by
+  the user; `None` means unknown and is never inferred from the file.
+  Documents with the same `source_key` (case-folded `source_title`) and
+  party are versions of one source. Metadata edits set
+  `metadata_updated_at` and never change the id, chunks or vectors.
+  """
 
   model_config = ConfigDict(frozen=True)
 
@@ -95,6 +187,15 @@ class Document(BaseModel):
   embedding_space: NonEmptyStr | None = None
   ingested_at: UtcDatetime
   updated_at: UtcDatetime
+  publication_date: OptionalDate = None
+  effective_date: OptionalDate = None
+  document_version: OptionalVersion = None
+  source_title: OptionalTitle = None
+  metadata_updated_at: UtcDatetime | None = None
+
+  @property
+  def source_key(self) -> str | None:
+    return source_key_for(self.source_title)
 
 
 class ExtractedSegment(BaseModel):

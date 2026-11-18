@@ -10,6 +10,9 @@ export type DebateStatus =
   | 'failed'
   // Left `running` by a crash; reconciled at server startup.
   | 'interrupted'
+  // A round verification failed; the moderator retries it or continues
+  // without verifying. During a retry the debate is `running`.
+  | 'awaiting_verification'
 
 export type InterventionKind = 'opening' | 'reply' | 'moderator'
 
@@ -57,6 +60,8 @@ export interface DebateConfig {
   web_search_enabled: boolean
   grounding_mode: GroundingMode
   memory_recent_interventions: number
+  // Independent per-round fact-check; only applies to documentary mode.
+  fact_check_enabled: boolean
 }
 
 // `GET /api/debates/defaults` also lists the selectable modes.
@@ -70,6 +75,7 @@ export interface DebateConfigInput {
   max_words_per_intervention?: number
   max_cost_eur?: string
   grounding_mode?: GroundingMode
+  fact_check_enabled?: boolean
 }
 
 export interface DebateCreateInput {
@@ -137,6 +143,120 @@ export interface DebateDetail {
   rounds: Round[]
   interventions: Intervention[]
   costs: Costs
+  // One per verified round; `[]` for debates created before Phase 3.
+  verifications: RoundVerification[]
+}
+
+// Independent fact-check of a round, mirrored from
+// `src/agora/verification/report.py`. Kept apart from `EvidenceStatus`,
+// which only validates citation markers.
+export type RoundVerificationStatus =
+  | 'pending'
+  | 'completed'
+  | 'failed'
+  | 'paused'
+  | 'cancelled'
+  | 'not_applicable'
+  // The moderator continued without verifying; never shown as verified.
+  | 'skipped'
+
+export type ClaimKind =
+  | 'factual'
+  | 'party_position'
+  | 'prediction'
+  | 'opinion'
+  | 'rhetorical'
+
+export type VerificationStatus =
+  | 'supported'
+  | 'contradicted'
+  | 'insufficient_evidence'
+  | 'not_verifiable'
+
+export type Uncertainty = 'low' | 'medium' | 'high'
+
+export type EvidenceRelation = 'supports' | 'contradicts' | 'context'
+
+// Tracked for `contradicted` claims: the speaker acknowledged it
+// (`[RECONOZCO V-…]`) or corrected it (`[RECTIFICO V-…]`).
+export type ClaimResolution = 'open' | 'acknowledged' | 'corrected'
+
+// Deterministic temporal warnings of a finding.
+export type FindingFlag =
+  | 'temporal_conflict'
+  | 'undated_source'
+  | 'multiple_versions'
+
+export interface VerificationEvidence {
+  // `E1`, `E2`… numbered per claim.
+  marker: string
+  document_id: string
+  chunk_id: string
+  filename: string
+  party_id: string | null
+  excerpt: string
+  relation: EvidenceRelation
+  // Snapshot of the document metadata at verification time.
+  publication_date?: string | null
+  document_version?: string | null
+}
+
+export interface VerificationFinding {
+  claim_id: string
+  intervention_id: string
+  speaker_id: string
+  // Party responsible for the claim.
+  party_id: string | null
+  // Party whose position the claim describes (`party_position`).
+  target_party_id: string | null
+  kind: ClaimKind
+  // Exact text of the intervention.
+  quote: string
+  // Normalized claim.
+  text: string
+  // `null` while unverified or when the verifier returned no verdict.
+  status: VerificationStatus | null
+  explanation: string | null
+  uncertainty: Uncertainty | null
+  from_cache: boolean
+  verified_at: string | null
+  evidence: VerificationEvidence[]
+  // Phase 3.1 fields; absent in older payloads.
+  // Stable short reference, e.g. `V-1a2b3c`.
+  ref?: string
+  round_number?: number
+  resolution?: ClaimResolution
+  resolved_by_intervention_id?: string | null
+  resolved_at?: string | null
+  flags?: FindingFlag[]
+}
+
+export interface RoundVerification {
+  round_number: number
+  status: RoundVerificationStatus
+  model: string | null
+  // Machine code, e.g. `invalid_output: claim_extraction`, `budget`.
+  error: string | null
+  claim_count: number
+  cost_eur: string | null
+  started_at: string
+  completed_at: string | null
+  findings: VerificationFinding[]
+  // Current attempt (1-based); absent before Phase 3.1.
+  attempt?: number
+  // Oldest first; `[]` for historical and not applicable rounds.
+  attempts?: VerificationAttempt[]
+}
+
+// One verification attempt of a round; `cost_eur` is `null` when the
+// attempt was cut by a crash.
+export interface VerificationAttempt {
+  attempt: number
+  status: RoundVerificationStatus
+  error: string | null
+  cost_eur: string | null
+  started_at: string
+  completed_at: string | null
 }
 
 export type DocumentFormat = 'pdf' | 'txt' | 'markdown' | 'docx'
@@ -172,7 +292,40 @@ export interface DocumentOut {
   embedding_space: string | null
   ingested_at: string
   updated_at: string
+  // Phase 3.1 metadata; `null` when unknown, never invented. Absent in
+  // older payloads. Dates are `YYYY-MM-DD`.
+  publication_date?: string | null
+  effective_date?: string | null
+  document_version?: string | null
+  source_title?: string | null
+  metadata_updated_at?: string | null
+  // Documents sharing it (same source title and party) are versions of
+  // one source.
+  source_key?: string | null
+  // Other versions only: dated oldest first, undated last.
+  versions?: DocumentVersionOut[]
+  // Some version is undated, or two share a date with different labels.
+  version_ambiguity?: boolean
 }
+
+export interface DocumentVersionOut {
+  document_id: string
+  filename: string
+  publication_date: string | null
+  document_version: string | null
+}
+
+export interface DocumentMetadata {
+  publication_date: string | null
+  effective_date: string | null
+  document_version: string | null
+  source_title: string | null
+}
+
+export type MetadataField = keyof DocumentMetadata
+
+// Only the given fields change; an explicit `null` clears one.
+export type DocumentMetadataPatch = Partial<DocumentMetadata>
 
 export type IngestAction = 'created' | 'updated' | 'unchanged' | 'failed'
 
@@ -195,4 +348,6 @@ export interface ChunkOut {
 export interface UploadOptions {
   partyId?: string
   sourceType?: SourceType
+  // Blank or omitted fields keep the stored values.
+  metadata?: Partial<Record<MetadataField, string>>
 }

@@ -10,6 +10,11 @@ document and 200 when it was `unchanged` or `failed`; a failure
 document state, not a request error, so it is returned with
 `action='failed'` and listed. Unsupported formats (415), oversize
 uploads (413) and duplicates (409) store nothing.
+
+Temporal metadata (`publication_date`, `effective_date`,
+`document_version`, `source_title`) is optional on upload and edited with
+`PATCH /{id}/metadata`; invalid values answer 422 before anything is
+stored. Editing metadata never re-embeds nor touches the vector index.
 """
 
 from pathlib import PurePosixPath
@@ -29,7 +34,12 @@ from fastapi import (
 
 from agora.api.dependencies import get_database, get_knowledge
 from agora.api.routes.debates import INACTIVE_PARTY
-from agora.api.schemas import ChunkOut, DocumentIngestOut, DocumentOut
+from agora.api.schemas import (
+  ChunkOut,
+  DocumentIngestOut,
+  DocumentMetadataIn,
+  DocumentOut,
+)
 from agora.knowledge.errors import (
   DocumentNotFoundError,
   DocumentTooLargeError,
@@ -40,6 +50,7 @@ from agora.knowledge.errors import (
 )
 from agora.knowledge.extraction.detect import format_for_filename
 from agora.knowledge.ingestion import ERROR_MESSAGES, IngestionOutcome
+from agora.knowledge.metadata import MetadataFieldError, parse_metadata
 from agora.knowledge.models import Document, IngestionErrorCode, SourceType
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.persistence.sqlite.document_repository import (
@@ -82,10 +93,27 @@ def sanitize_filename(raw: str | None) -> str:
   return '' if name in ('.', '..') else name
 
 
-def _ingest_out(outcome: IngestionOutcome) -> DocumentIngestOut:
+async def _document_out(
+  database: aiosqlite.Connection, document: Document
+) -> DocumentOut:
+  corpus = await SqliteDocumentRepository(database).list_documents()
+  return DocumentOut.of(document, corpus)
+
+
+async def _ingest_out(
+  database: aiosqlite.Connection, outcome: IngestionOutcome
+) -> DocumentIngestOut:
   return DocumentIngestOut(
-    action=outcome.action, document=DocumentOut.of(outcome.document)
+    action=outcome.action,
+    document=await _document_out(database, outcome.document),
   )
+
+
+def _metadata(raw: dict[str, object], location: str) -> dict[str, Any]:
+  try:
+    return parse_metadata(raw)
+  except MetadataFieldError as error:
+    raise _unprocessable([location, error.field], error.message) from None
 
 
 async def _require(
@@ -100,7 +128,7 @@ async def _require(
 @router.get('')
 async def list_documents(database: Database) -> list[DocumentOut]:
   documents = await SqliteDocumentRepository(database).list_documents()
-  return [DocumentOut.of(d) for d in documents]
+  return [DocumentOut.of(d, documents) for d in documents]
 
 
 @router.post(
@@ -115,10 +143,28 @@ async def upload_document(
   file: Annotated[UploadFile, File()],
   party_id: Annotated[str | None, Form()] = None,
   source_type: Annotated[SourceType | None, Form()] = None,
+  publication_date: Annotated[str | None, Form()] = None,
+  effective_date: Annotated[str | None, Form()] = None,
+  document_version: Annotated[str | None, Form()] = None,
+  source_title: Annotated[str | None, Form()] = None,
 ) -> DocumentIngestOut:
   filename = sanitize_filename(file.filename)
   if not filename:
     raise _unprocessable(['body', 'file'], 'El archivo no tiene nombre.')
+  # A blank or omitted form field keeps what is stored (clear with PATCH).
+  sent = {
+    'publication_date': publication_date,
+    'effective_date': effective_date,
+    'document_version': document_version,
+    'source_title': source_title,
+  }
+  metadata = {
+    field: value
+    for field, value in _metadata(
+      {k: v for k, v in sent.items() if v is not None}, 'body'
+    ).items()
+    if value is not None
+  }
   party_id = (party_id or '').strip() or None
   if party_id is not None:
     # Only this explicit field associates a document with a party; the
@@ -151,6 +197,7 @@ async def upload_document(
       party_id=party_id,
       source_type=source_type
       or ('party_program' if party_id is not None else 'reference'),
+      metadata=metadata,
     )
   except KnowledgeUnavailableError:
     raise _unavailable() from None
@@ -168,7 +215,7 @@ async def upload_document(
     ) from None
   if outcome.action in ('unchanged', 'failed'):
     response.status_code = status.HTTP_200_OK
-  return _ingest_out(outcome)
+  return await _ingest_out(database, outcome)
 
 
 def _too_large() -> HTTPException:
@@ -198,7 +245,25 @@ async def reindex_document(
     raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND) from None
   except ManagedCopyMissingError:
     raise HTTPException(status.HTTP_410_GONE, MISSING_COPY) from None
-  return _ingest_out(outcome)
+  return await _ingest_out(database, outcome)
+
+
+@router.patch('/{document_id}/metadata')
+async def update_document_metadata(
+  document_id: str,
+  body: DocumentMetadataIn,
+  database: Database,
+  knowledge: Knowledge,
+) -> DocumentOut:
+  """Edit only the temporal metadata; filename, party and source type
+  (hence ids, chunk ids and citations) never change and nothing is
+  re-embedded."""
+  await _require(database, document_id)
+  values = _metadata(body.model_dump(exclude_unset=True), 'body')
+  document = await knowledge.update_metadata(document_id, values)
+  if document is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND)
+  return await _document_out(database, document)
 
 
 @router.delete('/{document_id}', status_code=status.HTTP_204_NO_CONTENT)

@@ -7,7 +7,13 @@ from pydantic import ValidationError
 from agora.billing.models import CostRecord, TokenUsage
 from agora.knowledge.models import Citation
 from agora.personas.models import Party, Spokesperson
-from agora.verification.models import Claim, ClaimStatus
+from agora.verification.models import (
+  Claim,
+  ClaimKind,
+  ClaimVerdict,
+  Uncertainty,
+  VerificationStatus,
+)
 
 
 def test_citation_page_must_be_positive_when_present() -> None:
@@ -43,21 +49,32 @@ def test_spokesperson_belongs_to_party() -> None:
     spokesperson.display_name = 'Otro'  # type: ignore[misc]
 
 
-def test_claim_status_values() -> None:
+def test_claim_kinds_and_verification_statuses() -> None:
   claim = Claim(
     id='c-1',
+    debate_id='d-1',
+    round_number=1,
     intervention_id='i-1',
-    text='El paro bajó',
-    status=ClaimStatus.UNVERIFIABLE,
-    rationale='Sin evidencia en el corpus',
+    speaker_id='pfn',
+    kind=ClaimKind.PREDICTION,
+    quote='El paro bajará',
+    text='El paro bajará',
   )
 
-  assert claim.citations == ()
-  assert {status.value for status in ClaimStatus} == {
-    'verified',
-    'refuted',
-    'unverifiable',
+  assert claim.verifiable is False
+  assert {status.value for status in VerificationStatus} == {
+    'supported',
+    'contradicted',
+    'insufficient_evidence',
+    'not_verifiable',
   }
+  with pytest.raises(ValidationError):
+    ClaimVerdict(
+      claim_id='c-1',
+      status=VerificationStatus.SUPPORTED,
+      explanation='Sin evidencia',
+      uncertainty=Uncertainty.HIGH,
+    )
 
 
 def test_token_usage_total_and_validation() -> None:

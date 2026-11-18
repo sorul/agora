@@ -14,6 +14,7 @@
 //   detached and its events ignored.
 // - No retry after an intentional close (unmount, another debate), after
 //   4404 (unknown debate) or once the debate reached a terminal status.
+// - `retry_verification` / `skip_verification` are not queued either.
 // - `stop` is never queued: a stop typed while disconnected may be stale
 //   by the time the socket is back (the debate may have finished), so it
 //   is reported as not sent and the moderator decides again with fresh
@@ -25,6 +26,7 @@ import {
   type ClientCommand,
   NOT_FOUND_CLOSE_CODE,
   type ServerEvent,
+  type VerificationDecision,
   parseServerEvent,
 } from './protocol.ts'
 
@@ -48,6 +50,11 @@ export const STOP_NOT_SENT_CODE = 'stop_not_sent'
 const STOP_NOT_SENT_MESSAGE =
   'No se pudo enviar la orden de detener: no hay conexión con el servidor. ' +
   'Vuelve a pulsar «Detener debate» cuando se recupere la conexión.'
+
+export const DECISION_NOT_SENT_CODE = 'decision_not_sent'
+const DECISION_NOT_SENT_MESSAGE =
+  'No se pudo enviar la decisión sobre la verificación: no hay conexión ' +
+  'con el servidor. Vuelve a intentarlo cuando se recupere la conexión.'
 
 // Statuses after which the server has nothing more to send.
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
@@ -192,6 +199,29 @@ export function useDebateSocket(debateId: string) {
       })
     }
   }, [send])
+  // Not queued either: the decision is taken again with fresh state.
+  const decide = useCallback(
+    (decision: VerificationDecision) => {
+      if (send({ type: decision })) {
+        dispatch({ type: 'decisionSent', decision })
+      } else {
+        dispatch({
+          type: 'error',
+          code: DECISION_NOT_SENT_CODE,
+          message: DECISION_NOT_SENT_MESSAGE,
+        })
+      }
+    },
+    [send],
+  )
+  const retryVerification = useCallback(
+    () => decide('retry_verification'),
+    [decide],
+  )
+  const skipVerification = useCallback(
+    () => decide('skip_verification'),
+    [decide],
+  )
   const retry = useCallback(() => retryRef.current(), [])
   const dismissError = useCallback(() => dispatch({ type: 'dismissError' }), [])
 
@@ -201,6 +231,8 @@ export function useDebateSocket(debateId: string) {
     reconnectAttempt,
     start,
     stop,
+    retryVerification,
+    skipVerification,
     retry,
     dismissError,
   }

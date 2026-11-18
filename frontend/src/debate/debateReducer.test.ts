@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEBATE_ID,
+  attempt,
   citation,
   completed,
   defaults,
   detail,
+  finding,
   intervention,
+  roundVerification,
   snapshot,
   started,
   startedPayload,
+  statusEvent,
   token,
+  verified,
+  errorEvent,
 } from '../test/fixtures.ts'
 import {
   type DebateState,
@@ -17,7 +23,7 @@ import {
   initialDebateState,
 } from './debateReducer.ts'
 import type { ServerEvent } from './protocol.ts'
-import { interventionViews } from './views.ts'
+import { contradictionViews, interventionViews } from './views.ts'
 
 function apply(events: ServerEvent[], state = initialDebateState) {
   return events.reduce<DebateState>(
@@ -341,5 +347,286 @@ describe('documentary interventions', () => {
       evidenceStatus: null,
       citations: [],
     })
+  })
+})
+
+describe('debateReducer round verifications', () => {
+  it('loads the verifications of the snapshot ordered by round', () => {
+    const state = apply([
+      snapshot(3, {
+        verifications: [roundVerification(2), roundVerification(1)],
+      }),
+    ])
+
+    expect(state.verifications.map((v) => v.round_number)).toEqual([1, 2])
+  })
+
+  it('treats a snapshot without verifications as none', () => {
+    const payload = snapshot(3).payload as Partial<
+      ReturnType<typeof snapshot>['payload']
+    >
+    delete payload.verifications
+    const state = apply([
+      { ...snapshot(3), payload: payload as ReturnType<typeof snapshot>['payload'] },
+    ])
+
+    expect(state.verifications).toEqual([])
+  })
+
+  it('upserts a round verification by round number', () => {
+    const pending = roundVerification(1, { status: 'pending', findings: [] })
+    const done = roundVerification(1, {
+      findings: [finding('c-1'), finding('c-2', { status: 'contradicted' })],
+    })
+    const state = apply([
+      snapshot(1, { verifications: [pending] }),
+      verified(2, roundVerification(2)),
+      verified(3, done),
+    ])
+
+    expect(state.cursor).toBe(3)
+    expect(state.verifications.map((v) => v.round_number)).toEqual([1, 2])
+    expect(state.verifications[0]).toEqual(done)
+  })
+
+  it('ignores replayed and out-of-order verification events', () => {
+    const done = roundVerification(1)
+    const stale = roundVerification(1, { status: 'pending', findings: [] })
+    const state = apply([
+      snapshot(1),
+      verified(5, done),
+      verified(5, done),
+      verified(4, stale),
+    ])
+
+    expect(state.verifications).toEqual([done])
+  })
+
+  it('drops verification events already reflected in the snapshot', () => {
+    const done = roundVerification(1)
+    const state = apply([
+      snapshot(8, { verifications: [done] }),
+      verified(6, roundVerification(1, { status: 'failed', error: 'budget' })),
+    ])
+
+    expect(state.verifications).toEqual([done])
+  })
+})
+
+describe('debateReducer verification failures', () => {
+  it('moves to awaiting_verification with its reason and message', () => {
+    const state = apply([
+      snapshot(1, { debate: { ...detail().debate, status: 'running' } }),
+      statusEvent(
+        2,
+        'awaiting_verification',
+        'verification_failed',
+        'La verificación falló.',
+      ),
+    ])
+
+    expect(state.debate?.status).toBe('awaiting_verification')
+    expect(state.debate?.status_reason).toBe('verification_failed')
+    expect(state.statusMessage).toBe('La verificación falló.')
+  })
+
+  it('keeps the attempt and its history from round.verified', () => {
+    const state = apply([
+      snapshot(1),
+      verified(
+        2,
+        roundVerification(1, {
+          status: 'completed',
+          attempt: 2,
+          attempts: [attempt(1), attempt(2, { status: 'completed' })],
+          cost_eur: '0.0020',
+        }),
+      ),
+    ])
+
+    expect(state.verifications[0].attempt).toBe(2)
+    expect(state.verifications[0].attempts?.map((a) => a.status)).toEqual([
+      'failed',
+      'completed',
+    ])
+    expect(state.verifications[0].cost_eur).toBe('0.0020')
+  })
+
+  it('keeps a decision pending until the server answers', () => {
+    const awaiting = apply([
+      snapshot(1, {
+        debate: { ...detail().debate, status: 'awaiting_verification' },
+      }),
+    ])
+    const sent = debateReducer(awaiting, {
+      type: 'decisionSent',
+      decision: 'retry_verification',
+    })
+    expect(sent.decisionPending).toBe('retry_verification')
+
+    expect(apply([statusEvent(2, 'running')], sent).decisionPending).toBeNull()
+    expect(
+      apply(
+        [errorEvent(null, 'not_awaiting_verification', 'No espera.')],
+        sent,
+      ).decisionPending,
+    ).toBeNull()
+    expect(apply([snapshot(5)], sent).decisionPending).toBeNull()
+  })
+})
+
+function resolved(
+  seq: number,
+  claimId: string,
+  resolution: 'acknowledged' | 'corrected' = 'corrected',
+): ServerEvent {
+  return {
+    type: 'claim.resolved',
+    debate_id: DEBATE_ID,
+    intervention_id: 'i-9',
+    seq,
+    payload: {
+      claim_id: claimId,
+      ref: 'V-aaaaaa',
+      round_number: 1,
+      speaker_id: 'p-alfa',
+      resolution,
+      resolved_by_intervention_id: 'i-9',
+      resolved_at: '2026-11-17T10:20:00Z',
+    },
+  }
+}
+
+const contradicted = (id: string, overrides = {}) =>
+  finding(id, { status: 'contradicted', resolution: 'open', ...overrides })
+
+describe('debateReducer claim resolutions', () => {
+  const base = () =>
+    apply([
+      snapshot(1, {
+        verifications: [
+          roundVerification(1, {
+            findings: [contradicted('c-1', { ref: 'V-aaaaaa' }), finding('c-2')],
+          }),
+        ],
+      }),
+    ])
+
+  it('updates the matching finding by claim id', () => {
+    const state = apply([resolved(2, 'c-1')], base())
+    const [first, second] = state.verifications[0].findings
+
+    expect(first.resolution).toBe('corrected')
+    expect(first.resolved_by_intervention_id).toBe('i-9')
+    expect(first.resolved_at).toBe('2026-11-17T10:20:00Z')
+    expect(second.resolution).toBeUndefined()
+  })
+
+  it('is idempotent on replay', () => {
+    const once = apply([resolved(2, 'c-1')], base())
+
+    expect(apply([resolved(2, 'c-1')], once)).toBe(once)
+    expect(apply([resolved(3, 'c-1')], once).verifications).toEqual(
+      once.verifications,
+    )
+  })
+
+  it('ignores an unknown claim', () => {
+    const state = base()
+
+    expect(apply([resolved(2, 'c-x')], state).verifications).toBe(
+      state.verifications,
+    )
+  })
+})
+
+describe('contradictionViews', () => {
+  const state = (verifications: ReturnType<typeof roundVerification>[]) =>
+    apply([
+      snapshot(1, {
+        debate: {
+          ...detail().debate,
+          config: { ...defaults, grounding_mode: 'documentary' },
+        },
+        verifications,
+      }),
+    ])
+
+  it('lists open and acknowledged contradictions of completed rounds', () => {
+    const view = contradictionViews(
+      state([
+        roundVerification(1, {
+          findings: [
+            contradicted('c-1', { ref: 'V-111111' }),
+            contradicted('c-2', {
+              resolution: 'acknowledged',
+              resolved_by_intervention_id: 'i-5',
+            }),
+            finding('c-3', { status: 'insufficient_evidence' }),
+            finding('c-4', { status: 'supported' }),
+          ],
+        }),
+      ]),
+    )
+
+    expect(view.pending.map((c) => [c.claimId, c.resolution])).toEqual([
+      ['c-1', 'open'],
+      ['c-2', 'acknowledged'],
+    ])
+    expect(view.pending[0]).toMatchObject({
+      ref: 'V-111111',
+      roundNumber: 1,
+      party: { name: 'Partido Alfa' },
+    })
+    expect(view.corrected).toEqual([])
+  })
+
+  it('moves corrected contradictions apart', () => {
+    const view = contradictionViews(
+      state([
+        roundVerification(1, {
+          findings: [
+            contradicted('c-1', {
+              resolution: 'corrected',
+              resolved_by_intervention_id: 'i-7',
+            }),
+          ],
+        }),
+      ]),
+    )
+
+    expect(view.pending).toEqual([])
+    expect(view.corrected.map((c) => [c.claimId, c.resolvedBy])).toEqual([
+      ['c-1', 'i-7'],
+    ])
+  })
+
+  it('excludes rounds whose verification did not complete', () => {
+    const view = contradictionViews(
+      state(
+        (['skipped', 'failed', 'pending', 'paused'] as const).map((status, i) =>
+          roundVerification(i + 1, {
+            status,
+            findings: [contradicted(`c-${i}`)],
+          }),
+        ),
+      ),
+    )
+
+    expect(view).toEqual({ pending: [], corrected: [] })
+  })
+
+  it('treats historical findings without resolution as open', () => {
+    const view = contradictionViews(
+      state([
+        roundVerification(1, {
+          findings: [finding('c-1', { status: 'contradicted' })],
+        }),
+      ]),
+    )
+
+    expect(view.pending.map((c) => [c.ref, c.resolution])).toEqual([
+      [null, 'open'],
+    ])
   })
 })

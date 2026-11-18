@@ -3,11 +3,18 @@ import { ApiError, getChunk } from '../api/client.ts'
 import type { Citation } from '../api/types.ts'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
+import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { StopButton } from '../components/StopButton.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
-import { type PassageState, interventionViews } from '../debate/views.ts'
+import {
+  type PassageState,
+  awaitingRound,
+  contradictionViews,
+  interventionViews,
+  verificationViews,
+} from '../debate/views.ts'
 
 interface DebateContainerProps {
   debateId: string
@@ -20,6 +27,8 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     reconnectAttempt,
     start,
     stop,
+    retryVerification,
+    skipVerification,
     retry,
     dismissError,
   } = useDebateSocket(debateId)
@@ -61,6 +70,19 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     }
   }, [connection, status, start])
 
+  const decisionRound = awaitingRound(state)
+  const decision =
+    decisionRound === null
+      ? undefined
+      : {
+          roundNumber: decisionRound,
+          controls: {
+            pending: state.decisionPending !== null,
+            onRetry: retryVerification,
+            onSkip: skipVerification,
+          },
+        }
+
   const alerts = debateAlerts({
     error: state.error,
     connection,
@@ -74,7 +96,10 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       ) : (
         <>
           <h2 id="debate-title">{state.debate.question}</h2>
-          <SimulationNotice mode={state.debate.config.grounding_mode} />
+          <SimulationNotice
+            mode={state.debate.config.grounding_mode}
+            factCheck={state.debate.config.fact_check_enabled ?? false}
+          />
           <DebateStatusBar
             status={state.debate.status}
             reason={state.debate.status_reason}
@@ -85,10 +110,15 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             participants={state.participants}
           />
           <StopButton status={state.debate.status} onStop={stop} />
+          {state.verifications.length > 0 && (
+            <PendingContradictions view={contradictionViews(state)} />
+          )}
           <InterventionList
             items={interventionViews(state)}
             passages={passages}
             onRequestPassage={requestPassage}
+            verifications={verificationViews(state)}
+            decision={decision}
           />
         </>
       )}
