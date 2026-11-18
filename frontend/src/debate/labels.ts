@@ -2,11 +2,13 @@
 
 import type {
   ClaimKind,
+  ClaimResolution,
   DebateStatus,
   DocumentFormat,
   DocumentStatus,
   EvidenceRelation,
   EvidenceStatus,
+  FindingFlag,
   GroundingMode,
   IngestAction,
   InterventionKind,
@@ -209,4 +211,40 @@ export const EVIDENCE_RELATION_LABELS: Record<EvidenceRelation, string> = {
   supports: 'Respalda',
   contradicts: 'Contradice',
   context: 'Contexto',
+}
+
+// Status of a contradicted claim across later rounds.
+export const RESOLUTION_LABELS: Record<ClaimResolution, string> = {
+  open: 'Pendiente',
+  acknowledged: 'Reconocida sin rectificar',
+  corrected: 'Rectificada',
+}
+
+// Chip of a `[RECTIFICO V-…]` / `[RECONOZCO V-…]` marker.
+export const MARKER_LABELS: Record<'corrected' | 'acknowledged', string> = {
+  corrected: 'Rectificación',
+  acknowledged: 'Reconocimiento',
+}
+
+export const FINDING_FLAG_LABELS: Record<FindingFlag, string> = {
+  temporal_conflict: 'Conflicto temporal entre versiones',
+  undated_source: 'Fuente sin fecha',
+  multiple_versions: 'Existen otras versiones de la fuente — revisar',
+}
+
+// Unknown flags from a newer server are shown as they are.
+export function findingFlagLabel(flag: string): string {
+  return FINDING_FLAG_LABELS[flag as FindingFlag] ?? `Aviso: ${flag}`
+}
+
+// `publicado: 2023-05-10 · versión v2`; a missing date is explicit.
+export function sourceDateText(
+  publicationDate: string | null,
+  version: string | null,
+): string {
+  const date =
+    publicationDate === null
+      ? 'fecha desconocida'
+      : `publicado: ${publicationDate}`
+  return version === null ? date : `${date} · versión ${version}`
 }

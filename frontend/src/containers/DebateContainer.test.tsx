@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket } from '../test/fakeWebSocket.ts'
@@ -704,3 +705,112 @@ describe('DebateContainer verification failures', () => {
     expect(socket.sent).toEqual([])
   })
 })
+
+describe('DebateContainer pending contradictions', () => {
+  const contradiction = finding('c-1', {
+    status: 'contradicted',
+    ref: 'V-abc123',
+    resolution: 'open',
+    intervention_id: 'i-1',
+    quote: 'El metro es gratis',
+  })
+
+  function withContradiction(seq: number) {
+    return snapshot(seq, {
+      debate: {
+        ...detail().debate,
+        status: 'running',
+        config: { ...detail().debate.config, grounding_mode: 'documentary' },
+      },
+      interventions: [intervention('i-1', 'El metro es gratis.')],
+      verifications: [roundVerification(1, { findings: [contradiction] })],
+    })
+  }
+
+  it('lists a pending contradiction until it is corrected', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(withContradiction(1))
+
+    const section = screen.getByRole('region', {
+      name: 'Contradicciones pendientes',
+    })
+    const pending = within(section).getByRole('list', { name: 'Pendientes' })
+    expect(within(pending).getByText('V-abc123')).toBeDefined()
+    expect(within(pending).getByText('Ronda 1')).toBeDefined()
+    expect(within(pending).getByText('Partido Alfa')).toBeDefined()
+    expect(within(pending).getByText('«El metro es gratis»')).toBeDefined()
+    expect(within(pending).getByText('Pendiente')).toBeDefined()
+    expect(
+      within(pending)
+        .getByRole('link', { name: 'Ver verificación' })
+        .getAttribute('href'),
+    ).toBe('#finding-c-1')
+
+    socket.receive(
+      intervention2Completed(2, 'Me corrijo [RECTIFICO V-abc123].'),
+    )
+    socket.receive({
+      type: 'claim.resolved',
+      debate_id: DEBATE_ID,
+      intervention_id: 'i-2',
+      seq: 3,
+      payload: {
+        claim_id: 'c-1',
+        ref: 'V-abc123',
+        round_number: 1,
+        speaker_id: 'p-alfa',
+        resolution: 'corrected',
+        resolved_by_intervention_id: 'i-2',
+        resolved_at: '2026-11-17T10:20:00Z',
+      },
+    })
+
+    expect(within(section).getByText('No hay contradicciones pendientes.')).toBeDefined()
+    fireEvent.click(within(section).getByRole('button', { name: 'Ver rectificadas' }))
+    const corrected = within(section).getByRole('list', { name: 'Rectificadas' })
+    expect(
+      within(corrected)
+        .getByRole('link', { name: 'Ver rectificación' })
+        .getAttribute('href'),
+    ).toBe('#intervention-i-2')
+
+    // The marker in the intervention is a chip linking to the finding.
+    const chip = screen.getByRole('link', { name: 'Rectificación V-abc123' })
+    expect(chip.getAttribute('href')).toBe('#finding-c-1')
+    expect(chip.getAttribute('title')).toBe('[RECTIFICO V-abc123]')
+  })
+
+  it('collapses the section', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(withContradiction(1))
+
+    const toggle = screen.getByRole('button', { name: 'Contradicciones pendientes' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('list', { name: 'Pendientes' })).toBeNull()
+  })
+
+  it('shows no section without verifications', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(running(1))
+
+    expect(
+      screen.queryByRole('region', { name: 'Contradicciones pendientes' }),
+    ).toBeNull()
+  })
+})
+
+function intervention2Completed(seq: number, content: string) {
+  return completed(seq, {
+    ...intervention('i-2', content),
+    round_number: 2,
+    sequence: 3,
+  })
+}

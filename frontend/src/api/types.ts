@@ -177,6 +177,16 @@ export type Uncertainty = 'low' | 'medium' | 'high'
 
 export type EvidenceRelation = 'supports' | 'contradicts' | 'context'
 
+// Tracked for `contradicted` claims: the speaker acknowledged it
+// (`[RECONOZCO V-…]`) or corrected it (`[RECTIFICO V-…]`).
+export type ClaimResolution = 'open' | 'acknowledged' | 'corrected'
+
+// Deterministic temporal warnings of a finding.
+export type FindingFlag =
+  | 'temporal_conflict'
+  | 'undated_source'
+  | 'multiple_versions'
+
 export interface VerificationEvidence {
   // `E1`, `E2`… numbered per claim.
   marker: string
@@ -186,6 +196,9 @@ export interface VerificationEvidence {
   party_id: string | null
   excerpt: string
   relation: EvidenceRelation
+  // Snapshot of the document metadata at verification time.
+  publication_date?: string | null
+  document_version?: string | null
 }
 
 export interface VerificationFinding {
@@ -208,6 +221,14 @@ export interface VerificationFinding {
   from_cache: boolean
   verified_at: string | null
   evidence: VerificationEvidence[]
+  // Phase 3.1 fields; absent in older payloads.
+  // Stable short reference, e.g. `V-1a2b3c`.
+  ref?: string
+  round_number?: number
+  resolution?: ClaimResolution
+  resolved_by_intervention_id?: string | null
+  resolved_at?: string | null
+  flags?: FindingFlag[]
 }
 
 export interface RoundVerification {

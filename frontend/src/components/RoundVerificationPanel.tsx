@@ -7,15 +7,19 @@ import {
   EVIDENCE_RELATION_LABELS,
   FACT_CHECK_NOTE,
   NO_VERDICT_LABEL,
+  RESOLUTION_LABELS,
   UNCERTAINTY_LABELS,
   VERIFICATION_STATUS_LABELS,
+  findingFlagLabel,
   roundVerificationLabel,
+  sourceDateText,
   verificationErrorLabel,
 } from '../debate/labels.ts'
 import {
   type EvidenceView,
   type FindingView,
   type RoundVerificationView,
+  findingAnchor,
   interventionAnchor,
 } from '../debate/views.ts'
 import { PartyBadge } from './PartyBadge.tsx'
@@ -96,8 +100,9 @@ export function RoundVerificationPanel({
 function Finding({ item }: { item: FindingView }) {
   const status = item.status ?? 'none'
   return (
-    <li className="finding">
+    <li className="finding" id={findingAnchor(item.id)}>
       <div className="finding-head">
+        {item.ref !== null && <span className="finding-ref">{item.ref}</span>}
         <PartyBadge
           name={item.party.name}
           acronym={item.party.acronym}
@@ -109,7 +114,19 @@ function Finding({ item }: { item: FindingView }) {
             ? NO_VERDICT_LABEL
             : VERIFICATION_STATUS_LABELS[item.status]}
         </span>
+        {item.status === 'contradicted' && (
+          <span className={`resolution resolution-${item.resolution}`}>
+            {RESOLUTION_LABELS[item.resolution]}
+          </span>
+        )}
       </div>
+      {item.flags.length > 0 && (
+        <ul className="finding-flags" aria-label="Avisos temporales">
+          {item.flags.map((flag) => (
+            <li key={flag}>{findingFlagLabel(flag)}</li>
+          ))}
+        </ul>
+      )}
       <blockquote className="claim-quote">{`«${item.quote}»`}</blockquote>
       {item.normalized !== null && (
         <p className="claim-text">
@@ -138,6 +155,13 @@ function Finding({ item }: { item: FindingView }) {
         <a href={`#${interventionAnchor(item.interventionId)}`}>
           Ver intervención
         </a>
+        {item.status === 'contradicted' && item.resolvedBy !== null && (
+          <a href={`#${interventionAnchor(item.resolvedBy)}`}>
+            {item.resolution === 'corrected'
+              ? 'Ver rectificación'
+              : 'Ver reconocimiento'}
+          </a>
+        )}
       </p>
       {item.evidence.length > 0 && <Evidence items={item.evidence} />}
     </li>
@@ -172,6 +196,9 @@ function Evidence({ items }: { items: EvidenceView[] }) {
               )}
               <span className={`relation relation-${e.relation}`}>
                 {EVIDENCE_RELATION_LABELS[e.relation]}
+              </span>
+              <span className="meta evidence-date">
+                {sourceDateText(e.publicationDate, e.documentVersion)}
               </span>
               <blockquote className="passage-text">{e.excerpt}</blockquote>
             </li>

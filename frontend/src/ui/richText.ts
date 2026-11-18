@@ -1,5 +1,6 @@
 // Splits intervention text into plain text, `@HANDLE` mentions of the
-// debate participants and the `[sin verificar]` / `[hipotético]` labels.
+// debate participants, the `[sin verificar]` / `[hipotético]` labels and
+// the `[RECTIFICO V-…]` / `[RECONOZCO V-…]` resolution markers.
 
 import type { Party } from '../api/types.ts'
 
@@ -14,8 +15,19 @@ export type ContentToken =
   | { kind: 'unverified'; text: string }
   | { kind: 'hypothetical'; text: string }
   | { kind: 'mention'; text: string; target: MentionTarget }
+  // `ref` is normalized (`V-` + lowercase hex).
+  | {
+      kind: 'resolution'
+      text: string
+      resolution: 'corrected' | 'acknowledged'
+      ref: string
+    }
 
 const LABELS = /(\[sin verificar\]|\[hipotético\])/i
+// Mirrors `orchestration/corrections.py` (case-insensitive, spaces
+// tolerated inside the brackets).
+const RESOLUTION_MARKER =
+  /\[\s*(RECTIFICO|RECONOZCO)\s+V\s*-\s*([0-9a-f]{6,64})\s*\]/gi
 // Mirrors the backend: a case-sensitive whole token, not part of a word
 // or of an e-mail address.
 const MENTION = /(?<![\p{L}\p{N}_@])@([A-Z][A-Z0-9]{1,9})(?![\p{L}\p{N}_])/gu
@@ -62,6 +74,26 @@ function tokenizeMentions(
   pushText(tokens, text.slice(cursor))
 }
 
+function tokenizeMarkers(
+  tokens: ContentToken[],
+  text: string,
+  targets: Map<string, MentionTarget>,
+) {
+  let cursor = 0
+  for (const match of text.matchAll(RESOLUTION_MARKER)) {
+    tokenizeMentions(tokens, text.slice(cursor, match.index), targets)
+    tokens.push({
+      kind: 'resolution',
+      text: match[0],
+      resolution:
+        match[1].toUpperCase() === 'RECTIFICO' ? 'corrected' : 'acknowledged',
+      ref: `V-${match[2].toLowerCase()}`,
+    })
+    cursor = match.index + match[0].length
+  }
+  tokenizeMentions(tokens, text.slice(cursor), targets)
+}
+
 export function tokenizeContent(
   content: string,
   targets: Map<string, MentionTarget>,
@@ -69,7 +101,7 @@ export function tokenizeContent(
   const tokens: ContentToken[] = []
   content.split(LABELS).forEach((part, index) => {
     if (index % 2 === 0) {
-      tokenizeMentions(tokens, part, targets)
+      tokenizeMarkers(tokens, part, targets)
     } else if (part.toLowerCase() === '[sin verificar]') {
       tokens.push({ kind: 'unverified', text: part })
     } else {

@@ -661,3 +661,73 @@ mark.hypothetical {
 .decision-actions button {
   margin-top: 0;
 }
+
+/* Phase 3.1: persistent contradictions and temporal warnings. */
+.contradictions {
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.contradictions h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.section-toggle {
+  font: inherit;
+  font-weight: 600;
+}
+
+.contradiction-list {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contradiction {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.finding-ref {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+
+.resolution {
+  padding: 0 0.4rem;
+  border: 1px dashed currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.8rem;
+}
+
+.resolution-corrected {
+  border-style: solid;
+}
+
+.finding-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.finding-flags li {
+  padding: 0 0.4rem;
+  background: var(--warning-bg);
+  border-radius: 0.3rem;
+}
+
+.resolution-marker {
+  display: inline-block;
+  padding: 0 0.3rem;
+  border: 1px solid currentColor;
+  border-radius: 0.3rem;
+  font-size: 0.85em;
+  font-weight: 600;
+}

@@ -23,7 +23,7 @@ import {
   initialDebateState,
 } from './debateReducer.ts'
 import type { ServerEvent } from './protocol.ts'
-import { interventionViews } from './views.ts'
+import { contradictionViews, interventionViews } from './views.ts'
 
 function apply(events: ServerEvent[], state = initialDebateState) {
   return events.reduce<DebateState>(
@@ -472,5 +472,161 @@ describe('debateReducer verification failures', () => {
       ).decisionPending,
     ).toBeNull()
     expect(apply([snapshot(5)], sent).decisionPending).toBeNull()
+  })
+})
+
+function resolved(
+  seq: number,
+  claimId: string,
+  resolution: 'acknowledged' | 'corrected' = 'corrected',
+): ServerEvent {
+  return {
+    type: 'claim.resolved',
+    debate_id: DEBATE_ID,
+    intervention_id: 'i-9',
+    seq,
+    payload: {
+      claim_id: claimId,
+      ref: 'V-aaaaaa',
+      round_number: 1,
+      speaker_id: 'p-alfa',
+      resolution,
+      resolved_by_intervention_id: 'i-9',
+      resolved_at: '2026-11-17T10:20:00Z',
+    },
+  }
+}
+
+const contradicted = (id: string, overrides = {}) =>
+  finding(id, { status: 'contradicted', resolution: 'open', ...overrides })
+
+describe('debateReducer claim resolutions', () => {
+  const base = () =>
+    apply([
+      snapshot(1, {
+        verifications: [
+          roundVerification(1, {
+            findings: [contradicted('c-1', { ref: 'V-aaaaaa' }), finding('c-2')],
+          }),
+        ],
+      }),
+    ])
+
+  it('updates the matching finding by claim id', () => {
+    const state = apply([resolved(2, 'c-1')], base())
+    const [first, second] = state.verifications[0].findings
+
+    expect(first.resolution).toBe('corrected')
+    expect(first.resolved_by_intervention_id).toBe('i-9')
+    expect(first.resolved_at).toBe('2026-11-17T10:20:00Z')
+    expect(second.resolution).toBeUndefined()
+  })
+
+  it('is idempotent on replay', () => {
+    const once = apply([resolved(2, 'c-1')], base())
+
+    expect(apply([resolved(2, 'c-1')], once)).toBe(once)
+    expect(apply([resolved(3, 'c-1')], once).verifications).toEqual(
+      once.verifications,
+    )
+  })
+
+  it('ignores an unknown claim', () => {
+    const state = base()
+
+    expect(apply([resolved(2, 'c-x')], state).verifications).toBe(
+      state.verifications,
+    )
+  })
+})
+
+describe('contradictionViews', () => {
+  const state = (verifications: ReturnType<typeof roundVerification>[]) =>
+    apply([
+      snapshot(1, {
+        debate: {
+          ...detail().debate,
+          config: { ...defaults, grounding_mode: 'documentary' },
+        },
+        verifications,
+      }),
+    ])
+
+  it('lists open and acknowledged contradictions of completed rounds', () => {
+    const view = contradictionViews(
+      state([
+        roundVerification(1, {
+          findings: [
+            contradicted('c-1', { ref: 'V-111111' }),
+            contradicted('c-2', {
+              resolution: 'acknowledged',
+              resolved_by_intervention_id: 'i-5',
+            }),
+            finding('c-3', { status: 'insufficient_evidence' }),
+            finding('c-4', { status: 'supported' }),
+          ],
+        }),
+      ]),
+    )
+
+    expect(view.pending.map((c) => [c.claimId, c.resolution])).toEqual([
+      ['c-1', 'open'],
+      ['c-2', 'acknowledged'],
+    ])
+    expect(view.pending[0]).toMatchObject({
+      ref: 'V-111111',
+      roundNumber: 1,
+      party: { name: 'Partido Alfa' },
+    })
+    expect(view.corrected).toEqual([])
+  })
+
+  it('moves corrected contradictions apart', () => {
+    const view = contradictionViews(
+      state([
+        roundVerification(1, {
+          findings: [
+            contradicted('c-1', {
+              resolution: 'corrected',
+              resolved_by_intervention_id: 'i-7',
+            }),
+          ],
+        }),
+      ]),
+    )
+
+    expect(view.pending).toEqual([])
+    expect(view.corrected.map((c) => [c.claimId, c.resolvedBy])).toEqual([
+      ['c-1', 'i-7'],
+    ])
+  })
+
+  it('excludes rounds whose verification did not complete', () => {
+    const view = contradictionViews(
+      state(
+        (['skipped', 'failed', 'pending', 'paused'] as const).map((status, i) =>
+          roundVerification(i + 1, {
+            status,
+            findings: [contradicted(`c-${i}`)],
+          }),
+        ),
+      ),
+    )
+
+    expect(view).toEqual({ pending: [], corrected: [] })
+  })
+
+  it('treats historical findings without resolution as open', () => {
+    const view = contradictionViews(
+      state([
+        roundVerification(1, {
+          findings: [finding('c-1', { status: 'contradicted' })],
+        }),
+      ]),
+    )
+
+    expect(view.pending.map((c) => [c.ref, c.resolution])).toEqual([
+      [null, 'open'],
+    ])
   })
 })

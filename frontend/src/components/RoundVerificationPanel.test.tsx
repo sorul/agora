@@ -388,3 +388,89 @@ describe('RoundVerificationPanel failures', () => {
     expect(screen.queryByRole('button', { name: 'Reintentar verificación' })).toBeNull()
   })
 })
+
+describe('RoundVerificationPanel findings context', () => {
+  it('shows the reference and the resolution of a contradiction', () => {
+    panel(
+      roundVerification(1, {
+        findings: [
+          finding('c-1', {
+            status: 'contradicted',
+            ref: 'V-abc123',
+            resolution: 'acknowledged',
+            resolved_by_intervention_id: 'i-4',
+          }),
+        ],
+      }),
+    )
+
+    expect(screen.getByText('V-abc123')).toBeDefined()
+    expect(screen.getByText('Reconocida sin rectificar')).toBeDefined()
+    expect(
+      screen.getByRole('link', { name: 'Ver reconocimiento' }).getAttribute('href'),
+    ).toBe('#intervention-i-4')
+    expect(document.getElementById('finding-c-1')).not.toBeNull()
+  })
+
+  it('shows no resolution badge for other verdicts', () => {
+    panel(
+      roundVerification(1, {
+        findings: [
+          finding('c-1', { status: 'insufficient_evidence', resolution: 'open' }),
+        ],
+      }),
+    )
+
+    expect(screen.queryByText('Pendiente')).toBeNull()
+  })
+
+  it('labels the temporal flags in Spanish', () => {
+    panel(
+      roundVerification(1, {
+        findings: [
+          finding('c-1', {
+            flags: ['temporal_conflict', 'undated_source', 'multiple_versions'],
+          }),
+        ],
+      }),
+    )
+
+    const flags = within(screen.getByRole('list', { name: 'Avisos temporales' }))
+    expect(flags.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Conflicto temporal entre versiones',
+      'Fuente sin fecha',
+      'Existen otras versiones de la fuente — revisar',
+    ])
+  })
+
+  it('shows the evidence date and version, or an unknown date', () => {
+    panel(
+      roundVerification(1, {
+        findings: [
+          finding('c-1', {
+            evidence: [
+              evidence('E1', {
+                publication_date: '2023-05-10',
+                document_version: 'v2',
+              }),
+              evidence('E2', { publication_date: null, document_version: null }),
+              // Historical evidence without the snapshot fields.
+              evidence('E3'),
+            ],
+          }),
+        ],
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Ver evidencia (3)' }))
+
+    expect(screen.getByText('publicado: 2023-05-10 · versión v2')).toBeDefined()
+    expect(screen.getAllByText('fecha desconocida')).toHaveLength(2)
+  })
+
+  it('renders historical findings without the new fields', () => {
+    panel(roundVerification(1, { findings: [finding('c-1')] }))
+
+    expect(screen.queryByRole('list', { name: 'Avisos temporales' })).toBeNull()
+    expect(screen.getByText('Respaldada')).toBeDefined()
+  })
+})

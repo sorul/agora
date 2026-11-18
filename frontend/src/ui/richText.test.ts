@@ -38,4 +38,36 @@ describe('tokenizeContent', () => {
       { kind: 'text', text: '.' },
     ])
   })
+
+  it('turns resolution markers into tokens with a normalized ref', () => {
+    expect(
+      tokenizeContent(
+        'Lo dije mal [RECTIFICO V-1A2b3c] y @PP [ reconozco v - abcdef12 ].',
+        targets,
+      ),
+    ).toEqual([
+      { kind: 'text', text: 'Lo dije mal ' },
+      {
+        kind: 'resolution',
+        text: '[RECTIFICO V-1A2b3c]',
+        resolution: 'corrected',
+        ref: 'V-1a2b3c',
+      },
+      { kind: 'text', text: ' y ' },
+      { kind: 'mention', text: '@PP', target: targets.get('PP') },
+      { kind: 'text', text: ' ' },
+      {
+        kind: 'resolution',
+        text: '[ reconozco v - abcdef12 ]',
+        resolution: 'acknowledged',
+        ref: 'V-abcdef12',
+      },
+      { kind: 'text', text: '.' },
+    ])
+  })
+
+  it('leaves malformed markers as text', () => {
+    expect(tokenizeContent('[RECTIFICO V-12] [CORRIJO V-123456]', targets))
+      .toEqual([{ kind: 'text', text: '[RECTIFICO V-12] [CORRIJO V-123456]' }])
+  })
 })

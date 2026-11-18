@@ -4,8 +4,10 @@ import type {
   ChunkOut,
   Citation,
   ClaimKind,
+  ClaimResolution,
   EvidenceRelation,
   EvidenceStatus,
+  FindingFlag,
   GroundingMode,
   InterventionKind,
   Party,
@@ -39,6 +41,8 @@ export interface InterventionView {
   invalidMarkers: string[]
   // Participants by `@HANDLE`, shared by every view of the debate.
   mentionTargets: Map<string, MentionTarget>
+  // Claim id by finding reference (`V-…`), to link resolution markers.
+  findingRefs: Map<string, string>
 }
 
 // A cited passage fetched on demand, keyed by `chunk_id`.
@@ -52,6 +56,7 @@ export function interventionViews(state: DebateState): InterventionView[] {
   const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
   const mode = state.debate?.config.grounding_mode ?? 'simulation'
   const targets = mentionTargets(state.participants)
+  const refs = findingRefs(state)
   const stored = state.interventions.map<InterventionView>((i) => {
     const party = byId.get(i.speaker_id)
     return {
@@ -71,6 +76,7 @@ export function interventionViews(state: DebateState): InterventionView[] {
       citations: i.citations ?? [],
       invalidMarkers: i.invalid_citation_markers ?? [],
       mentionTargets: targets,
+      findingRefs: refs,
     }
   })
   const live = Object.values(state.live)
@@ -92,13 +98,32 @@ export function interventionViews(state: DebateState): InterventionView[] {
       citations: [],
       invalidMarkers: [],
       mentionTargets: targets,
+      findingRefs: refs,
     }))
   return [...stored, ...live]
+}
+
+function findingRefs(state: DebateState): Map<string, string> {
+  const refs = new Map<string, string>()
+  for (const v of state.verifications) {
+    for (const f of v.findings) {
+      // Same normalization as the marker tokens: `V-` + lowercase hex.
+      if (f.ref !== undefined) {
+        refs.set(`V-${f.ref.slice(2).toLowerCase()}`, f.claim_id)
+      }
+    }
+  }
+  return refs
 }
 
 // DOM id of an intervention card, so findings can link to it.
 export function interventionAnchor(interventionId: string): string {
   return `intervention-${interventionId}`
+}
+
+// DOM id of a finding, so pending contradictions and markers link to it.
+export function findingAnchor(claimId: string): string {
+  return `finding-${claimId}`
 }
 
 export interface PartyView {
@@ -114,6 +139,9 @@ export interface EvidenceView {
   party: PartyView | null
   relation: EvidenceRelation
   excerpt: string
+  // Metadata snapshot at verification time; `null` when unknown.
+  publicationDate: string | null
+  documentVersion: string | null
 }
 
 export interface FindingView {
@@ -132,6 +160,13 @@ export interface FindingView {
   uncertainty: Uncertainty | null
   fromCache: boolean
   evidence: EvidenceView[]
+  // `null` in payloads older than Phase 3.1.
+  ref: string | null
+  roundNumber: number
+  // Only meaningful for contradicted claims.
+  resolution: ClaimResolution
+  resolvedBy: string | null
+  flags: FindingFlag[]
 }
 
 export interface RoundVerificationView {
@@ -197,9 +232,61 @@ export function verificationViews(
         party: e.party_id === null ? null : party(e.party_id),
         relation: e.relation,
         excerpt: e.excerpt,
+        publicationDate: e.publication_date ?? null,
+        documentVersion: e.document_version ?? null,
       })),
+      ref: f.ref ?? null,
+      roundNumber: f.round_number ?? v.round_number,
+      resolution: f.resolution ?? 'open',
+      resolvedBy: f.resolved_by_intervention_id ?? null,
+      flags: f.flags ?? [],
     })),
   }))
+}
+
+export interface ContradictionView {
+  claimId: string
+  ref: string | null
+  roundNumber: number
+  party: PartyView
+  quote: string
+  resolution: ClaimResolution
+  interventionId: string
+  // Intervention that corrected or acknowledged it.
+  resolvedBy: string | null
+}
+
+export interface ContradictionsView {
+  // Contradicted and not corrected (open or acknowledged).
+  pending: ContradictionView[]
+  corrected: ContradictionView[]
+}
+
+// Derived, never stored: contradicted findings of rounds whose
+// verification completed (skipped, failed or pending rounds have no
+// verdicts to rely on). `insufficient_evidence` is never a contradiction.
+export function contradictionViews(state: DebateState): ContradictionsView {
+  const pending: ContradictionView[] = []
+  const corrected: ContradictionView[] = []
+  for (const round of verificationViews(state)) {
+    if (round.status !== 'completed') continue
+    for (const f of round.findings) {
+      if (f.status !== 'contradicted') continue
+      const item: ContradictionView = {
+        claimId: f.id,
+        ref: f.ref,
+        roundNumber: f.roundNumber,
+        party: f.party,
+        quote: f.quote,
+        resolution: f.resolution,
+        interventionId: f.interventionId,
+        resolvedBy: f.resolvedBy,
+      }
+      if (f.resolution === 'corrected') corrected.push(item)
+      else pending.push(item)
+    }
+  }
+  return { pending, corrected }
 }
 
 function sameText(a: string, b: string): boolean {

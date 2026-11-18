@@ -9,6 +9,8 @@
 // - A snapshot or a status change clears the latest error.
 // - `round.verified` upserts the round's verification by round number;
 //   replays and older events are dropped by the `seq` cursor.
+// - `claim.resolved` updates the matching finding by claim id; applying
+//   it twice gives the same state.
 // - A verification decision (retry / skip) sent by the moderator stays
 //   pending until the server answers with a status change, an error or a
 //   snapshot, so it cannot be sent twice.
@@ -218,6 +220,32 @@ function applyLive(
           ),
           value,
         ]),
+      }
+    }
+    case 'claim.resolved': {
+      const value = event.payload
+      const known = state.verifications.some((v) =>
+        v.findings.some((f) => f.claim_id === value.claim_id),
+      )
+      if (!known) {
+        return state
+      }
+      return {
+        ...state,
+        verifications: state.verifications.map((v) => ({
+          ...v,
+          findings: v.findings.map((f) =>
+            f.claim_id === value.claim_id
+              ? {
+                  ...f,
+                  resolution: value.resolution,
+                  resolved_by_intervention_id:
+                    value.resolved_by_intervention_id,
+                  resolved_at: value.resolved_at,
+                }
+              : f,
+          ),
+        })),
       }
     }
     case 'cost.updated':

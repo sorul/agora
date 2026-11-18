@@ -3,6 +3,7 @@
 // `src/agora/orchestration/events.py`.
 
 import type {
+  ClaimResolution,
   Costs,
   DebateDetail,
   DebateStatus,
@@ -75,6 +76,20 @@ export type InterventionCancelledEvent = Envelope<
   { reason: string }
 >
 export type CostUpdatedEvent = Envelope<'cost.updated', Costs>
+// A contradicted claim acknowledged or corrected by an intervention (the
+// envelope's `intervention_id`).
+export type ClaimResolvedEvent = Envelope<
+  'claim.resolved',
+  {
+    claim_id: string
+    ref: string
+    round_number: number
+    speaker_id: string
+    resolution: ClaimResolution
+    resolved_by_intervention_id: string
+    resolved_at: string
+  }
+>
 
 // Replies to a client message carry `seq: null`.
 export interface ErrorEvent {
@@ -102,6 +117,7 @@ export type ServerEvent =
   | InterventionCompletedEvent
   | InterventionCancelledEvent
   | CostUpdatedEvent
+  | ClaimResolvedEvent
   | ErrorEvent
 
 export type ClientCommand =
@@ -128,6 +144,7 @@ const SERVER_EVENT_TYPES = new Set<string>([
   'intervention.completed',
   'intervention.cancelled',
   'cost.updated',
+  'claim.resolved',
   'error',
 ])
 

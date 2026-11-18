@@ -3,6 +3,7 @@ import { ApiError, getChunk } from '../api/client.ts'
 import type { Citation } from '../api/types.ts'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
+import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { StopButton } from '../components/StopButton.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
@@ -10,6 +11,7 @@ import { useDebateSocket } from '../debate/useDebateSocket.ts'
 import {
   type PassageState,
   awaitingRound,
+  contradictionViews,
   interventionViews,
   verificationViews,
 } from '../debate/views.ts'
@@ -108,6 +110,9 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             participants={state.participants}
           />
           <StopButton status={state.debate.status} onStop={stop} />
+          {state.verifications.length > 0 && (
+            <PendingContradictions view={contradictionViews(state)} />
+          )}
           <InterventionList
             items={interventionViews(state)}
             passages={passages}
