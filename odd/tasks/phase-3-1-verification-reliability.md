@@ -76,6 +76,30 @@ or mid-round intervention (Phase 4).
   history table (one row per attempt: status, error, cost, timestamps).
   Claims are replaced atomically on success (no duplicates). Cost per
   attempt and round total are explainable from the ledger.
+- As implemented (T1):
+  - Signal `VerificationAwaitingDecision` (orchestration.fact_check);
+    runner `_settle` → `awaiting_verification`, reason
+    `verification_failed`, `error` event `{code, message, round_number,
+    error}`. Budget refusal: round `paused`, error `budget`.
+  - Timeout `AGORA_FACT_CHECK_TIMEOUT_SECONDS` (default 120) via
+    `asyncio.wait_for`; the metered client settles the cut-off call as
+    `incomplete`.
+  - Attempt row written `pending` before any call and settled after;
+    attempt cost = round ledger total after − before (crash-cut attempts
+    keep `cost_eur` NULL). Pre-migration rounds: `attempt` 1, no history.
+  - Continuation replays persisted interventions into the coordinator
+    (last speaker / turn history) before opening `start_round`;
+    `next_sequence` = max stored + 1; recursion limit over the remaining
+    rounds.
+  - Recovery rule: a `running` debate with no `running` round whose
+    highest round is `completed` and whose verification for it is
+    `pending`/`failed`/`paused` → `awaiting_verification`
+    (`verification_failed`), pending verification/attempt → `failed`
+    `interrupted`. Covers crashes during the first attempt and retries.
+    Crash after a completed verification but before the next round opens
+    → still `interrupted`.
+  - WS: `retry_verification` / `skip_verification`; error code
+    `not_awaiting_verification`. Debate `running` during a retry.
 
 ### Persistent feedback (T2)
 
@@ -116,8 +140,10 @@ or mid-round intervention (Phase 4).
 
 ## Tasks
 
-- [ ] **T1 Failure pause, retry, continue** — backend + tests. Route:
-  delegated.
+- [x] **T1 Failure pause, retry, continue** — backend + tests. Route:
+  delegated (one writer; 2+ non-trivial files). Commits `d87af3c`
+  (orchestration, persistence, REST DTO) and `99c2597` (WebSocket
+  controls).
 - [ ] **T2 Persistent feedback + corrections** — backend + tests. Route:
   delegated.
 - [ ] **T3 Document dates/versions** — backend + tests. Route: delegated.
@@ -135,7 +161,11 @@ Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
 ## Progress
 
 - Branch created; exploration done; baseline 556 backend / 186 frontend.
+- T1 done: 574 passed, 2 skipped; ruff check/format and mypy clean. New
+  tests were written after the implementation (RED observed only on the
+  four Phase 3 tests whose expected behavior changed). Docs
+  (`docs/architecture.md`) pending for T5.
 
 ## Next step
 
-T1.
+T2.
