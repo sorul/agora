@@ -264,6 +264,11 @@ class DebateRunner:
     try:
       await graph.ainvoke(initial_state(ctx.debate_id), graph_config)
     except asyncio.CancelledError:
+      # A cancel that lands after the finish node persisted FINISHED (e.g.
+      # a shutdown while its status event is published) must not rewrite
+      # a completed debate as stopped.
+      if ctx.status is DebateStatus.FINISHED:
+        raise
       await self._settle(
         ctx,
         conn,

@@ -131,6 +131,13 @@ npx tsc -b && npx oxlint`.
   Document association tests (filename never infers a party). Checks:
   pytest 479 passed / 2 skipped, ruff check clean, ruff format clean,
   mypy clean.
+- T1b (inline, found while verifying historical compatibility; T2 =
+  c701720): a cancel landing after the finish node persisted FINISHED
+  (e.g. shutdown while the status event is published) rewrote the debate
+  as `stopped`. Runner now re-raises without settling when the context is
+  already FINISHED. RED observed (`STOPPED is FINISHED` assertion) in
+  `test_shutdown_after_finish_keeps_the_debate_finished`, then GREEN.
+  Checks: pytest 480 passed / 2 skipped, ruff, format, mypy clean.
 
 ## Next step
 

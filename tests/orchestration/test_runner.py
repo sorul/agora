@@ -325,6 +325,52 @@ async def test_shutdown_stops_every_debate(env: Env) -> None:
     assert not runner.is_running(debate_id)
 
 
+class HangAfterFinishBus(RecordingBus):
+  """Blocks the run right after the `finished` status is published."""
+
+  def __init__(self, **kwargs: Any) -> None:
+    super().__init__(**kwargs)
+    self.finished = asyncio.Event()
+
+  async def publish(
+    self,
+    type: EventType,
+    debate_id: str,
+    payload: dict[str, Any],
+    *,
+    intervention_id: str | None = None,
+  ) -> DebateEvent:
+    event = await super().publish(
+      type, debate_id, payload, intervention_id=intervention_id
+    )
+    if type == 'debate.status' and payload['status'] == 'finished':
+      self.finished.set()
+      await asyncio.Event().wait()
+    return event
+
+
+async def test_shutdown_after_finish_keeps_the_debate_finished(
+  env: Env,
+) -> None:
+  await env.create(max_words_per_intervention=20)
+  bus = HangAfterFinishBus()
+  runner = DebateRunner(
+    settings=env.settings,
+    inner_llm=fake_llm(),
+    sink=bus,
+    checkpointer=env.saver,
+  )
+  await runner.start('d1')
+  await asyncio.wait_for(bus.finished.wait(), timeout=5)
+
+  await runner.shutdown()
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.FINISHED
+  assert debate.status_reason is None
+  assert not runner.is_running('d1')
+
+
 async def test_stop_of_an_idle_debate_returns_false(env: Env) -> None:
   await env.create()
   assert await env.runner(fake_llm()).stop('d1') is False
