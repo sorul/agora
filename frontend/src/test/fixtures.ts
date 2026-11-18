@@ -3,10 +3,12 @@ import type {
   DebateConfig,
   DebateDefaults,
   DebateDetail,
+  DebateStatus,
   DocumentOut,
   Intervention,
   Party,
   RoundVerification,
+  VerificationAttempt,
   VerificationEvidence,
   VerificationFinding,
 } from '../api/types.ts'
@@ -304,5 +306,60 @@ export function verified(seq: number, value: RoundVerification): ServerEvent {
     intervention_id: null,
     seq,
     payload: value,
+  }
+}
+
+export function attempt(
+  number: number,
+  overrides: Partial<VerificationAttempt> = {},
+): VerificationAttempt {
+  return {
+    attempt: number,
+    status: 'failed',
+    error: 'timeout',
+    cost_eur: '0.0010',
+    started_at: '2026-11-17T10:04:00Z',
+    completed_at: '2026-11-17T10:05:00Z',
+    ...overrides,
+  }
+}
+
+export function statusEvent(
+  seq: number,
+  status: DebateStatus,
+  reason: string | null = null,
+  message: string | null = null,
+): ServerEvent {
+  return {
+    type: 'debate.status',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: { status, reason, message },
+  }
+}
+
+export function roundStarted(seq: number, roundNumber: number): ServerEvent {
+  return {
+    type: 'round.started',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: { round_number: roundNumber },
+  }
+}
+
+export function errorEvent(
+  seq: number | null,
+  code: string,
+  message: string,
+  extra: { round_number?: number; error?: string } = {},
+): ServerEvent {
+  return {
+    type: 'error',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: { code, message, ...extra },
   }
 }

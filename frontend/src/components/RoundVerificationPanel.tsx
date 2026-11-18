@@ -1,5 +1,8 @@
 import { useId, useState } from 'react'
+import { formatEur } from '../api/format.ts'
+import type { VerificationAttempt } from '../api/types.ts'
 import {
+  ATTEMPT_STATUS_LABELS,
   CLAIM_KIND_LABELS,
   EVIDENCE_RELATION_LABELS,
   FACT_CHECK_NOTE,
@@ -17,18 +20,35 @@ import {
 } from '../debate/views.ts'
 import { PartyBadge } from './PartyBadge.tsx'
 
+// Moderator controls of a round whose verification failed.
+export interface VerificationDecisionControls {
+  // A decision was sent and the server has not answered yet.
+  pending: boolean
+  onRetry: () => void
+  onSkip: () => void
+}
+
 interface RoundVerificationPanelProps {
   view: RoundVerificationView
+  // Only for the round awaiting the moderator's decision.
+  decision?: VerificationDecisionControls
 }
+
+// Statuses whose stored error explains the outcome.
+const EXPLAINED = new Set(['failed', 'paused', 'skipped'])
 
 // Independent fact-check of one round. It reports claims one by one and
 // never aggregates them per party: no scores, counts or rankings.
 // Verdict colors are fixed status colors, never party colors, and always
 // come with their text label.
-export function RoundVerificationPanel({ view }: RoundVerificationPanelProps) {
+export function RoundVerificationPanel({
+  view,
+  decision,
+}: RoundVerificationPanelProps) {
   const titleId = useId()
-  const reason =
-    view.status === 'failed' ? verificationErrorLabel(view.error) : null
+  const reason = EXPLAINED.has(view.status)
+    ? verificationErrorLabel(view.error)
+    : null
   return (
     <section
       className="verification"
@@ -43,7 +63,17 @@ export function RoundVerificationPanel({ view }: RoundVerificationPanelProps) {
           {roundVerificationLabel(view.status, view.mode)}
         </span>
       </header>
-      {reason !== null && <p className="verification-reason">{reason}</p>}
+      {reason !== null && (
+        <p className="verification-reason">
+          {view.status === 'skipped' ? `Motivo del fallo: ${reason}` : reason}
+        </p>
+      )}
+      {view.attempt !== null && view.attempts.length > 0 && (
+        <Attempts current={view.attempt} items={view.attempts} />
+      )}
+      {decision !== undefined && (
+        <Decision roundNumber={view.roundNumber} controls={decision} />
+      )}
       {view.status !== 'not_applicable' && (
         <p className="hint">{FACT_CHECK_NOTE}</p>
       )}
@@ -147,6 +177,107 @@ function Evidence({ items }: { items: EvidenceView[] }) {
             </li>
           ))}
         </ol>
+      )}
+    </div>
+  )
+}
+
+function Attempts({
+  current,
+  items,
+}: {
+  current: number
+  items: VerificationAttempt[]
+}) {
+  return (
+    <div className="attempts">
+      <p className="meta">{`Intento actual: ${current}`}</p>
+      <ol aria-label="Historial de intentos">
+        {items.map((a) => {
+          const reason = verificationErrorLabel(a.error)
+          const parts = [
+            `Intento ${a.attempt}`,
+            ATTEMPT_STATUS_LABELS[a.status],
+            reason,
+            a.cost_eur === null ? 'coste desconocido' : formatEur(a.cost_eur),
+          ]
+          return (
+            <li key={a.attempt}>
+              {parts.filter((p): p is string => p !== null).join(' · ')}
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
+function Decision({
+  roundNumber,
+  controls,
+}: {
+  roundNumber: number
+  controls: VerificationDecisionControls
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const noteId = useId()
+  const { pending } = controls
+  return (
+    <div
+      className="verification-decision"
+      role="group"
+      aria-label="Decisión del moderador"
+    >
+      <p>
+        {'La verificación de esta ronda no se completó. El debate no ' +
+          'continuará hasta que decidas.'}
+      </p>
+      {confirming ? (
+        <>
+          <p id={noteId} className="hint">
+            {`La ronda ${roundNumber} quedará marcada como no verificada y ` +
+              'el debate continuará.'}
+          </p>
+          <div className="decision-actions">
+            <button
+              type="button"
+              aria-describedby={noteId}
+              disabled={pending}
+              onClick={() => {
+                setConfirming(false)
+                controls.onSkip()
+              }}
+            >
+              Confirmar: continuar sin verificar
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setConfirming(false)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="decision-actions">
+          <button type="button" disabled={pending} onClick={controls.onRetry}>
+            Reintentar verificación
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={pending}
+            onClick={() => setConfirming(true)}
+          >
+            Continuar sin verificar
+          </button>
+        </div>
+      )}
+      {pending && (
+        <p className="hint" role="status">
+          Enviando la decisión…
+        </p>
       )}
     </div>
   )

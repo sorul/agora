@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEBATE_ID,
+  attempt,
   citation,
   completed,
   defaults,
@@ -11,8 +12,10 @@ import {
   snapshot,
   started,
   startedPayload,
+  statusEvent,
   token,
   verified,
+  errorEvent,
 } from '../test/fixtures.ts'
 import {
   type DebateState,
@@ -407,5 +410,67 @@ describe('debateReducer round verifications', () => {
     ])
 
     expect(state.verifications).toEqual([done])
+  })
+})
+
+describe('debateReducer verification failures', () => {
+  it('moves to awaiting_verification with its reason and message', () => {
+    const state = apply([
+      snapshot(1, { debate: { ...detail().debate, status: 'running' } }),
+      statusEvent(
+        2,
+        'awaiting_verification',
+        'verification_failed',
+        'La verificación falló.',
+      ),
+    ])
+
+    expect(state.debate?.status).toBe('awaiting_verification')
+    expect(state.debate?.status_reason).toBe('verification_failed')
+    expect(state.statusMessage).toBe('La verificación falló.')
+  })
+
+  it('keeps the attempt and its history from round.verified', () => {
+    const state = apply([
+      snapshot(1),
+      verified(
+        2,
+        roundVerification(1, {
+          status: 'completed',
+          attempt: 2,
+          attempts: [attempt(1), attempt(2, { status: 'completed' })],
+          cost_eur: '0.0020',
+        }),
+      ),
+    ])
+
+    expect(state.verifications[0].attempt).toBe(2)
+    expect(state.verifications[0].attempts?.map((a) => a.status)).toEqual([
+      'failed',
+      'completed',
+    ])
+    expect(state.verifications[0].cost_eur).toBe('0.0020')
+  })
+
+  it('keeps a decision pending until the server answers', () => {
+    const awaiting = apply([
+      snapshot(1, {
+        debate: { ...detail().debate, status: 'awaiting_verification' },
+      }),
+    ])
+    const sent = debateReducer(awaiting, {
+      type: 'decisionSent',
+      decision: 'retry_verification',
+    })
+    expect(sent.decisionPending).toBe('retry_verification')
+
+    expect(apply([statusEvent(2, 'running')], sent).decisionPending).toBeNull()
+    expect(
+      apply(
+        [errorEvent(null, 'not_awaiting_verification', 'No espera.')],
+        sent,
+      ).decisionPending,
+    ).toBeNull()
+    expect(apply([snapshot(5)], sent).decisionPending).toBeNull()
   })
 })

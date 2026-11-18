@@ -5,11 +5,12 @@ import {
   screen,
   within,
 } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RoundVerification } from '../api/types.ts'
 import { initialDebateState } from '../debate/debateReducer.ts'
 import { verificationViews } from '../debate/views.ts'
 import {
+  attempt,
   defaults,
   detail,
   evidence,
@@ -17,13 +18,17 @@ import {
   parties,
   roundVerification,
 } from '../test/fixtures.ts'
-import { RoundVerificationPanel } from './RoundVerificationPanel.tsx'
+import {
+  RoundVerificationPanel,
+  type VerificationDecisionControls,
+} from './RoundVerificationPanel.tsx'
 
 afterEach(cleanup)
 
 function panel(
   value: RoundVerification,
   mode: 'simulation' | 'documentary' = 'documentary',
+  decision?: VerificationDecisionControls,
 ) {
   const [view] = verificationViews({
     ...initialDebateState,
@@ -34,7 +39,7 @@ function panel(
     participants: parties,
     verifications: [value],
   })
-  return render(<RoundVerificationPanel view={view} />)
+  return render(<RoundVerificationPanel view={view} decision={decision} />)
 }
 
 function region() {
@@ -275,5 +280,111 @@ describe('RoundVerificationPanel', () => {
     expect(region().textContent).not.toMatch(
       /ranking|puntuaci|ganador|credibilidad|%|\d+\s*\/\s*\d+/i,
     )
+  })
+})
+
+describe('RoundVerificationPanel failures', () => {
+  it.each([
+    ['timeout', 'El verificador superó el tiempo máximo.'],
+    ['budget', 'Presupuesto insuficiente para verificar.'],
+    ['llm_error: timeout', 'El modelo de lenguaje del verificador no respondió correctamente.'],
+  ])('explains the %s failure', (error, label) => {
+    panel(roundVerification(1, { status: 'failed', error, findings: [] }))
+
+    expect(screen.getByText(label)).toBeDefined()
+  })
+
+  it('explains a round paused by the budget', () => {
+    panel(roundVerification(1, { status: 'paused', error: 'budget', findings: [] }))
+
+    expect(
+      screen.getByText('Presupuesto insuficiente para verificar.'),
+    ).toBeDefined()
+  })
+
+  it('shows the current attempt and its history with costs', () => {
+    panel(
+      roundVerification(1, {
+        status: 'failed',
+        error: 'budget',
+        attempt: 2,
+        attempts: [
+          attempt(1, { error: 'timeout', cost_eur: '0.0010' }),
+          attempt(2, { status: 'paused', error: 'budget', cost_eur: null }),
+        ],
+        findings: [],
+      }),
+    )
+
+    expect(screen.getByText('Intento actual: 2')).toBeDefined()
+    const history = within(
+      screen.getByRole('list', { name: 'Historial de intentos' }),
+    ).getAllByRole('listitem')
+    expect(history.map((li) => li.textContent)).toEqual([
+      'Intento 1 · Fallido · El verificador superó el tiempo máximo. · 0,0010 €',
+      'Intento 2 · Sin presupuesto · Presupuesto insuficiente para verificar. · coste desconocido',
+    ])
+  })
+
+  it('marks a skipped round as continued without verification', () => {
+    panel(roundVerification(1, { status: 'skipped', error: 'timeout', findings: [] }))
+
+    expect(screen.getByText('Continuada sin verificación')).toBeDefined()
+    expect(
+      screen.getByText(
+        'Motivo del fallo: El verificador superó el tiempo máximo.',
+      ),
+    ).toBeDefined()
+    expect(screen.queryByText('Completada')).toBeNull()
+  })
+
+  it('renders a historical round without attempts', () => {
+    panel(roundVerification(1))
+
+    expect(screen.queryByText(/Intento actual/)).toBeNull()
+  })
+
+  it('retries, or skips only after confirming', () => {
+    const controls = { pending: false, onRetry: vi.fn(), onSkip: vi.fn() }
+    panel(
+      roundVerification(2, { status: 'failed', error: 'timeout', findings: [] }),
+      'documentary',
+      controls,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar verificación' }))
+    expect(controls.onRetry).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continuar sin verificar' }))
+    expect(controls.onSkip).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        'La ronda 2 quedará marcada como no verificada y el debate continuará.',
+      ),
+    ).toBeDefined()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirmar: continuar sin verificar' }),
+    )
+    expect(controls.onSkip).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables the decision while one is being sent', () => {
+    panel(
+      roundVerification(1, { status: 'failed', error: 'timeout', findings: [] }),
+      'documentary',
+      { pending: true, onRetry: vi.fn(), onSkip: vi.fn() },
+    )
+
+    const retry = screen.getByRole('button', { name: 'Reintentar verificación' })
+    const skip = screen.getByRole('button', { name: 'Continuar sin verificar' })
+    expect((retry as HTMLButtonElement).disabled).toBe(true)
+    expect((skip as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Enviando la decisión…')).toBeDefined()
+  })
+
+  it('offers no decision without controls', () => {
+    panel(roundVerification(1, { status: 'failed', error: 'timeout', findings: [] }))
+
+    expect(screen.queryByRole('button', { name: 'Reintentar verificación' })).toBeNull()
   })
 })

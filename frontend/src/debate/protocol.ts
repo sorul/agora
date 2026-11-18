@@ -82,7 +82,13 @@ export interface ErrorEvent {
   debate_id: string
   intervention_id: string | null
   seq: number | null
-  payload: { code: string; message: string }
+  payload: {
+    code: string
+    message: string
+    // Sent with `verification_failed`.
+    round_number?: number
+    error?: string
+  }
 }
 
 export type ServerEvent =
@@ -98,7 +104,14 @@ export type ServerEvent =
   | CostUpdatedEvent
   | ErrorEvent
 
-export type ClientCommand = { type: 'start' } | { type: 'stop' }
+export type ClientCommand =
+  | { type: 'start' }
+  | { type: 'stop' }
+  // Only valid while the debate is `awaiting_verification`.
+  | { type: 'retry_verification' }
+  | { type: 'skip_verification' }
+
+export type VerificationDecision = 'retry_verification' | 'skip_verification'
 
 // Close codes sent by the server.
 export const NOT_FOUND_CLOSE_CODE = 4404

@@ -551,6 +551,7 @@ mark.hypothetical {
 .round-check-pending,
 .round-check-paused,
 .round-check-cancelled,
+.round-check-skipped,
 .round-check-not_applicable {
   border-style: dashed;
   color: var(--muted);
@@ -631,4 +632,32 @@ mark.hypothetical {
 .toggle {
   display: block;
   margin-top: 0.5rem;
+}
+
+/* Phase 3.1: failed verifications wait for the moderator. */
+.attempts ol {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+  font-size: 0.85rem;
+}
+
+.verification-decision {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 4px solid #e0a800;
+  background: var(--warning-bg);
+}
+
+.verification-decision p {
+  margin: 0.25rem 0;
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.decision-actions button {
+  margin-top: 0;
 }

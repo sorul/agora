@@ -11,6 +11,7 @@ import type {
   Party,
   RoundVerificationStatus,
   Uncertainty,
+  VerificationAttempt,
   VerificationStatus,
 } from '../api/types.ts'
 import { NEUTRAL_PARTY_COLOR } from '../ui/partyColor.ts'
@@ -138,7 +139,23 @@ export interface RoundVerificationView {
   status: RoundVerificationStatus
   error: string | null
   mode: GroundingMode
+  // Current attempt; `null` for rounds verified before Phase 3.1.
+  attempt: number | null
+  // Oldest first.
+  attempts: VerificationAttempt[]
   findings: FindingView[]
+}
+
+// Round whose failed verification waits for the moderator: the latest
+// `failed` / `paused` one while the debate is `awaiting_verification`.
+export function awaitingRound(state: DebateState): number | null {
+  if (state.debate?.status !== 'awaiting_verification') {
+    return null
+  }
+  const candidates = state.verifications.filter(
+    (v) => v.status === 'failed' || v.status === 'paused',
+  )
+  return candidates.at(-1)?.round_number ?? null
 }
 
 export function verificationViews(
@@ -159,6 +176,8 @@ export function verificationViews(
     status: v.status,
     error: v.error,
     mode,
+    attempt: v.attempt ?? null,
+    attempts: v.attempts ?? [],
     findings: v.findings.map((f) => ({
       id: f.claim_id,
       interventionId: f.intervention_id,

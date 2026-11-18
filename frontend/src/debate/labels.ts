@@ -24,6 +24,7 @@ export const STATUS_LABELS: Record<DebateStatus, string> = {
   finished: 'Finalizado',
   failed: 'Con errores',
   interrupted: 'Interrumpido',
+  awaiting_verification: 'Esperando decisión sobre la verificación',
 }
 
 export const KIND_LABELS: Record<InterventionKind, string> = {
@@ -31,6 +32,10 @@ export const KIND_LABELS: Record<InterventionKind, string> = {
   reply: 'Réplica',
   moderator: 'Moderación',
 }
+
+const AWAITING_EXPLANATION =
+  'La verificación de una ronda no se completó. El debate no continuará ' +
+  'hasta que el moderador decida reintentarla o continuar sin verificar.'
 
 // Used when the status came from a snapshot, which carries only the code.
 const REASON_LABELS: Record<string, string> = {
@@ -43,6 +48,7 @@ const REASON_LABELS: Record<string, string> = {
   llm_authentication: 'El proveedor del modelo de lenguaje rechazó las credenciales.',
   llm_rate_limit: 'El proveedor del modelo de lenguaje limitó las peticiones.',
   internal_error: 'Se produjo un error interno y el debate se detuvo.',
+  verification_failed: AWAITING_EXPLANATION,
 }
 
 // Startup recovery records `server_crash`, optionally with a `:detail`
@@ -58,6 +64,7 @@ export const STATUS_EXPLANATIONS: Partial<Record<DebateStatus, string>> = {
   stopped: 'El debate se ha detenido.',
   failed: 'El debate terminó con errores.',
   interrupted: CRASH_LABEL,
+  awaiting_verification: AWAITING_EXPLANATION,
 }
 
 export function reasonLabel(reason: string | null): string | null {
@@ -136,7 +143,20 @@ export function roundVerificationLabel(
       return mode === 'simulation'
         ? 'No aplica en modo simulación'
         : 'No aplica: verificación desactivada'
+    case 'skipped':
+      return 'Continuada sin verificación'
   }
+}
+
+// Outcome of one verification attempt.
+export const ATTEMPT_STATUS_LABELS: Record<RoundVerificationStatus, string> = {
+  pending: 'En curso',
+  completed: 'Completado',
+  failed: 'Fallido',
+  paused: 'Sin presupuesto',
+  cancelled: 'Cancelado',
+  not_applicable: 'No aplica',
+  skipped: 'Omitido',
 }
 
 const VERIFICATION_ERROR_LABELS: Record<string, string> = {
@@ -145,7 +165,8 @@ const VERIFICATION_ERROR_LABELS: Record<string, string> = {
   external_source_disabled:
     'La verificación necesitaba una fuente externa y están desactivadas.',
   internal_error: 'Se produjo un error interno durante la verificación.',
-  budget: 'Se alcanzó el presupuesto máximo del debate.',
+  timeout: 'El verificador superó el tiempo máximo.',
+  budget: 'Presupuesto insuficiente para verificar.',
   interrupted:
     'La verificación se interrumpió por un cierre inesperado del servidor.',
 }

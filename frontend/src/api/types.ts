@@ -10,6 +10,9 @@ export type DebateStatus =
   | 'failed'
   // Left `running` by a crash; reconciled at server startup.
   | 'interrupted'
+  // A round verification failed; the moderator retries it or continues
+  // without verifying. During a retry the debate is `running`.
+  | 'awaiting_verification'
 
 export type InterventionKind = 'opening' | 'reply' | 'moderator'
 
@@ -154,6 +157,8 @@ export type RoundVerificationStatus =
   | 'paused'
   | 'cancelled'
   | 'not_applicable'
+  // The moderator continued without verifying; never shown as verified.
+  | 'skipped'
 
 export type ClaimKind =
   | 'factual'
@@ -216,6 +221,21 @@ export interface RoundVerification {
   started_at: string
   completed_at: string | null
   findings: VerificationFinding[]
+  // Current attempt (1-based); absent before Phase 3.1.
+  attempt?: number
+  // Oldest first; `[]` for historical and not applicable rounds.
+  attempts?: VerificationAttempt[]
+}
+
+// One verification attempt of a round; `cost_eur` is `null` when the
+// attempt was cut by a crash.
+export interface VerificationAttempt {
+  attempt: number
+  status: RoundVerificationStatus
+  error: string | null
+  cost_eur: string | null
+  started_at: string
+  completed_at: string | null
 }
 
 export type DocumentFormat = 'pdf' | 'txt' | 'markdown' | 'docx'

@@ -9,6 +9,7 @@ import { debateAlerts } from '../debate/alerts.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
 import {
   type PassageState,
+  awaitingRound,
   interventionViews,
   verificationViews,
 } from '../debate/views.ts'
@@ -24,6 +25,8 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     reconnectAttempt,
     start,
     stop,
+    retryVerification,
+    skipVerification,
     retry,
     dismissError,
   } = useDebateSocket(debateId)
@@ -65,6 +68,19 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     }
   }, [connection, status, start])
 
+  const decisionRound = awaitingRound(state)
+  const decision =
+    decisionRound === null
+      ? undefined
+      : {
+          roundNumber: decisionRound,
+          controls: {
+            pending: state.decisionPending !== null,
+            onRetry: retryVerification,
+            onSkip: skipVerification,
+          },
+        }
+
   const alerts = debateAlerts({
     error: state.error,
     connection,
@@ -97,6 +113,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             passages={passages}
             onRequestPassage={requestPassage}
             verifications={verificationViews(state)}
+            decision={decision}
           />
         </>
       )}

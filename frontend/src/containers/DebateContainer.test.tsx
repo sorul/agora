@@ -9,14 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket } from '../test/fakeWebSocket.ts'
 import {
   DEBATE_ID,
+  attempt,
   citation,
   completed,
   detail,
+  errorEvent,
   finding,
   intervention,
   roundVerification,
+  roundStarted,
   snapshot,
   started,
+  statusEvent,
   token,
   verified,
 } from '../test/fixtures.ts'
@@ -482,5 +486,221 @@ describe('DebateContainer round verifications', () => {
 
     expect(screen.getByText('No aplica en modo simulación')).toBeDefined()
     expect(screen.queryByText('Completada')).toBeNull()
+  })
+})
+
+const AWAITING_MESSAGE =
+  'La verificación de la ronda 1 falló: el verificador superó el tiempo máximo.'
+
+function documentaryRunning(seq: number, rounds = 3) {
+  return snapshot(seq, {
+    debate: {
+      ...detail().debate,
+      status: 'running',
+      config: { ...detail().debate.config, grounding_mode: 'documentary', rounds },
+    },
+    rounds: [
+      {
+        number: 1,
+        status: 'completed',
+        started_at: '2026-11-17T10:00:00Z',
+        ended_at: '2026-11-17T10:03:00Z',
+      },
+    ],
+    interventions: [intervention('i-1', 'Ampliaremos el autobús.')],
+  })
+}
+
+function failRound(
+  socket: FakeWebSocket,
+  seq: number,
+  roundNumber = 1,
+  error = 'timeout',
+) {
+  socket.receive(
+    verified(
+      seq,
+      roundVerification(roundNumber, {
+        status: 'failed',
+        error,
+        attempt: 1,
+        attempts: [attempt(1, { error })],
+        findings: [],
+      }),
+    ),
+  )
+  socket.receive(
+    statusEvent(
+      seq + 1,
+      'awaiting_verification',
+      'verification_failed',
+      AWAITING_MESSAGE,
+    ),
+  )
+  socket.receive(
+    errorEvent(seq + 2, 'verification_failed', AWAITING_MESSAGE, {
+      round_number: roundNumber,
+      error,
+    }),
+  )
+}
+
+function button(name: string) {
+  return screen.getByRole('button', { name }) as HTMLButtonElement
+}
+
+describe('DebateContainer verification failures', () => {
+  it('waits for the moderator, retries and continues with the next round', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(documentaryRunning(1))
+    failRound(socket, 2)
+
+    expect(
+      screen.getByText('Esperando decisión sobre la verificación'),
+    ).toBeDefined()
+    expect(screen.getAllByText(AWAITING_MESSAGE)).toHaveLength(1)
+    expect(
+      screen.getByText('El verificador superó el tiempo máximo.'),
+    ).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Detener debate' })).toBeNull()
+
+    fireEvent.click(button('Reintentar verificación'))
+    expect(socket.sent).toEqual([{ type: 'retry_verification' }])
+    // No double submit while the server has not answered.
+    expect(button('Reintentar verificación').disabled).toBe(true)
+    fireEvent.click(button('Reintentar verificación'))
+    expect(socket.sent).toHaveLength(1)
+
+    socket.receive(statusEvent(5, 'running'))
+    expect(screen.queryByRole('button', { name: 'Reintentar verificación' })).toBeNull()
+    // The moderator can still stop the debate during the retry.
+    expect(button('Detener debate')).toBeDefined()
+
+    socket.receive(
+      verified(
+        6,
+        roundVerification(1, {
+          attempt: 2,
+          attempts: [attempt(1), attempt(2, { status: 'completed', error: null })],
+        }),
+      ),
+    )
+    socket.receive(roundStarted(7, 2))
+
+    expect(screen.getByText('Completada')).toBeDefined()
+    expect(screen.getByText('Intento actual: 2')).toBeDefined()
+    expect(screen.getByText('2 de 3')).toBeDefined()
+  })
+
+  it('continues without verifying after confirmation', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(documentaryRunning(1))
+    failRound(socket, 2)
+
+    fireEvent.click(button('Continuar sin verificar'))
+    expect(socket.sent).toEqual([])
+    fireEvent.click(button('Confirmar: continuar sin verificar'))
+    expect(socket.sent).toEqual([{ type: 'skip_verification' }])
+
+    socket.receive(
+      verified(
+        5,
+        roundVerification(1, {
+          status: 'skipped',
+          error: 'timeout',
+          attempt: 1,
+          attempts: [attempt(1)],
+          findings: [],
+        }),
+      ),
+    )
+    socket.receive(statusEvent(6, 'running'))
+    socket.receive(roundStarted(7, 2))
+
+    expect(screen.getByText('Continuada sin verificación')).toBeDefined()
+    expect(screen.queryByText('Completada')).toBeNull()
+    expect(screen.getByText('2 de 3')).toBeDefined()
+  })
+
+  it('never shows a failed final round as finished or verified', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(documentaryRunning(1, 1))
+    failRound(socket, 2, 1, 'invalid_output: claim_extraction')
+
+    expect(screen.queryByText('Finalizado')).toBeNull()
+    expect(screen.queryByText('Completada')).toBeNull()
+    expect(screen.getByText('No disponible (fallo)')).toBeDefined()
+    expect(button('Reintentar verificación').disabled).toBe(false)
+  })
+
+  it('shows a rejected decision and enables the buttons again', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(documentaryRunning(1))
+    failRound(socket, 2)
+
+    fireEvent.click(button('Reintentar verificación'))
+    socket.receive(
+      errorEvent(
+        null,
+        'not_awaiting_verification',
+        'El debate no está esperando una decisión sobre la verificación.',
+      ),
+    )
+
+    expect(
+      screen.getByText(
+        'El debate no está esperando una decisión sobre la verificación.',
+      ),
+    ).toBeDefined()
+    expect(button('Reintentar verificación').disabled).toBe(false)
+  })
+
+  it('reports a decision that could not be sent while disconnected', () => {
+    vi.useFakeTimers()
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(documentaryRunning(1))
+    failRound(socket, 2)
+    socket.fail()
+
+    fireEvent.click(button('Reintentar verificación'))
+
+    expect(socket.sent).toEqual([])
+    expect(
+      screen.getByText(/No se pudo enviar la decisión sobre la verificación/),
+    ).toBeDefined()
+  })
+
+  it('restores the awaiting decision from a snapshot', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(
+      snapshot(4, {
+        debate: {
+          ...detail().debate,
+          status: 'awaiting_verification',
+          status_reason: 'verification_failed',
+        },
+        verifications: [
+          roundVerification(1, { status: 'paused', error: 'budget', findings: [] }),
+        ],
+      }),
+    )
+
+    expect(
+      screen.getByText(/El debate no continuará hasta que el moderador decida/),
+    ).toBeDefined()
+    expect(button('Reintentar verificación').disabled).toBe(false)
+    expect(socket.sent).toEqual([])
   })
 })

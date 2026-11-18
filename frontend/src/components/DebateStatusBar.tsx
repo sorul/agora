@@ -18,7 +18,13 @@ interface DebateStatusBarProps {
 }
 
 // Statuses whose outcome is always explained to the moderator.
-const EXPLAINED: DebateStatus[] = ['paused', 'stopped', 'failed', 'interrupted']
+const EXPLAINED: DebateStatus[] = [
+  'paused',
+  'stopped',
+  'failed',
+  'interrupted',
+  'awaiting_verification',
+]
 
 // Confirmed cost first; the estimated part is labelled, never merged in.
 function costText(costs: Costs): string {

@@ -9,6 +9,9 @@
 // - A snapshot or a status change clears the latest error.
 // - `round.verified` upserts the round's verification by round number;
 //   replays and older events are dropped by the `seq` cursor.
+// - A verification decision (retry / skip) sent by the moderator stays
+//   pending until the server answers with a status change, an error or a
+//   snapshot, so it cannot be sent twice.
 
 import type {
   Costs,
@@ -18,7 +21,11 @@ import type {
   Round,
   RoundVerification,
 } from '../api/types.ts'
-import type { LiveInterventionPayload, ServerEvent } from './protocol.ts'
+import type {
+  LiveInterventionPayload,
+  ServerEvent,
+  VerificationDecision,
+} from './protocol.ts'
 
 export type LiveIntervention = LiveInterventionPayload
 
@@ -39,12 +46,15 @@ export interface DebateState {
   // Latest server or client error. Cleared by `dismissError`, by the next
   // snapshot and by the next status change (see `alerts.ts`).
   error: { code: string; message: string } | null
+  // Decision written to the socket and not answered yet.
+  decisionPending: VerificationDecision | null
 }
 
 export type DebateAction =
   | { type: 'event'; event: ServerEvent }
   | { type: 'error'; code: string; message: string }
   | { type: 'dismissError' }
+  | { type: 'decisionSent'; decision: VerificationDecision }
 
 export const initialDebateState: DebateState = {
   cursor: null,
@@ -58,6 +68,7 @@ export const initialDebateState: DebateState = {
   verifications: [],
   statusMessage: null,
   error: null,
+  decisionPending: null,
 }
 
 export function debateReducer(
@@ -65,14 +76,22 @@ export function debateReducer(
   action: DebateAction,
 ): DebateState {
   if (action.type === 'error') {
-    return { ...state, error: { code: action.code, message: action.message } }
+    return {
+      ...state,
+      error: { code: action.code, message: action.message },
+      decisionPending: null,
+    }
+  }
+  if (action.type === 'decisionSent') {
+    return { ...state, decisionPending: action.decision }
   }
   if (action.type === 'dismissError') {
     return state.error === null ? state : { ...state, error: null }
   }
   const { event } = action
   if (event.type === 'error') {
-    return { ...state, error: event.payload }
+    const { code, message } = event.payload
+    return { ...state, error: { code, message }, decisionPending: null }
   }
   if (event.type === 'debate.snapshot') {
     return fromSnapshot(event.payload, event.seq)
@@ -119,6 +138,7 @@ function applyLive(
         statusMessage: message,
         // The debate moved on, so an earlier command error is stale.
         error: null,
+        decisionPending: null,
       }
     }
     case 'round.started': {

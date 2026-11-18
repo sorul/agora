@@ -7,7 +7,10 @@ import {
   interventionAnchor,
 } from '../debate/views.ts'
 import { InterventionCard } from './InterventionCard.tsx'
-import { RoundVerificationPanel } from './RoundVerificationPanel.tsx'
+import {
+  RoundVerificationPanel,
+  type VerificationDecisionControls,
+} from './RoundVerificationPanel.tsx'
 
 interface InterventionListProps {
   items: InterventionView[]
@@ -15,6 +18,8 @@ interface InterventionListProps {
   onRequestPassage?: (citation: Citation) => void
   // Shown after the interventions of their round.
   verifications?: RoundVerificationView[]
+  // Moderator controls for the round awaiting a decision, if any.
+  decision?: { roundNumber: number; controls: VerificationDecisionControls }
 }
 
 export function InterventionList({
@@ -22,6 +27,7 @@ export function InterventionList({
   passages,
   onRequestPassage,
   verifications = [],
+  decision,
 }: InterventionListProps) {
   const byRound = new Map(verifications.map((v) => [v.roundNumber, v]))
   const rounds = [
@@ -49,6 +55,9 @@ export function InterventionList({
         <RoundVerificationPanel
           key={`verification-${round}`}
           view={verification}
+          decision={
+            decision?.roundNumber === round ? decision.controls : undefined
+          }
         />,
       )
     }
