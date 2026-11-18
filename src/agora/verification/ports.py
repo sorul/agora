@@ -10,6 +10,7 @@ from agora.verification.models import (
   Claim,
   ClaimResolution,
   ClaimVerdict,
+  InterventionCorrection,
   RoundVerification,
   VerificationAttempt,
   VerifiedClaim,
@@ -73,6 +74,28 @@ class VerificationRepository(Protocol):
     """Move a `contradicted` claim forward (`open` → `acknowledged` →
     `corrected`, never back); the updated claim, or `None` when nothing
     changed."""
+    ...
+
+  async def apply_correction(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> VerifiedClaim | None:
+    """Record that the intervention corrects/acknowledges a
+    `contradicted` claim (one row per intervention and claim) and move
+    the claim forward like `resolve_claim`, in one transaction; the
+    updated claim, or `None` when its resolution did not change. Nothing
+    is recorded for a claim that is unknown or not contradicted."""
+    ...
+
+  async def list_corrections(
+    self, debate_id: str
+  ) -> list[InterventionCorrection]:
+    """The debate's correction relationships, in insertion order."""
     ...
 
   async def save_attempt(self, attempt: VerificationAttempt) -> None:

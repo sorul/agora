@@ -3,7 +3,7 @@
 Money is always a decimal string in euros; datetimes are ISO 8601.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -39,6 +39,7 @@ from agora.knowledge.models import (
 )
 from agora.personas.models import Participant
 from agora.verification.models import (
+  InterventionCorrection,
   RoundVerification,
   VerificationAttempt,
   VerifiedClaim,
@@ -227,10 +228,37 @@ class CitationOut(_Out):
     return cls.model_validate(citation.model_dump(mode='json'))
 
 
+class InterventionCorrectionOut(_Out):
+  """A contradicted claim the intervention explicitly corrects
+  (`kind` `corrected`) or acknowledges (`acknowledged`) in natural
+  language; `claim_id` / `ref` identify the original finding."""
+
+  claim_id: str
+  ref: str
+  kind: str
+
+  @classmethod
+  def of(
+    cls, correction: InterventionCorrection
+  ) -> 'InterventionCorrectionOut':
+    return cls(
+      claim_id=correction.claim_id,
+      ref=correction.ref,
+      kind=correction.kind.value,
+    )
+
+
 class InterventionOut(_Out):
   """Same fields as the `intervention.completed` event payload, plus
   `event_seq`: the `seq` of that event (the envelope's `seq`), `None` for
-  older rows or an intervention not announced yet.
+  older rows or an intervention not announced yet, and `corrections`.
+
+  `corrections` lists the contradicted claims this intervention
+  explicitly corrects or acknowledges (resolved right after the
+  `intervention.completed` event, announced live as `claim.resolved`);
+  `content` never contains the internal markers. Interventions stored
+  before markers were filtered have none and may still show the markers
+  in `content`.
 
   `evidence_status` is `None` in simulation mode, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
@@ -259,10 +287,20 @@ class InterventionOut(_Out):
   event_seq: int | None = None
   message_kind: str | None = None
   refers_to_intervention_id: str | None = None
+  corrections: list[InterventionCorrectionOut] = Field(default_factory=list)
 
   @classmethod
-  def of(cls, intervention: Intervention) -> 'InterventionOut':
-    return cls.model_validate(intervention.model_dump(mode='json'))
+  def of(
+    cls,
+    intervention: Intervention,
+    corrections: Iterable[InterventionCorrection] = (),
+  ) -> 'InterventionOut':
+    return cls.model_validate(
+      {
+        **intervention.model_dump(mode='json'),
+        'corrections': [InterventionCorrectionOut.of(c) for c in corrections],
+      }
+    )
 
 
 class CostsOut(_Out):

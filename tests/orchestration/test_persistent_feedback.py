@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 
 from agora.api.queries import load_debate_detail
+from agora.api.schemas import DebateDetailOut, InterventionCorrectionOut
 from agora.debate.models import DebateStatus
 from agora.llm.errors import LLMProviderError
 from agora.llm.fake import FakeLLM
@@ -30,6 +31,8 @@ env = documentary.env
 
 _CLAIM_REF = re.compile(r'<afirmacion ref="(A\d+)"')
 _ANY_MARKER = re.compile(r'\[RECTIFICO V-[0-9a-f]+\]\s*')
+_ANY_RAW_MARKER = re.compile(r'\[\s*(RECTIFICO|RECONOZCO)', re.I)
+RECTIFICATION = 'Rectifico mi afirmación anterior: no la mantengo.'
 _OWN_LINE = re.compile(
   r'^- \[(V-[0-9a-f]+)\] Tu afirmación \(ronda \d+\) — Contradicha', re.M
 )
@@ -127,6 +130,13 @@ class ScriptedLLM(FakeLLM):
     return await super().complete(request)
 
 
+def corrections_of(
+  detail: DebateDetailOut, intervention_id: str
+) -> list[InterventionCorrectionOut]:
+  [intervention] = [i for i in detail.interventions if i.id == intervention_id]
+  return intervention.corrections
+
+
 def repo(env: Env) -> SqliteVerificationRepository:
   return SqliteVerificationRepository(env.conn)
 
@@ -167,7 +177,8 @@ async def test_an_uncorrected_contradiction_stays_in_later_prompts(
 
 async def test_an_explicit_rectification_resolves_the_claim(env: Env) -> None:
   def rectify(prompt: str) -> str:
-    return ' '.join(f'[RECTIFICO {ref}]' for ref in _OWN_LINE.findall(prompt))
+    refs = _OWN_LINE.findall(prompt)
+    return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
 
   await env.create(rounds=3)
   llm = ScriptedLLM(contradict={1}, mark=rectify)
@@ -189,7 +200,15 @@ async def test_an_explicit_rectification_resolves_the_claim(env: Env) -> None:
     author = by_id[item.resolved_by_intervention_id or '']
     assert author.speaker_id == item.claim.speaker_id
     assert author.round_number == 2
-    assert f'[RECTIFICO {item.ref}]' in author.content
+    # The audience sees only the natural-language rectification.
+    assert RECTIFICATION in author.content
+    assert not _ANY_RAW_MARKER.search(author.content)
+    [link] = [
+      c
+      for c in corrections_of(detail, author.id)
+      if c.claim_id == item.claim.id
+    ]
+    assert (link.ref, link.kind) == (item.ref, 'corrected')
     # Never shown again once corrected.
     # (The rectifying turn itself may still be quoted as history.)
     for prompt in prompts_of(llm, 3, item.claim.speaker_id):
@@ -211,12 +230,21 @@ async def test_an_explicit_rectification_resolves_the_claim(env: Env) -> None:
     assert finding.resolved_at is not None
   # Each claim is resolved once, after its intervention is announced.
   assert len(events) == len(env.bus.of_type('claim.resolved'))
+  # Streamed tokens equal the persisted content: no marker in either.
+  streamed: dict[str, str] = {}
+  for token in env.bus.of_type('intervention.token'):
+    key = token.intervention_id or ''
+    streamed[key] = streamed.get(key, '') + token.payload['text']
+  for intervention in interventions:
+    assert streamed[intervention.id] == intervention.content
+    assert not _ANY_RAW_MARKER.search(intervention.content)
 
 
 async def test_an_acknowledgement_keeps_the_claim_visible(env: Env) -> None:
   def acknowledge(prompt: str) -> str:
     return ' '.join(
-      f'[ reconozco  v-{r[2:]} ]' for r in _OWN_LINE.findall(prompt)
+      f'[ reconozco  v-{r[2:]} ] Reconozco que la verificación me contradice.'
+      for r in _OWN_LINE.findall(prompt)
     )
 
   await env.create(rounds=3)
@@ -239,7 +267,7 @@ async def test_markers_for_others_or_unknown_claims_are_ignored(
 ) -> None:
   def hijack(prompt: str) -> str:
     refs = [*_OTHER_LINE.findall(prompt), 'V-000000']
-    return ' '.join(f'[RECTIFICO {ref}]' for ref in refs)
+    return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
 
   await env.create(rounds=2)
   llm = ScriptedLLM(contradict={1}, mark=hijack)
@@ -261,7 +289,7 @@ async def test_insufficient_evidence_is_never_a_resolvable_contradiction(
 ) -> None:
   def rectify_all(prompt: str) -> str:
     refs = _INSUFFICIENT_LINE.findall(prompt)
-    return ' '.join(f'[RECTIFICO {ref}]' for ref in refs)
+    return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
 
   await env.create(rounds=2)
   llm = ScriptedLLM(
@@ -283,6 +311,34 @@ async def test_insufficient_evidence_is_never_a_resolvable_contradiction(
   assert not any('Contradicha' in p for p in prompts)
   assert all(c.resolution is ClaimResolution.OPEN for c in claims)
   assert env.bus.of_type('claim.resolved') == []
+
+
+async def test_a_marker_without_rectification_wording_resolves_nothing(
+  env: Env,
+) -> None:
+  def bare(prompt: str) -> str:
+    refs = _OWN_LINE.findall(prompt)
+    return ' '.join(f'[RECTIFICO {ref}] Las cifras son otras.' for ref in refs)
+
+  await env.create(rounds=3)
+  llm = ScriptedLLM(contradict={1}, mark=bare)
+
+  await env.run(llm, env.provider)
+
+  assert env.bus.of_type('claim.resolved') == []
+  detail = await load_debate_detail(env.conn, 'd1')
+  assert detail is not None
+  assert all(i.corrections == [] for i in detail.interventions)
+  for item in await contradicted(env, 1):
+    assert item.resolution is ClaimResolution.OPEN
+    # Still listed as an unresolved own contradiction afterwards.
+    prompts = prompts_of(llm, 3, item.claim.speaker_id)
+    assert prompts
+    assert all(item.ref in _OWN_LINE.findall(p) for p in prompts)
+  for intervention in await SqliteDebateRepository(env.conn).list_interventions(
+    'd1'
+  ):
+    assert not _ANY_RAW_MARKER.search(intervention.content)
 
 
 async def test_feedback_survives_a_restart_through_a_retry(env: Env) -> None:

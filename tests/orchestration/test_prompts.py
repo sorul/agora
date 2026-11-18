@@ -594,8 +594,10 @@ def test_both_modes_render_feedback_and_its_rules() -> None:
       in user.content
     )
     assert 'basada solo en el corpus documental disponible' in system.content
-    assert 'escribiendo [RECTIFICO V-xxxxxx]' in system.content
-    assert 'escribe [RECONOZCO V-xxxxxx]' in system.content
+    assert 'la marca interna [RECTIFICO V-xxxxxx]' in system.content
+    assert 'escribe [RECONOZCO V-xxxxxx] justo antes' in system.content
+    assert 'La marca es invisible para la audiencia' in system.content
+    assert 'nunca escribas la referencia V-xxxxxx dentro' in system.content
     assert 'solo para tus propias afirmaciones' in system.content
     assert 'no confirma ni refuta' in system.content
   assert 'No se ha realizado ninguna verificación independiente' not in (

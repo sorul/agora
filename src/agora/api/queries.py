@@ -21,7 +21,11 @@ from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
-from agora.verification.models import VerificationAttempt, VerifiedClaim
+from agora.verification.models import (
+  InterventionCorrection,
+  VerificationAttempt,
+  VerifiedClaim,
+)
 
 
 async def load_debate_detail(
@@ -44,6 +48,9 @@ async def load_debate_detail(
   claims: dict[int, list[VerifiedClaim]] = {}
   for item in await verifications.list_claims(debate_id):
     claims.setdefault(item.claim.round_number, []).append(item)
+  corrections: dict[str, list[InterventionCorrection]] = {}
+  for correction in await verifications.list_corrections(debate_id):
+    corrections.setdefault(correction.intervention_id, []).append(correction)
   attempts: dict[int, list[VerificationAttempt]] = {}
   for attempt in await verifications.list_attempts(debate_id):
     attempts.setdefault(attempt.round_number, []).append(attempt)
@@ -51,7 +58,9 @@ async def load_debate_detail(
     debate=DebateOut.of(debate),
     participants=[PartyOut.of(p) for p in participants],
     rounds=[RoundOut.of(r) for r in rounds],
-    interventions=[InterventionOut.of(i) for i in interventions],
+    interventions=[
+      InterventionOut.of(i, corrections.get(i.id, ())) for i in interventions
+    ],
     costs=CostsOut.of(by_agent, debate.config.max_cost_eur, by_status),
     verifications=[
       RoundVerificationOut.of(

@@ -7,6 +7,7 @@ import pytest
 
 from agora.debate.errors import DebateNotFoundError
 from agora.debate.models import Debate, Intervention, InterventionKind
+from agora.orchestration.corrections import CorrectionMarker, parse_markers
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.migrations import MIGRATIONS
@@ -591,3 +592,115 @@ async def test_v11_reads_older_claims_and_cache_without_flags(
   assert evidence.document_version is None
   assert cached is not None
   assert cached.flags == ()
+
+
+async def test_apply_correction_records_the_relationship_and_resolves(
+  repo: SqliteVerificationRepository,
+) -> None:
+  await repo.save_round(
+    _round(),
+    [_claim('c1'), _claim('c2', intervention_id='i2', speaker_id='ufs')],
+    [_contradicted('c1'), _insufficient('c2')],
+  )
+  ref = claim_ref('c1')
+
+  acknowledged = await repo.apply_correction(
+    'c1',
+    ClaimResolution.ACKNOWLEDGED,
+    intervention_id='i1',
+    ref=ref,
+    resolved_at=T0,
+  )
+  again = await repo.apply_correction(
+    'c1',
+    ClaimResolution.ACKNOWLEDGED,
+    intervention_id='i1',
+    ref=ref,
+    resolved_at=T1,
+  )
+  corrected = await repo.apply_correction(
+    'c1',
+    ClaimResolution.CORRECTED,
+    intervention_id='i2',
+    ref=ref,
+    resolved_at=T1,
+  )
+  insufficient = await repo.apply_correction(
+    'c2',
+    ClaimResolution.CORRECTED,
+    intervention_id='i2',
+    ref=claim_ref('c2'),
+    resolved_at=T1,
+  )
+
+  assert acknowledged is not None
+  assert acknowledged.resolution is ClaimResolution.ACKNOWLEDGED
+  assert again is None and insufficient is None
+  assert corrected is not None
+  assert corrected.resolution is ClaimResolution.CORRECTED
+  assert corrected.resolved_by_intervention_id == 'i2'
+  corrections = await repo.list_corrections('debate-1')
+  # One row per intervention and claim; never for a non-contradicted one.
+  assert [
+    (c.intervention_id, c.claim_id, c.ref, c.kind) for c in corrections
+  ] == [
+    ('i1', 'c1', ref, ClaimResolution.ACKNOWLEDGED),
+    ('i2', 'c1', ref, ClaimResolution.CORRECTED),
+  ]
+  assert corrections[0].created_at == T0
+
+
+async def test_v15_keeps_historical_marker_content_and_resolutions(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(MIGRATIONS[:14], start=1):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.executescript(
+      """
+      INSERT INTO debates (id, topic, config, status, created_at)
+        VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00');
+      INSERT INTO interventions (id, debate_id, round_number, sequence,
+        speaker_id, kind, content, addressed_to, citations, created_at)
+        VALUES ('i1', 'd1', 1, 1, 'pfn', 'opening', 'Texto', '[]', '[]',
+        '2026-06-01T10:00:00+00:00'),
+        ('i2', 'd1', 2, 2, 'pfn', 'reply',
+        '[RECTIFICO V-001122] Rectifico: no la mantengo.', '[]', '[]',
+        '2026-06-01T10:05:00+00:00');
+      INSERT INTO round_verifications (debate_id, round_number, status,
+        claim_count, started_at)
+        VALUES ('d1', 1, 'completed', 1, '2026-06-01T10:00:00+00:00');
+      INSERT INTO claims (id, debate_id, round_number, position,
+        intervention_id, speaker_id, kind, quote, text, status, explanation,
+        uncertainty, verified_at, resolution, resolved_by_intervention_id,
+        resolved_at)
+        VALUES ('clm-00112233445566ff', 'd1', 1, 0, 'i1', 'pfn', 'factual',
+        'Texto', 'Texto', 'contradicted', 'No.', 'low',
+        '2026-06-01T10:00:00+00:00', 'corrected', 'i2',
+        '2026-06-01T10:05:00+00:00');
+      INSERT INTO claim_evidence (claim_id, position, marker, document_id,
+        chunk_id, filename, excerpt, relation)
+        VALUES ('clm-00112233445566ff', 0, 'E1', 'doc', 'doc:0', 'a.txt',
+        'Texto', 'contradicts');
+      """
+    )
+    await apply_migrations(conn)
+    repo = SqliteVerificationRepository(conn)
+    [claim] = await repo.list_claims('d1')
+    corrections = await repo.list_corrections('d1')
+    [_, historical] = await SqliteDebateRepository(conn).list_interventions(
+      'd1'
+    )
+  finally:
+    await conn.close()
+
+  assert claim.resolution is ClaimResolution.CORRECTED
+  assert claim.resolved_by_intervention_id == 'i2'
+  # No backfill: old rows keep their markers in `content`, still readable.
+  assert corrections == []
+  assert parse_markers(historical.content) == [
+    CorrectionMarker('V-001122', ClaimResolution.CORRECTED)
+  ]

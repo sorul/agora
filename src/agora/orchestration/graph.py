@@ -13,10 +13,14 @@ subscribers can see its partial text; that partial text is never
 persisted. `live` is always updated right *after* the matching event is
 published (see `EventBus`), so a snapshot's cursor and live text agree.
 
-The word limit is enforced while streaming: a `WordLimiter` filters the
-deltas, so no token beyond the last allowed word is ever published, and
-the stream is closed as soon as the next word starts (the intervention is
-then marked `truncated`). The persisted content is exactly the published
+The word limit is enforced while streaming: a `CorrectionStream` first
+removes well-formed correction markers from the deltas, then a
+`WordLimiter` cuts the visible text, so no token beyond the last allowed
+visible word is ever published (markers never count as words), and the
+stream is closed as soon as the next word starts (the intervention is
+then marked `truncated`). Whatever the filter still buffers when the
+stream ends is flushed as text; a cancelled turn drops it with the rest
+of its partial text. The persisted content is exactly the published
 text. `max_tokens` keeps some headroom over the word limit so providers
 rarely cut a word in half.
 
@@ -40,9 +44,10 @@ Every later prompt carries the bounded, cumulative findings of all the
 earlier rounds whose verification completed (see
 `orchestration.feedback`); a round whose verification failed, was
 skipped or did not apply gives none. After each intervention is
-persisted and announced, its explicit `[RECTIFICO V-…]` /
-`[RECONOZCO V-…]` markers resolve the speaker's earlier contradicted
-claims (see `orchestration.corrections`).
+persisted and announced, the `[RECTIFICO V-…]` / `[RECONOZCO V-…]`
+markers its stream carried (never shown nor persisted), each backed by
+explicit natural-language wording in its sentence, resolve the speaker's
+earlier contradicted claims (see `orchestration.corrections`).
 
 Moderator input lives in the transcript (see `agora.debate.moderation`):
 `select_speaker` reads it under `DebateContext.transcript_lock` and
@@ -87,6 +92,10 @@ from agora.orchestration.coordinator import (
   record_turn,
   start_round,
 )
+from agora.orchestration.correction_stream import (
+  CorrectionStream,
+  PositionedMarker,
+)
 from agora.orchestration.corrections import apply_corrections
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import RoundFactCheckStage
@@ -104,7 +113,6 @@ from agora.orchestration.prompts import (
   build_intervention_messages,
 )
 from agora.orchestration.state import DebateGraphState
-from agora.orchestration.word_limit import WordLimiter
 from agora.personas.models import Participant
 from agora.verification.models import VerifiedClaim
 
@@ -210,12 +218,17 @@ class DebateContext:
       )
     )
 
-  async def apply_corrections(self, intervention: Intervention) -> None:
-    """Resolve the claims the intervention explicitly corrects."""
-    if self.fact_check is None:
+  async def apply_corrections(
+    self,
+    intervention: Intervention,
+    markers: Sequence[PositionedMarker],
+  ) -> None:
+    """Resolve the claims the intervention explicitly corrects
+    (`markers`: those its stream carried, already removed from it)."""
+    if self.fact_check is None or not markers:
       return
     await apply_corrections(
-      self.fact_check.verifications, self.sink, intervention
+      self.fact_check.verifications, self.sink, intervention, markers
     )
 
   async def begin_round(self, number: int) -> None:
@@ -398,25 +411,30 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       intervention_id=live.intervention_id,
     )
     ctx.live = live
-    limiter = WordLimiter(config.max_words_per_intervention)
+    limiter = CorrectionStream(config.max_words_per_intervention)
+
+    async def emit(text: str) -> None:
+      if text:
+        await ctx.sink.publish(
+          'intervention.token',
+          ctx.debate_id,
+          {'text': text},
+          intervention_id=live.intervention_id,
+        )
+        live.text += text
+
     events = ctx.llm.stream(request)
     try:
       async for event in events:
         if not isinstance(event, TextDelta):
           continue
-        text = limiter.feed(event.text)
-        if text:
-          await ctx.sink.publish(
-            'intervention.token',
-            ctx.debate_id,
-            {'text': text},
-            intervention_id=live.intervention_id,
-          )
-          live.text += text
+        await emit(limiter.feed(event.text))
         if limiter.truncated:
           break
     finally:
       await _close(events)
+    if not limiter.truncated:
+      await emit(limiter.finish())
     content = limiter.text
     addressed_to = parse_mentions(
       content, coordinator.participants, speaker.party.id
@@ -445,7 +463,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     ctx.turn_sequence = None
     await announce_intervention(ctx, intervention)
     ctx.live = None
-    await ctx.apply_corrections(intervention)
+    await ctx.apply_corrections(intervention, limiter.markers)
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),

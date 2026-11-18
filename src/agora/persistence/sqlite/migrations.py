@@ -362,4 +362,27 @@ MIGRATIONS: tuple[str, ...] = (
   );
   CREATE INDEX budget_changes_debate ON budget_changes (debate_id, id);
   """,
+  # 15: Phase 4 natural-language corrections. Correction markers are no
+  # longer part of `content`; which intervention corrects (`corrected`)
+  # or acknowledges (`acknowledged`) which contradicted claim is stored
+  # here instead. `debate_id` lists a debate's rows without a join.
+  # `claim_id` has no foreign key on purpose: re-saving a round deletes
+  # and re-inserts its claims under the same ids, which must not drop the
+  # relationship. Interventions stored before keep their markers in
+  # `content` and get no rows (no backfill; their claims were resolved
+  # back then). No AUTOINCREMENT: ordered by the implicit rowid.
+  """
+  CREATE TABLE intervention_corrections (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    claim_id TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('corrected', 'acknowledged')),
+    created_at TEXT NOT NULL,
+    UNIQUE (intervention_id, claim_id)
+  );
+  CREATE INDEX intervention_corrections_debate
+    ON intervention_corrections (debate_id);
+  """,
 )

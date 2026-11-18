@@ -403,8 +403,9 @@ async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:
     if i.round_number == 2:
       first_reply.setdefault(i.speaker_id, i.content)
   for speaker in contradicted & {PARTY_A, PARTY_B}:
-    assert first_reply[speaker].startswith('[RECTIFICO V-')
-    assert 'Rectifico:' in first_reply[speaker]
+    # The marker is internal: only the rectification is shown.
+    assert first_reply[speaker].startswith('Rectifico:')
+    assert '[RECTIFICO' not in first_reply[speaker]
   # Past interventions are never rewritten.
   stored = {c.claim.intervention_id for c in claims}
   assert all(

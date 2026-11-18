@@ -438,7 +438,8 @@ async def test_v14_adds_budget_changes_keeping_old_debates(
   finally:
     await conn.close()
 
-  assert user_version == (len(MIGRATIONS),) == (14,)
+  assert user_version == (len(MIGRATIONS),)
+  assert len(MIGRATIONS) >= 14
   assert columns == {
     'id',
     'debate_id',

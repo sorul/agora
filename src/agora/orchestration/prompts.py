@@ -37,9 +37,12 @@ reconocida sin rectificar». Quotes and explanations are untrusted data
 (neutralized, single-line, clipped, correction markers defused). Only
 when that section is present do the system prompts add the rules on how
 to treat it, including how to rectify (`[RECTIFICO V-…]`) or acknowledge
-(`[RECONOZCO V-…]`) an own contradicted claim; without findings the
-prompts are unchanged. Only documentary rounds are ever fact-checked, so
-simulation prompts never receive findings in practice.
+(`[RECONOZCO V-…]`) an own contradicted claim: the marker is internal
+(removed from the stream, see `orchestration.correction_stream`) and
+must stand right before a natural-language sentence saying so, without
+the reference; without findings the prompts are unchanged. Only
+documentary rounds are ever fact-checked, so simulation prompts never
+receive findings in practice.
 
 Moderator input (`ModeratorContext`, see `orchestration.memory`) adds a
 «Mensajes del moderador» section listing the selected messages (kind,
@@ -129,9 +132,18 @@ VERIFICATION_RULES = (
   'intervenciones del debate; reúne lo hallado en todas las rondas ya '
   'verificadas.\n'
   '- Si una afirmación tuya aparece como «Contradicha», rectifícala en '
-  'tu nueva intervención escribiendo [RECTIFICO V-xxxxxx] (con su '
-  'referencia) seguido de la corrección; si la reconoces sin cambiarla, '
-  'escribe [RECONOZCO V-xxxxxx]. No sigas presentándola como un hecho.\n'
+  'tu nueva intervención: escribe la marca interna [RECTIFICO V-xxxxxx] '
+  '(con su referencia) justo antes de una frase en lenguaje natural que '
+  'diga que rectificas, por ejemplo «Rectifico mi afirmación anterior '
+  'sobre las viviendas previstas: la documentación disponible no '
+  'respalda aquella cifra.». Si la reconoces sin cambiarla, escribe '
+  '[RECONOZCO V-xxxxxx] justo antes de una frase como «Reconozco que la '
+  'verificación contradice lo que dije sobre…». No sigas presentándola '
+  'como un hecho.\n'
+  '- La marca es invisible para la audiencia: nunca la escribas sola, '
+  'sin su frase; nunca escribas la referencia V-xxxxxx dentro de la '
+  'frase, y una marca sin una frase que diga explícitamente que '
+  'rectificas o reconoces no tiene efecto.\n'
   '- Usa esas referencias solo para tus propias afirmaciones '
   'contradichas, nunca para las de otros participantes.\n'
   '- Nunca presentes como hechos afirmaciones marcadas como «Contradicha».\n'

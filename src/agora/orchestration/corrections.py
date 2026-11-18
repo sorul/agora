@@ -1,26 +1,60 @@
 """Explicit corrections of contradicted claims (deterministic, no LLM).
 
-After an intervention is persisted, `apply_corrections` reads its
-markers: `[RECTIFICO V-xxxxxx]` marks the referenced claim `corrected`,
-`[RECONOZCO V-xxxxxx]` marks it `acknowledged` (case-insensitive, spaces
-tolerated inside the brackets). A marker only applies to a
+A spokesperson resolves an own contradicted claim with an internal
+marker, `[RECTIFICO V-xxxxxx]` (→ `corrected`) or `[RECONOZCO V-xxxxxx]`
+(→ `acknowledged`), written right before a natural-language sentence
+that says so. The speak path removes the markers from the stream (see
+`orchestration.correction_stream`), so the audience and the persisted
+`content` see only that sentence; the extracted markers, with their
+offsets in the visible text, drive `apply_corrections`.
+
+A marker counts only when the sentence it stands in (the visible text
+from the previous sentence end to the next one; a marker right at a
+boundary belongs to the following sentence) contains explicit wording,
+matched as whole words after case and accent folding:
+
+- `corrected` needs rectifying wording (`RECTIFY_WORDING`: «rectifico»,
+  «corrijo», «me corrijo», «retiro», «me equivoqué», «no es correcto lo
+  que dije»…);
+- `acknowledged` accepts acknowledging wording (`ACKNOWLEDGE_WORDING`:
+  «reconozco», «admito», «acepto que»…) or rectifying wording (a
+  rectification also acknowledges).
+
+A marker without such wording is ignored and logged. Among the counted
+markers the strongest per reference wins. It then only applies to a
 `contradicted` claim of an earlier round of the same debate, whose
 verification is `completed` and whose `speaker_id` is the intervention's
-speaker; any other marker (unknown reference, another speaker's claim,
-an `insufficient_evidence` claim, the current round) is ignored and
-logged. Resolutions only move forward (`corrected` is final), the
-intervention is never edited and silence never resolves anything.
+speaker; any other (unknown reference, another speaker's claim, an
+`insufficient_evidence` claim, the current round) is ignored and logged.
+Resolutions only move forward (`corrected` is final), the intervention is
+never edited and silence never resolves anything.
 
-Each change is persisted, then published as `claim.resolved` (see
-`agora.orchestration.events`) with the intervention's id.
+Each accepted marker is persisted as an `intervention_corrections` row
+(the intervention, the claim, its reference and the kind) together with
+the claim's resolution, then — when the resolution changed — published as
+`claim.resolved` (see `agora.orchestration.events`) with the
+intervention's id.
+
+Interventions persisted before the markers were filtered still hold them
+in `content`; `parse_markers` reads that historical text (their claims
+were resolved back then and are left as they are).
 """
 
 import logging
 import re
-from dataclasses import dataclass
+import unicodedata
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from agora.debate.models import Intervention
+from agora.orchestration.correction_stream import (
+  ACKNOWLEDGE_MARKER,
+  CORRECT_MARKER,
+  MARKER,
+  CorrectionMarker,
+  PositionedMarker,
+  marker_of,
+)
 from agora.orchestration.events import EventSink
 from agora.shared.types import utc_now
 from agora.verification.models import (
@@ -32,55 +66,135 @@ from agora.verification.report import resolution_report
 
 logger = logging.getLogger(__name__)
 
-CORRECT_MARKER = 'RECTIFICO'
-ACKNOWLEDGE_MARKER = 'RECONOZCO'
-_MARKER = re.compile(
-  r'\[\s*(RECTIFICO|RECONOZCO)\s+V\s*-\s*([0-9a-f]{6,64})\s*\]',
-  re.IGNORECASE,
+__all__ = [
+  'ACKNOWLEDGE_MARKER',
+  'ACKNOWLEDGE_WORDING',
+  'CORRECT_MARKER',
+  'RECTIFY_WORDING',
+  'CorrectionMarker',
+  'apply_corrections',
+  'parse_markers',
+  'select_corrections',
+]
+
+# Folded (lowercase, no accents) phrases; spaces match any whitespace.
+RECTIFY_WORDING = (
+  'rectifico',
+  'rectificar',
+  'corrijo',
+  'corregir',
+  'retiro',
+  'me equivoque',
+  'me he equivocado',
+  'estaba equivocado',
+  'estaba equivocada',
+  'no es correcto lo que dije',
+  'no era correcto',
+  'no es cierto lo que dije',
 )
-_RESOLUTIONS = {
-  CORRECT_MARKER: ClaimResolution.CORRECTED,
-  ACKNOWLEDGE_MARKER: ClaimResolution.ACKNOWLEDGED,
-}
+ACKNOWLEDGE_WORDING = (
+  'reconozco',
+  'admito',
+  'acepto que',
+)
 
 
-@dataclass(frozen=True)
-class CorrectionMarker:
-  ref: str
-  resolution: ClaimResolution
+def _lexicon(phrases: Sequence[str]) -> re.Pattern[str]:
+  body = '|'.join(
+    r'\s+'.join(re.escape(w) for w in phrase.split()) for phrase in phrases
+  )
+  return re.compile(rf'(?<!\w)(?:{body})(?!\w)')
+
+
+_RECTIFY = _lexicon(RECTIFY_WORDING)
+_ACKNOWLEDGE = _lexicon(ACKNOWLEDGE_WORDING)
+_SENTENCE_END = re.compile(r'[.!?…]+(?=\s|$)|\n')
 
 
 def parse_markers(text: str) -> list[CorrectionMarker]:
   """The markers in `text`, one per reference (the strongest one wins),
-  in order of first appearance."""
+  in order of first appearance. For historical content only: new
+  interventions never contain markers."""
+  return _strongest(
+    marker_of(verb, digits) for verb, digits in MARKER.findall(text)
+  )
+
+
+def _strongest(markers: Iterable[CorrectionMarker]) -> list[CorrectionMarker]:
   found: dict[str, ClaimResolution] = {}
-  for verb, digits in _MARKER.findall(text):
-    ref = f'V-{digits.lower()}'
-    resolution = _RESOLUTIONS[verb.upper()]
-    current = found.get(ref)
+  for marker in markers:
+    current = found.get(marker.ref)
     if (
-      current is None or RESOLUTION_RANK[resolution] > RESOLUTION_RANK[current]
+      current is None
+      or RESOLUTION_RANK[marker.resolution] > RESOLUTION_RANK[current]
     ):
-      found[ref] = resolution
+      found[marker.ref] = marker.resolution
   return [CorrectionMarker(ref, r) for ref, r in found.items()]
+
+
+def _fold(text: str) -> str:
+  decomposed = unicodedata.normalize('NFKD', text)
+  return ''.join(
+    c for c in decomposed if not unicodedata.combining(c)
+  ).casefold()
+
+
+def marker_sentence(content: str, offset: int) -> str:
+  """The visible sentence a marker at `offset` stands in."""
+  start = 0
+  for match in _SENTENCE_END.finditer(content[:offset]):
+    start = match.end()
+  end_match = _SENTENCE_END.search(content, offset)
+  end = len(content) if end_match is None else end_match.end()
+  return content[start:end].strip()
+
+
+def has_wording(sentence: str, resolution: ClaimResolution) -> bool:
+  folded = _fold(sentence)
+  if _RECTIFY.search(folded):
+    return True
+  return resolution is ClaimResolution.ACKNOWLEDGED and bool(
+    _ACKNOWLEDGE.search(folded)
+  )
+
+
+def select_corrections(
+  content: str, markers: Sequence[PositionedMarker]
+) -> list[CorrectionMarker]:
+  """The markers of a visible `content` backed by explicit wording, one
+  per reference (the strongest wins), in order of first appearance."""
+  backed: list[CorrectionMarker] = []
+  for marker in markers:
+    sentence = marker_sentence(content, marker.offset)
+    if has_wording(sentence, marker.resolution):
+      backed.append(CorrectionMarker(marker.ref, marker.resolution))
+    else:
+      logger.info(
+        'Correction marker for %s ignored: no explicit %s wording',
+        marker.ref,
+        marker.resolution.value,
+      )
+  return _strongest(backed)
 
 
 async def apply_corrections(
   repo: VerificationRepository,
   sink: EventSink,
   intervention: Intervention,
+  markers: Sequence[PositionedMarker],
 ) -> list[dict[str, Any]]:
   """Resolve the claims `intervention` explicitly corrects or
-  acknowledges; the published `claim.resolved` payloads."""
-  markers = parse_markers(intervention.content)
-  if not markers:
+  acknowledges (`markers`: those its stream carried); the published
+  `claim.resolved` payloads."""
+  corrections = select_corrections(intervention.content, markers)
+  if not corrections:
     return []
   candidates = await repo.list_feedback_candidates(
     intervention.debate_id, before_round=intervention.round_number
   )
   by_ref = {c.ref: c for c in candidates if c.contradicted}
   published: list[dict[str, Any]] = []
-  for marker in markers:
+  for marker in corrections:
     claim = by_ref.get(marker.ref)
     if claim is None or claim.claim.speaker_id != intervention.speaker_id:
       logger.info(
@@ -90,10 +204,11 @@ async def apply_corrections(
         marker.ref,
       )
       continue
-    updated = await repo.resolve_claim(
+    updated = await repo.apply_correction(
       claim.claim.id,
       marker.resolution,
       intervention_id=intervention.id,
+      ref=marker.ref,
       resolved_at=utc_now(),
     )
     if updated is None:

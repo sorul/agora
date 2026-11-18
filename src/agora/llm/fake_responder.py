@@ -22,10 +22,13 @@ nothing and marks its claim `[sin verificar]`.
 When the prompt's «Verificación independiente» section lists open own
 contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
 Contradicha:` lines), the answer starts by rectifying them explicitly:
-one `[RECTIFICO V-xxxxxx]` marker per listed reference, then a fixed
-rectification sentence. Prompts without such a line get exactly the
-output they got before. The fake fact-checker never answers
-`contradicted`, so this only happens with scripted verdicts.
+one internal `[RECTIFICO V-xxxxxx]` marker per listed reference, right
+before a fixed natural-language rectification sentence («Rectifico: …»),
+so offline debates exercise the whole path (the speak node removes the
+markers from the stream and the sentence backs them). Prompts without
+such a line get exactly the output they got before. The fake
+fact-checker never answers `contradicted`, so this only happens with
+scripted verdicts.
 
 Fact-checker requests (`purpose` `claim_extraction` or `fact_check`) are
 answered by `FactCheckResponder` with deterministic JSON and do not count
