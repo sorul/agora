@@ -579,6 +579,54 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   resolution does not move writes a correction row but no
   `claim.resolved`, so its chip appears only after a reload.
 
+### As implemented (T8a — contract gaps)
+
+- Cap: `DebateDefaultsOut.max_budget_cap_eur` (GET defaults, from
+  `DebateRunner.max_budget_eur` via new `api.dependencies.get_runner`)
+  and `costs.max_budget_cap_eur` in REST detail / WS snapshot. Frontend
+  `validateBudgetInput(raw, committed, cap)` refuses above it («El
+  presupuesto no puede superar el máximo permitido por el servidor
+  (… €).»); unknown cap (older server) is left to the server. The
+  reducer keeps `max_budget_cap_eur` across `cost.updated` (only
+  snapshots carry it).
+- Committed: new `DebateRunner.committed_eur(debate_id)` (live guard's
+  spent + reserved, `None` without a run); `CostsOut.committed_eur` =
+  `max(ledger, live)` and `remaining_eur` now computed from it (equal to
+  before without a live run); `cost.updated.committed_eur` =
+  `max(total, guard.committed)`; `budget.updated.committed_eur` also
+  updates `costs.committed_eur` in the reducer. The budget form uses
+  `costs.committed_eur ?? total_eur` for its lower bound and display.
+- Corrections: new bus event `correction.recorded {intervention_id,
+  claim_id, ref, kind}` for every row stored for an intervention (read
+  back with `list_corrections`, so only persisted rows are announced),
+  published after any `claim.resolved` of that intervention. Chosen over
+  extending `claim.resolved` (whose contract is "the resolution moved")
+  and over changing the `apply_correction` port. Not filtered by the
+  socket's `intervention.*` snapshot dedupe; the reducer adds it once
+  per intervention and claim (shared `withCorrection`).
+
+### As implemented (T8b — integration scenarios)
+
+- `tests/integration/test_phase4_moderation.py` (11 scenarios, ≈ 5.5 s)
+  through the real app, REST and WS: `ScenarioLLM` (FakeLLM + Spanish
+  responder) patched in as `build_inner_llm`, with `threading.Event`
+  holds for speaker streams (after the first word) and fact-check calls,
+  plus `fail_checks`. Scenarios: multi-round documentary debate with
+  verification; pause mid-turn → resume (cut turn never stored, round
+  reopened, no regeneration); moderator message between rounds (held
+  verification) reaching round 2's prompt; directed question (addressed
+  party speaks next); topic change (retrieval log hashes: question, then
+  the new topic); budget exhaustion → `set_budget` (no auto resume) →
+  resume; verification failure → retry (claims once, round-1 turns
+  unchanged, snapshot == REST) and → skip; reconnect mid-turn (snapshot +
+  live completions = transcript, one moderator row, partial + tokens =
+  content, `seq` monotonic); duplicate command ids applied once; restart
+  with a leftover `pausing` → `paused`, never resumed, explicit resume
+  finishes.
+- Races found in the first draft were test-side only (clearing a hold
+  before the command's ack; counting the late `start` ack); fixed by
+  waiting for the command's own ack while held. No product bug found.
+
 ## Tasks
 
 - [x] **T1 Transition table + command protocol** — explicit transitions,
@@ -604,6 +652,10 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   controls, components, container). Commits `8512ab5`, `7bd220b`,
   `3df8da0`.
 - [ ] **T8 Integration scenarios, docs, close**. Route: delegated.
+  - [x] T8a contract gaps (cap, live committed, `correction.recorded`)
+    — commit `5d40de9`.
+  - [x] T8b integration scenarios — commit `7aacfd0`.
+  - [ ] T8c `docs/architecture.md` and close.
 
 ## Checks
 
@@ -703,6 +755,20 @@ kept from previous phases; work-unit commits per task on the branch.
   `npm run build` ok. Diff ≈ 2700 added / 160 removed lines over 24
   files (about half tests).
 
+- T8a/T8b done (commits 5d40de9 contract gaps, 7aacfd0 integration;
+  route: delegated, one writer). RED observed for `correction.recorded`
+  (`test_every_recorded_correction_is_announced` failed with the
+  `corrections.py` change stashed); the cap/committed tests and the
+  integration scenarios were written alongside the implementation (no
+  RED observed). Pre-existing expectation changed intentionally: GET
+  defaults gains `max_budget_cap_eur`. Integration module stable over
+  13 consecutive runs after the hold/ack race fix. GREEN: `pytest -q
+  tests` 873 passed, 2 skipped; `ruff check .` clean; `ruff format
+  --check .` clean; `mypy` no issues (212 files); `frontend/`: `npm
+  test` 303 passed, `typecheck` clean, `lint` exit 0, `build` ok.
+
 ## Next step
 
-T8 (integration scenarios, docs, close).
+T8c: update `docs/architecture.md` (Phase 4 lifecycle, commands,
+events incl. `correction.recorded` and `costs.committed_eur` /
+`max_budget_cap_eur`) and close the phase.
