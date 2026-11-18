@@ -300,7 +300,7 @@ kept from previous phases; work-unit commits per task on the branch.
   `ruff format --check .` clean; `mypy` no issues (191 files).
   `docs/architecture.md` not updated yet (outside T1 surface; T8).
 
-- T2 done (route: delegated, one writer; commit recorded below). RED
+- T2 done (commit 1773067; route: delegated, one writer). RED
   observed: `tests/orchestration/test_pause_resume.py` failed at
   collection (`ImportError: DebateBudgetExhaustedError`) before any
   implementation. The verification-pause, WS and `reopen_round` tests
