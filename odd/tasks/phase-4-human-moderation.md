@@ -509,6 +509,76 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   by `,` or `)` (the field is no longer last).
 - Citation validation unchanged (same `F1..Fn` markers).
 
+### As implemented (T7)
+
+- Protocol (`frontend/src/debate/protocol.ts`): `CommandRequest` union of
+  the 9 commands, `ClientCommand` = request + `command_id` +
+  optional `expected_status`; `newCommandId()` uses
+  `crypto.randomUUID` with a `c-<time>-<random>` fallback (both match
+  `[A-Za-z0-9_-]{1,64}`). New events `budget.updated`,
+  `command.accepted`, `command.rejected` (`seq: null`), `round.started
+  {resumed?}`. Types: `pausing`, `topic_change`, `MODERATOR_SPEAKER_ID`,
+  `message_kind`, `refers_to_intervention_id`, `corrections`,
+  `current_topic`, `budget_changes`.
+- Hook (`useDebateSocket`): one `send(request)` returns the command id
+  or `null`; `expected_status` (the status the moderator saw) only on
+  state changes (start, stop, pause, resume, retry/skip verification);
+  messages, topic and budget carry none (valid in several statuses, a
+  stale rejection would only add friction). Never queued: not sent →
+  `stop_not_sent` / `decision_not_sent` / new `command_not_sent`
+  connection alert. `interrupted` is no longer terminal for reconnects
+  (it can be resumed).
+- Reducer: `pendingCommands` by id, settled only by its ack (a status
+  change never settles it); an ack for an id not pending (duplicate
+  replay, previous connection) is ignored; rejected → `error` notice
+  with the server's Spanish message + `lastCommand`; accepted →
+  `lastCommand` («Confirmado por el servidor: …»). A snapshot drops
+  pending commands and reports them as `unknown` («Se perdió la conexión
+  antes de confirmar …»); snapshot interventions are deduplicated by id.
+  `budget.updated` updates `costs`, `debate.config` and `budgetChanges`;
+  `currentTopic` from `current_topic` (else the question) and live
+  `topic_change` rows; `claim.resolved` also appends the correction to
+  the resolving intervention (corrections arrive after
+  `intervention.completed`).
+- Controls (`debate/controls.ts` pure + presentational
+  `components/ModeratorControls.tsx`, wired in `DebateContainer`;
+  `StopButton` removed): availability mirrors the server rules (pause:
+  `running`; resume: `paused` or `interrupted` without
+  `checkpoint_mismatch`; stop/messages/topic: non-terminal except
+  `created`; budget: non-terminal). Lifecycle buttons wait while any
+  lifecycle command is pending; stop needs an explicit «Confirmar:
+  detener debate» (distinct from pause). Message: text, «Destinatario»
+  (Todos + participating parties only, chip «→ Partido» in the party
+  color), «Tipo de mensaje». Topic and budget forms. Inputs are kept
+  until the server accepts the command (matched by command id). Budget
+  validation mirrors `parse_budget` (> 0, ≤ 4 decimals, comma or dot)
+  plus ≥ committed (`costs.total_eur`). One `role="status"` line
+  announces pending («Enviando «Pausar»… esperando confirmación del
+  servidor.») and accepted/unknown outcomes. The panel is hidden for
+  terminal debates. Verification retry/skip stay in
+  `RoundVerificationPanel` but use the same command/ack path (pending
+  from `pendingControls(...).decision`).
+- Display: `interventionViews` returns `TranscriptView` (`role` `party`
+  | `moderator` | `topic`); moderator rows render as a neutral dashed
+  `ModeratorMessageCard` («Moderador», kind label, recipient chip with
+  text, link to the referenced intervention); topic changes as an inline
+  «Nuevo tema: …» divider. Status bar: `Pausando…` label and
+  explanation, `moderator_pause` reason, resume hint for `interrupted`,
+  «Presupuesto restante», «Interviene» (speaking party), «Tema actual»
+  (only when it differs from the question). Corrections: chips
+  «Rectificación de V-…» / «Reconocimiento de V-…» linking to
+  `#finding-<claim_id>` under the unchanged content; historical marker
+  chips kept in `richText.ts`, and a correction whose marker is still in
+  the content is not repeated as a chip.
+- Backend contract gaps found (not worked around): (1) the server cap
+  `AGORA_MAX_BUDGET_EUR` is not exposed (defaults/detail), so the client
+  cannot validate the upper bound (server answers `invalid_payload`);
+  (2) during a live run the server's committed amount may exceed
+  `costs.total_eur` (guard reservations), so a client-valid amount can
+  still be `budget_below_committed`; (3) a repeated rectification whose
+  resolution does not move writes a correction row but no
+  `claim.resolved`, so its chip appears only after a reload.
+
 ## Tasks
 
 - [x] **T1 Transition table + command protocol** — explicit transitions,
@@ -529,8 +599,10 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
 - [x] **T6 Document metadata in speaker context** — Route: delegated
   (one writer; 2+ non-trivial files: knowledge, grounding, prompts,
   verifier, runner).
-- [ ] **T7 Frontend** — controls, display, acks, reconnect. Route:
-  delegated (one writer).
+- [x] **T7 Frontend** — controls, display, acks, reconnect. Route:
+  delegated (one writer; 2+ non-trivial files: protocol, hook, reducer,
+  controls, components, container). Commits `8512ab5`, `7bd220b`,
+  `3df8da0`.
 - [ ] **T8 Integration scenarios, docs, close**. Route: delegated.
 
 ## Checks
@@ -616,6 +688,21 @@ kept from previous phases; work-unit commits per task on the branch.
   passed, 2 skipped; `ruff check .` clean; `ruff format --check .`
   clean; `mypy` no issues (210 files). Diff ≈ 190 src + 530 test lines.
 
+- T7 done (commits 8512ab5 protocol/acks, 7bd220b controls panel,
+  3df8da0 display; route: delegated, one writer). RED observed per work
+  unit before implementation: 14 failing reducer/hook tests (commands,
+  budget, interrupted reconnect); controls/panel test modules failing
+  at collection (missing `controls.ts` / `ModeratorControls.tsx`); 14
+  failing display tests (topic, moderator views, corrections, status
+  bar). Pre-existing tests changed intentionally: wire shapes now carry
+  `command_id`/`expected_status`, stop needs confirmation, stop is
+  available while `awaiting_verification`, `interrupted` keeps
+  reconnecting, the rejected-decision test uses `command.rejected`.
+  GREEN (`frontend/`): `npm test` 297 passed (15 files; baseline 231);
+  `npm run typecheck` clean; `npm run lint` clean (exit 0);
+  `npm run build` ok. Diff ≈ 2700 added / 160 removed lines over 24
+  files (about half tests).
+
 ## Next step
 
-T7 (frontend).
+T8 (integration scenarios, docs, close).
