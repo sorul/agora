@@ -196,6 +196,34 @@ or mid-round intervention (Phase 4).
     `verification_cache.flags`; pre-migration-11 rows read `[]`/null.
     Snapshots never change after a later PATCH.
 
+### Frontend (T4, as implemented)
+
+- Decision controls live in the awaiting round's `RoundVerificationPanel`
+  (latest `failed`/`paused` verification while the debate is
+  `awaiting_verification`): reason, «Intento actual», attempts history
+  (status, reason, cost or «coste desconocido»), «Reintentar
+  verificación» and «Continuar sin verificar» (inline confirmation). The
+  reducer keeps `decisionPending` until a status change, an error or a
+  snapshot (no double submit); decisions are never queued while
+  disconnected (`decision_not_sent` connection alert). The
+  `verification_failed` error event is not an alert: the status bar
+  explains the state. `skipped` reads «Continuada sin verificación».
+- «Contradicciones pendientes» (collapsible, above the interventions,
+  only when the debate has verifications) is derived by
+  `contradictionViews`: `contradicted` findings of `completed` rounds;
+  `corrected` ones under «Ver rectificadas». No counts per party.
+  `claim.resolved` updates the finding by claim id (idempotent). Markers
+  become chips («Rectificación V-…», raw marker in `title`) linking to
+  `#finding-<claim_id>` when the ref is known.
+- Documents: «Publicación» (or a distinct «Fecha desconocida»),
+  vigencia, versión, fuente; «Versiones de esta fuente: …» merges the
+  document into its siblings with the backend order and states that the
+  order does not say which is right; ambiguity warning. Upload sends
+  only non-blank metadata; «Editar fechas y versión» opens an inline
+  form that PATCHes only changed fields (emptied → `null`) and shows 422
+  messages per field (`ApiError.fieldErrors`). The list is reloaded
+  after an upload/edit that involves sibling versions.
+
 ## Tasks
 
 - [x] **T1 Failure pause, retry, continue** — backend + tests. Route:
@@ -208,8 +236,11 @@ or mid-round intervention (Phase 4).
   (one writer; 2+ non-trivial files). Commits `888b366` (knowledge,
   migration 11, REST), `0becd4f` (verification) and `75ff881` (T3b:
   persisted flags and evidence snapshots).
-- [ ] **T4 Frontend** — failure controls, pending contradictions view,
-  document metadata. Route: delegated.
+- [x] **T4 Frontend** — failure controls, pending contradictions view,
+  document metadata. Route: delegated (one writer; 2+ non-trivial
+  files). Commits `950f8e1` (failed verification decisions), `76e119a`
+  (pending contradictions, refs/resolutions, flags, evidence dates,
+  markers) and `dbd4467` (document dates/versions, edit form).
 - [ ] **T5 Docs + close**. Route: delegated (large doc read).
 
 ## Checks
@@ -243,6 +274,13 @@ Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
   Mutation check: writing `'[]'` for flags fails 3 tests (REST, repo,
   stored-verdict snapshot).
 
+- T4 done: frontend 231 tests passed (186 → 231); `npm run typecheck`,
+  `npm run lint` (0 warnings) and `npm run build` clean. Tests written
+  right after each unit's implementation (no RED run before code);
+  mutation check: re-enabling the `verification_failed` alert fails the
+  awaiting-flow test. Docs (`docs/architecture.md` frontend section)
+  pending for T5.
+
 ## Next step
 
-T4.
+T5.
