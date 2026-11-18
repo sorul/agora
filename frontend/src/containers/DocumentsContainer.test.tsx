@@ -300,4 +300,215 @@ describe('DocumentsContainer', () => {
       row('programa.pdf').getByRole('button', { name: 'Eliminar' }),
     ).toHaveProperty('disabled', true)
   })
+
+  it('shows dates, version and source title, and unknown dates', async () => {
+    mockFetch([
+      document('doc-1', 'programa.pdf', {
+        publication_date: '2023-05-10',
+        effective_date: '2023-06-01',
+        document_version: 'v2',
+        source_title: 'Programa electoral',
+      }),
+      document('doc-2', 'nota.pdf', { publication_date: null }),
+      // Historical payload without the Phase 3.1 fields.
+      document('doc-3', 'viejo.pdf'),
+    ])
+    await renderLoaded()
+
+    expect(row('programa.pdf').getByText('Publicación: 2023-05-10')).toBeDefined()
+    expect(row('programa.pdf').getByText('Vigencia: 2023-06-01')).toBeDefined()
+    expect(row('programa.pdf').getByText('Versión: v2')).toBeDefined()
+    expect(
+      row('programa.pdf').getByText('Fuente: Programa electoral'),
+    ).toBeDefined()
+    expect(row('nota.pdf').getByText('Fecha desconocida')).toBeDefined()
+    expect(row('viejo.pdf').getByText('Fecha desconocida')).toBeDefined()
+    expect(row('viejo.pdf').queryByText(/Versiones de esta fuente/)).toBeNull()
+  })
+
+  it('lists the versions of a source chronologically and warns on ambiguity', async () => {
+    mockFetch([
+      document('doc-1', 'programa-2023.pdf', {
+        publication_date: '2023-05-10',
+        document_version: 'v2',
+        source_title: 'Programa',
+        versions: [
+          {
+            document_id: 'doc-0',
+            filename: 'programa-2019.pdf',
+            publication_date: '2019-04-01',
+            document_version: 'v1',
+          },
+          {
+            document_id: 'doc-9',
+            filename: 'borrador.pdf',
+            publication_date: null,
+            document_version: null,
+          },
+        ],
+        version_ambiguity: true,
+      }),
+    ])
+    await renderLoaded()
+
+    expect(
+      row('programa-2023.pdf').getByText(
+        'Versiones de esta fuente: programa-2019.pdf (2019-04-01 · v1); ' +
+          'este documento (2023-05-10 · v2); borrador.pdf (fecha desconocida)',
+      ),
+    ).toBeDefined()
+    expect(
+      row('programa-2023.pdf').getByText(/el orden no indica cuál es la correcta/),
+    ).toBeDefined()
+    expect(row('programa-2023.pdf').getByText(/Versiones ambiguas/)).toBeDefined()
+  })
+
+  it('uploads the optional dates and version', async () => {
+    mockFetch([], {
+      'POST /api/documents': () =>
+        json(201, { action: 'created', document: programa }),
+    })
+    await renderLoaded()
+
+    chooseFile('programa.pdf')
+    fireEvent.change(screen.getByLabelText('Fecha de publicación'), {
+      target: { value: '2023-05-10' },
+    })
+    fireEvent.change(screen.getByLabelText('Versión'), {
+      target: { value: 'v2' },
+    })
+    fireEvent.change(screen.getByLabelText('Título de la fuente'), {
+      target: { value: 'Programa electoral' },
+    })
+    upload()
+
+    await screen.findByText('Documento indexado: programa.pdf')
+    const [, init] = fetchMock.mock.calls.find(
+      ([url, options]) =>
+        url === '/api/documents' && options?.method === 'POST',
+    )!
+    const body = init.body as FormData
+    expect(body.get('publication_date')).toBe('2023-05-10')
+    expect(body.get('document_version')).toBe('v2')
+    expect(body.get('source_title')).toBe('Programa electoral')
+    expect(body.has('effective_date')).toBe(false)
+    expect(screen.getByLabelText<HTMLInputElement>('Versión').value).toBe('')
+  })
+
+  it('edits the metadata in place, clearing an emptied field', async () => {
+    const dated = document('doc-1', 'programa.pdf', {
+      publication_date: '2023-05-10',
+      document_version: 'v1',
+    })
+    let sent: unknown = null
+    mockFetch([dated], {
+      'PATCH /api/documents/doc-1/metadata': (init) => {
+        sent = JSON.parse(String(init?.body))
+        return json(200, {
+          ...dated,
+          publication_date: null,
+          document_version: 'v2',
+        })
+      },
+    })
+    await renderLoaded()
+
+    fireEvent.click(
+      row('programa.pdf').getByRole('button', { name: 'Editar fechas y versión' }),
+    )
+    const form = within(
+      screen.getByRole('form', { name: 'Fechas y versión de programa.pdf' }),
+    )
+    fireEvent.change(form.getByLabelText('Fecha de publicación'), {
+      target: { value: '' },
+    })
+    fireEvent.change(form.getByLabelText('Versión'), {
+      target: { value: 'v2' },
+    })
+    fireEvent.click(form.getByRole('button', { name: 'Guardar metadatos' }))
+
+    expect(
+      await screen.findByText('Metadatos actualizados: programa.pdf'),
+    ).toBeDefined()
+    expect(sent).toEqual({ publication_date: null, document_version: 'v2' })
+    expect(row('programa.pdf').getByText('Fecha desconocida')).toBeDefined()
+    expect(row('programa.pdf').getByText('Versión: v2')).toBeDefined()
+    expect(screen.queryByRole('form')).toBeNull()
+  })
+
+  it('shows the 422 message next to its field', async () => {
+    mockFetch([programa], {
+      'PATCH /api/documents/doc-1/metadata': () =>
+        json(422, {
+          detail: [
+            {
+              loc: ['body', 'publication_date'],
+              msg: 'La fecha debe tener el formato AAAA-MM-DD.',
+              type: 'value_error',
+            },
+          ],
+        }),
+    })
+    await renderLoaded()
+
+    fireEvent.click(
+      row('programa.pdf').getByRole('button', { name: 'Editar fechas y versión' }),
+    )
+    const form = within(screen.getByRole('form'))
+    fireEvent.change(form.getByLabelText('Fecha de publicación'), {
+      target: { value: '2023-02-28' },
+    })
+    fireEvent.click(form.getByRole('button', { name: 'Guardar metadatos' }))
+
+    const message = await form.findByText(
+      'La fecha debe tener el formato AAAA-MM-DD.',
+    )
+    expect(message.id).not.toBe('')
+    const input = form.getByLabelText('Fecha de publicación')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-describedby')).toBe(message.id)
+  })
+
+  it('reloads the list after editing a document with other versions', async () => {
+    const withSibling = document('doc-1', 'a.pdf', {
+      source_title: 'Programa',
+      versions: [
+        {
+          document_id: 'doc-2',
+          filename: 'b.pdf',
+          publication_date: null,
+          document_version: null,
+        },
+      ],
+    })
+    let listed = [withSibling, document('doc-2', 'b.pdf')]
+    mockFetch([], {
+      'GET /api/documents': () => json(200, listed),
+      'PATCH /api/documents/doc-1/metadata': () => {
+        const saved = { ...withSibling, source_title: null, versions: [] }
+        listed = [saved, document('doc-2', 'b.pdf')]
+        return json(200, saved)
+      },
+    })
+    await renderLoaded()
+
+    fireEvent.click(
+      row('a.pdf').getByRole('button', { name: 'Editar fechas y versión' }),
+    )
+    const form = within(screen.getByRole('form'))
+    fireEvent.change(form.getByLabelText('Título de la fuente'), {
+      target: { value: '' },
+    })
+    fireEvent.click(form.getByRole('button', { name: 'Guardar metadatos' }))
+
+    await screen.findByText('Metadatos actualizados: a.pdf')
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([url, init]) =>
+          url === '/api/documents' && init === undefined,
+        ),
+      ).toHaveLength(2),
+    )
+    expect(row('a.pdf').queryByText(/Versiones de esta fuente/)).toBeNull()
+  })
 })

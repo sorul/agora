@@ -1,6 +1,12 @@
 import { type FormEvent, useState } from 'react'
-import type { Party, SourceType, UploadOptions } from '../api/types.ts'
-import { SOURCE_TYPE_LABELS } from '../debate/labels.ts'
+import type {
+  MetadataField,
+  Party,
+  SourceType,
+  UploadOptions,
+} from '../api/types.ts'
+import { METADATA_FIELD_LABELS, SOURCE_TYPE_LABELS } from '../debate/labels.ts'
+import { METADATA_FIELDS } from '../ui/documentMetadata.ts'
 import { partyColorVars } from '../ui/partyColor.ts'
 
 interface DocumentUploadFormProps {
@@ -12,6 +18,12 @@ interface DocumentUploadFormProps {
 
 const ACCEPTED = '.pdf,.txt,.md,.markdown,.docx'
 const SOURCE_TYPES = Object.keys(SOURCE_TYPE_LABELS) as SourceType[]
+const NO_METADATA: Record<MetadataField, string> = {
+  publication_date: '',
+  effective_date: '',
+  document_version: '',
+  source_title: '',
+}
 
 export function DocumentUploadForm({
   parties,
@@ -22,6 +34,7 @@ export function DocumentUploadForm({
   const [partyId, setPartyId] = useState('')
   const [sourceType, setSourceType] = useState<SourceType>('reference')
   const [error, setError] = useState<string | null>(null)
+  const [metadata, setMetadata] = useState(NO_METADATA)
   const chosen = parties.find((p) => p.id === partyId)
   // Remounts the file input, the only way to clear it.
   const [inputKey, setInputKey] = useState(0)
@@ -42,9 +55,11 @@ export function DocumentUploadForm({
     const accepted = await onUpload(file, {
       partyId: partyId || undefined,
       sourceType,
+      metadata,
     })
     if (accepted) {
       setFile(null)
+      setMetadata(NO_METADATA)
       setInputKey((key) => key + 1)
     }
   }
@@ -105,6 +120,34 @@ export function DocumentUploadForm({
           </select>
         </div>
       </div>
+      <fieldset className="field">
+        <legend>Fechas y versión (opcional)</legend>
+        <p className="hint">
+          Déjalos vacíos si no se conocen. Los documentos con el mismo título
+          de fuente y partido se tratan como versiones de una misma fuente.
+        </p>
+        <div className="upload-options">
+          {METADATA_FIELDS.map(({ name, type, max }) => (
+            <div className="field" key={name}>
+              <label htmlFor={`upload-${name}`}>
+                {METADATA_FIELD_LABELS[name]}
+              </label>
+              <input
+                id={`upload-${name}`}
+                type={type}
+                maxLength={max}
+                value={metadata[name]}
+                onChange={(e) =>
+                  setMetadata((current) => ({
+                    ...current,
+                    [name]: e.target.value,
+                  }))
+                }
+              />
+            </div>
+          ))}
+        </div>
+      </fieldset>
       <button type="submit" disabled={busy}>
         {busy ? 'Subiendo…' : 'Subir documento'}
       </button>

@@ -731,3 +731,35 @@ mark.hypothetical {
   font-size: 0.85em;
   font-weight: 600;
 }
+
+/* Phase 3.1: document dates and versions. */
+.doc-date-unknown {
+  padding: 0 0.3rem;
+  border: 1px dashed currentColor;
+  border-radius: 0.3rem;
+  font-style: normal;
+}
+
+.doc-versions p {
+  margin: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+.doc-warning {
+  padding: 0.25rem 0.5rem;
+  background: var(--warning-bg);
+  font-weight: 600;
+}
+
+.metadata-form {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+input[type='date'] {
+  box-sizing: border-box;
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+}

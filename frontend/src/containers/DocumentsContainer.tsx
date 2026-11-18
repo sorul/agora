@@ -5,15 +5,21 @@ import {
   listDocuments,
   listParties,
   reindexDocument,
+  updateDocumentMetadata,
   uploadDocument,
 } from '../api/client.ts'
 import type {
   DocumentIngestOut,
+  DocumentMetadataPatch,
   DocumentOut,
   Party,
   UploadOptions,
 } from '../api/types.ts'
-import { DocumentList, type RowActivity } from '../components/DocumentList.tsx'
+import {
+  DocumentList,
+  type MetadataEditing,
+  type RowActivity,
+} from '../components/DocumentList.tsx'
 import { DocumentUploadForm } from '../components/DocumentUploadForm.tsx'
 import { INGEST_ACTION_LABELS } from '../debate/labels.ts'
 
@@ -39,6 +45,10 @@ function ingestOutcome({ action, document }: DocumentIngestOut): Outcome {
   return { kind: 'success', message: text }
 }
 
+function hasVersions(document: DocumentOut | undefined): boolean {
+  return (document?.versions?.length ?? 0) > 0
+}
+
 // Replaces the document by id, keeping the backend's filename order.
 function upsert(documents: DocumentOut[], value: DocumentOut): DocumentOut[] {
   return [...documents.filter((d) => d.id !== value.id), value].sort((a, b) =>
@@ -51,6 +61,7 @@ export function DocumentsContainer() {
   const [uploading, setUploading] = useState(false)
   const [activity, setActivity] = useState<Record<string, RowActivity>>({})
   const [outcome, setOutcome] = useState<Outcome>(null)
+  const [editing, setEditing] = useState<MetadataEditing | null>(null)
 
   useEffect(() => {
     let active = true
@@ -74,6 +85,13 @@ export function DocumentsContainer() {
       current.kind === 'ready'
         ? { ...current, documents: change(current.documents) }
         : current,
+    )
+
+  // Other versions of a source list this one too: reload them all.
+  const refreshVersions = () =>
+    listDocuments().then(
+      (list) => updateDocuments(() => list),
+      () => {},
     )
 
   const setRow = (id: string, value: RowActivity | null) =>
@@ -112,6 +130,7 @@ export function DocumentsContainer() {
       const result = await uploadDocument(file, options)
       updateDocuments((list) => upsert(list, result.document))
       setOutcome(ingestOutcome(result))
+      if (hasVersions(result.document)) void refreshVersions()
       return true
     } catch (error) {
       setOutcome(errorOutcome(error, documents))
@@ -158,6 +177,38 @@ export function DocumentsContainer() {
     }
   }
 
+  const handleSaveMetadata = async (
+    document: DocumentOut,
+    patch: DocumentMetadataPatch,
+  ) => {
+    if (Object.keys(patch).length === 0) {
+      setEditing(null)
+      setOutcome({
+        kind: 'success',
+        message: `Sin cambios en los metadatos: ${document.filename}`,
+      })
+      return
+    }
+    setRow(document.id, 'saving')
+    setOutcome(null)
+    try {
+      const saved = await updateDocumentMetadata(document.id, patch)
+      updateDocuments((list) => upsert(list, saved))
+      setEditing(null)
+      setOutcome({
+        kind: 'success',
+        message: `Metadatos actualizados: ${saved.filename}`,
+      })
+      if (hasVersions(document) || hasVersions(saved)) void refreshVersions()
+    } catch (error) {
+      const fieldErrors = error instanceof ApiError ? error.fieldErrors : {}
+      setEditing({ documentId: document.id, fieldErrors })
+      setOutcome(errorOutcome(error, documents))
+    } finally {
+      setRow(document.id, null)
+    }
+  }
+
   return (
     <section className="documents" aria-labelledby="documents-title">
       <h2 id="documents-title">Documentos locales</h2>
@@ -187,6 +238,12 @@ export function DocumentsContainer() {
         locked={uploading}
         onReindex={handleReindex}
         onDelete={handleDelete}
+        editing={editing}
+        onEditMetadata={(document) =>
+          setEditing({ documentId: document.id, fieldErrors: {} })
+        }
+        onCancelMetadata={() => setEditing(null)}
+        onSaveMetadata={handleSaveMetadata}
       />
     </section>
   )

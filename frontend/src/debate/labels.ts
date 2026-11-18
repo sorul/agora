@@ -248,3 +248,13 @@ export function sourceDateText(
       : `publicado: ${publicationDate}`
   return version === null ? date : `${date} · versión ${version}`
 }
+
+// Document metadata (Phase 3.1).
+export const METADATA_FIELD_LABELS = {
+  publication_date: 'Fecha de publicación',
+  effective_date: 'Fecha de vigencia',
+  document_version: 'Versión',
+  source_title: 'Título de la fuente',
+} as const
+
+export const UNKNOWN_DATE_LABEL = 'Fecha desconocida'

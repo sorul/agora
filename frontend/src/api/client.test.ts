@@ -5,6 +5,7 @@ import {
   getChunk,
   listDocuments,
   reindexDocument,
+  updateDocumentMetadata,
   uploadDocument,
 } from './client.ts'
 
@@ -125,5 +126,73 @@ describe('documents client', () => {
     expect(error.status).toBe(status)
     expect(error.messages).toEqual([message])
     expect(error.duplicateOf).toBeNull()
+  })
+})
+
+describe('document metadata client', () => {
+  it('sends only the non-blank metadata fields of an upload', async () => {
+    const fetchMock = stubFetch(() => json(201, { action: 'created' }))
+
+    await uploadDocument(new File(['x'], 'programa.pdf'), {
+      metadata: {
+        publication_date: '2023-05-10',
+        effective_date: '',
+        document_version: ' v2 ',
+        source_title: '   ',
+      },
+    })
+
+    const body = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
+      .body as FormData
+    expect(body.get('publication_date')).toBe('2023-05-10')
+    expect(body.get('document_version')).toBe('v2')
+    expect(body.has('effective_date')).toBe(false)
+    expect(body.has('source_title')).toBe(false)
+  })
+
+  it('patches the metadata as JSON, keeping explicit nulls', async () => {
+    const fetchMock = stubFetch(() => json(200, { id: 'doc 1' }))
+
+    await updateDocumentMetadata('doc 1', {
+      publication_date: null,
+      document_version: 'v3',
+    })
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ]
+    expect(url).toBe('/api/documents/doc%201/metadata')
+    expect(init.method).toBe('PATCH')
+    expect(JSON.parse(init.body as string)).toEqual({
+      publication_date: null,
+      document_version: 'v3',
+    })
+  })
+
+  it('maps 422 validation messages to their body field', async () => {
+    stubFetch(() =>
+      json(422, {
+        detail: [
+          {
+            loc: ['body', 'publication_date'],
+            msg: 'Fecha no válida: usa el formato AAAA-MM-DD.',
+            type: 'value_error',
+          },
+          { loc: ['query', 'x'], msg: 'Otro', type: 'value_error' },
+        ],
+      }),
+    )
+
+    const error = await rejection(
+      updateDocumentMetadata('doc-1', { publication_date: '2023-13-01' }),
+    )
+
+    expect(error.fieldErrors).toEqual({
+      publication_date: 'Fecha no válida: usa el formato AAAA-MM-DD.',
+    })
+    expect(error.messages).toContain(
+      'Fecha no válida: usa el formato AAAA-MM-DD.',
+    )
   })
 })

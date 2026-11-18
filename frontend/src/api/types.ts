@@ -292,7 +292,40 @@ export interface DocumentOut {
   embedding_space: string | null
   ingested_at: string
   updated_at: string
+  // Phase 3.1 metadata; `null` when unknown, never invented. Absent in
+  // older payloads. Dates are `YYYY-MM-DD`.
+  publication_date?: string | null
+  effective_date?: string | null
+  document_version?: string | null
+  source_title?: string | null
+  metadata_updated_at?: string | null
+  // Documents sharing it (same source title and party) are versions of
+  // one source.
+  source_key?: string | null
+  // Other versions only: dated oldest first, undated last.
+  versions?: DocumentVersionOut[]
+  // Some version is undated, or two share a date with different labels.
+  version_ambiguity?: boolean
 }
+
+export interface DocumentVersionOut {
+  document_id: string
+  filename: string
+  publication_date: string | null
+  document_version: string | null
+}
+
+export interface DocumentMetadata {
+  publication_date: string | null
+  effective_date: string | null
+  document_version: string | null
+  source_title: string | null
+}
+
+export type MetadataField = keyof DocumentMetadata
+
+// Only the given fields change; an explicit `null` clears one.
+export type DocumentMetadataPatch = Partial<DocumentMetadata>
 
 export type IngestAction = 'created' | 'updated' | 'unchanged' | 'failed'
 
@@ -315,4 +348,6 @@ export interface ChunkOut {
 export interface UploadOptions {
   partyId?: string
   sourceType?: SourceType
+  // Blank or omitted fields keep the stored values.
+  metadata?: Partial<Record<MetadataField, string>>
 }
