@@ -2,11 +2,16 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
+import aiosqlite
+
 from agora.debate.models import DebateStatus
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.migrations import MIGRATIONS
+from agora.persistence.sqlite.persona_repository import (
+  SqlitePersonaRepository,
+)
 
 V1_CONFIG = {
   'rounds': 2,
@@ -152,3 +157,117 @@ async def test_v5_keeps_older_interventions_loadable(tmp_path: Path) -> None:
 
   assert old.truncated is False
   assert old.event_seq is None
+
+
+async def _columns(conn: aiosqlite.Connection, table: str) -> dict[str, str]:
+  async with conn.execute(f'PRAGMA table_info({table})') as cursor:
+    return {row[1]: row[2] for row in await cursor.fetchall()}
+
+
+async def test_v6_adds_documents_citations_and_diagnostics(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    documents = await _columns(conn, 'documents')
+    citations = await _columns(conn, 'intervention_citations')
+    logs = await _columns(conn, 'retrieval_logs')
+    interventions = await _columns(conn, 'interventions')
+  finally:
+    await conn.close()
+
+  assert {'id', 'filename', 'content_hash', 'status', 'embedding_space'} <= (
+    set(documents)
+  )
+  assert {'intervention_id', 'position', 'chunk_id', 'excerpt'} <= set(
+    citations
+  )
+  assert {'query_sha256', 'query_length', 'chunk_ids'} <= set(logs)
+  assert not {'query', 'query_text', 'passage_text'} & set(logs)
+  assert {'evidence_status', 'invalid_citation_markers'} <= set(interventions)
+
+
+async def test_v6_upgrades_v5_database(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:5], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.execute(
+    'INSERT INTO interventions (id, debate_id, round_number, sequence,'
+    ' speaker_id, kind, content, addressed_to, citations, created_at)'
+    " VALUES ('i1', 'd1', 1, 1, 'pfn', 'opening', 'Hola', '[]', '[]',"
+    " '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute(
+      'SELECT evidence_status, invalid_citation_markers FROM interventions'
+    ) as cursor:
+      row = await cursor.fetchone()
+    [old] = await SqliteDebateRepository(conn).list_interventions('d1')
+    await conn.execute(
+      'INSERT INTO intervention_citations (intervention_id, position,'
+      " document_id, chunk_id, filename, excerpt) VALUES ('i1', 0,"
+      " 'doc-gone', 'doc-gone:0000', 'borrado.pdf', 'x')"
+    )
+    await conn.execute("DELETE FROM interventions WHERE id = 'i1'")
+    async with conn.execute(
+      'SELECT count(*) FROM intervention_citations'
+    ) as cursor:
+      remaining = await cursor.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert row == (None, '[]')
+  assert old.citations == ()
+  assert remaining == (0,)
+
+
+async def test_v7_adds_party_color_to_v6_database(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:6], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO parties (id, name, acronym, description, is_fictional)'
+    " VALUES ('pfn', 'Partido Ficticio', 'PFN', '', 1)"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    legacy = await SqlitePersonaRepository(conn).get_party('pfn')
+  finally:
+    await conn.close()
+
+  assert user_version == (7,)
+  assert legacy is not None
+  assert legacy.color is None
+  assert legacy.catalog_order == 0
+
+
+async def test_fresh_database_has_party_color_column(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA table_info(parties)') as cursor:
+      columns = {row[1]: row for row in await cursor.fetchall()}
+  finally:
+    await conn.close()
+
+  assert columns['color'][3] == 0  # nullable for legacy rows
+  assert 'catalog_order' in columns

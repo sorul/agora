@@ -3,11 +3,21 @@
 Used by the `fake` backend. Output varies per call and per speaker, is
 fully reproducible for the same sequence of requests, never exceeds the
 word limit, and every third call addresses another participant with an
-`@ACRONYM` mention so the coordinator's reply rules get exercised.
+`@ACRONYM` mention so the coordinator's reply rules get exercised. Its
+arguments are generic, labelled `[hipotético]` and never claim to be a
+party's official proposal or programme.
 
 Word limit: `metadata['max_words']` when present, else `max_tokens`
 divided by the words-to-tokens factor, else 80. Mention candidates are the
 `@ACRONYM` tokens found in the prompt, minus `metadata['agent_acronym']`.
+
+Documentary prompts (a `<documentos>` block in the last message) get a
+grounded answer: it cites the first and the last marker listed in the
+block (`[F1]`, `[Fn]`), adds a `[sin verificar]` sentence and never cites
+a marker that was not provided. When no listed passage belongs to the
+speaker's party (`partido: <agent_acronym>`) it says that no
+documentation of its party was found. With an empty block it cites
+nothing and marks its claim `[sin verificar]`.
 """
 
 import hashlib
@@ -17,7 +27,14 @@ from decimal import Decimal
 
 from agora.llm.ports import LLMRequest
 
-_MENTION = re.compile(r'@([A-Z]{2,5})\b')
+_MENTION = re.compile(r'(?<![\w@])@([A-Z][A-Z0-9]{1,9})(?!\w)')
+_EVIDENCE_OPEN = '<documentos>'
+_EVIDENCE_CLOSE = '</documentos>'
+_UNVERIFIED = 'Su efecto real está [sin verificar].'
+_LISTED_MARKER = re.compile(r'^\[(F\d+)\]', re.MULTILINE)
+_LISTED_PARTY = re.compile(r'^\[F\d+\] \(.*partido: ([^,)]+)\)', re.MULTILINE)
+_NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
+_HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80
 
 _OPENERS = (
@@ -28,22 +45,22 @@ _OPENERS = (
   'Vayamos a lo concreto.',
 )
 _BODY = (
-  'Necesitamos medidas que se puedan evaluar con datos públicos cada año.',
-  'Cualquier propuesta debe explicar cómo se financia y en qué plazo.',
-  'Las familias esperan soluciones prácticas, no promesas abstractas.',
-  'Proponemos un plan gradual con objetivos medibles y revisión periódica.',
-  'El equilibrio entre territorios tiene que estar en el centro del debate.',
-  'Sin acuerdos amplios, ninguna reforma resistirá un cambio de gobierno.',
-  'La administración debe ser más ágil y rendir cuentas con transparencia.',
-  'Conviene escuchar a quienes trabajan cada día en este sector.',
-  'Hay que proteger a los colectivos más vulnerables durante la transición.',
-  'La innovación puede ayudar, siempre que llegue a toda la ciudadanía.',
+  'Cabría exigir medidas que se puedan evaluar con datos públicos cada año.',
+  'Cualquier medida debería explicar cómo se financia y en qué plazo.',
+  'Podría argumentarse que se necesitan soluciones prácticas y concretas.',
+  'Un plan gradual con objetivos medibles permitiría revisar los avances.',
+  'Cabe plantear que el equilibrio entre territorios importa en este debate.',
+  'Sin acuerdos amplios, una reforma podría no resistir un cambio de gobierno.',
+  'Podría pedirse una administración más ágil y que rinda cuentas.',
+  'Convendría escuchar a quienes trabajan cada día en este sector.',
+  'Habría que valorar el efecto sobre los colectivos más vulnerables.',
+  'La innovación podría ayudar, siempre que llegue a toda la ciudadanía.',
 )
 _CLOSERS = (
-  'Esa es nuestra propuesta.',
-  'Ahí está la diferencia entre nuestras posiciones.',
-  'Seguiremos defendiendo este enfoque.',
-  'Estamos abiertos a mejorarla con argumentos.',
+  'Es un argumento para el debate, no una posición documentada.',
+  'Ahí podría estar la diferencia entre los enfoques.',
+  'Queda abierto a contraste con documentos.',
+  'Estoy abierto a revisarlo con mejores argumentos.',
 )
 _QUESTIONS = (
   '¿cómo lo financiaría usted?',
@@ -70,8 +87,16 @@ class SpanishDebateResponder:
         addressee = candidates[seed % len(candidates)]
         question = _QUESTIONS[seed % len(_QUESTIONS)]
         sentences = [f'Pregunto a @{addressee}: {question}', *sentences]
+    evidence = self._evidence_markers(request)
+    if evidence is not None:
+      # Before the opener so short word limits keep the citation.
+      grounded = [_grounded_sentence(evidence), _UNVERIFIED]
+      if evidence and not self._has_own_documents(request):
+        grounded.append(_NO_OWN_DOCUMENTS)
+      sentences[-1:-1] = grounded
     for offset in range(1 + seed % 3):
-      sentences.append(_BODY[(seed // 7 + offset * 3) % len(_BODY)])
+      body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
+      sentences.append(f'{_HYPOTHETICAL} {body}' if offset == 0 else body)
     sentences.append(_CLOSERS[(seed // 11) % len(_CLOSERS)])
     words = ' '.join(sentences).split()
     return ' '.join(words[: self._max_words(request)])
@@ -91,6 +116,23 @@ class SpanishDebateResponder:
     return _DEFAULT_MAX_WORDS
 
   @staticmethod
+  def _evidence_markers(request: LLMRequest) -> list[str] | None:
+    """Markers of the evidence block, or `None` without a block."""
+    last = request.messages[-1].content
+    start = last.rfind(_EVIDENCE_OPEN)
+    end = last.rfind(_EVIDENCE_CLOSE)
+    if start < 0 or end < start:
+      return None
+    return _LISTED_MARKER.findall(last[start:end])
+
+  @staticmethod
+  def _has_own_documents(request: LLMRequest) -> bool:
+    own = request.metadata.get('agent_acronym')
+    last = request.messages[-1].content
+    block = last[last.rfind(_EVIDENCE_OPEN) : last.rfind(_EVIDENCE_CLOSE)]
+    return own is not None and own in _LISTED_PARTY.findall(block)
+
+  @staticmethod
   def _candidates(request: LLMRequest) -> list[str]:
     own = request.metadata.get('agent_acronym')
     found: list[str] = []
@@ -99,3 +141,11 @@ class SpanishDebateResponder:
         if acronym != own and acronym not in found:
           found.append(acronym)
     return found
+
+
+def _grounded_sentence(markers: list[str]) -> str:
+  if not markers:
+    return 'No dispongo de documentos para respaldarlo [sin verificar].'
+  cited = [markers[0]] if len(markers) == 1 else [markers[0], markers[-1]]
+  refs = ' y '.join(f'[{m}]' for m in cited)
+  return f'Según {refs}, los documentos tratan esta cuestión.'

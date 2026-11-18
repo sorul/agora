@@ -11,18 +11,26 @@ from pydantic import ValidationError
 from agora.api.dependencies import get_database, get_write_lock
 from agora.api.queries import load_debate_detail
 from agora.api.schemas import (
-  DebateConfigOut,
   DebateCreateIn,
+  DebateDefaultsOut,
   DebateDetailOut,
   DebateOut,
 )
 from agora.debate.errors import UnknownPartyError
 from agora.debate.models import Debate, DebateConfig
+from agora.knowledge.models import DocumentStatus
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.document_repository import (
+  SqliteDocumentRepository,
+)
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.errors import PartyNotFoundError
+from agora.personas.seed import active_party_ids
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
+
+NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
+INACTIVE_PARTY = 'Partido no disponible: {}'
 
 
 def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
@@ -33,8 +41,8 @@ def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
 
 
 @router.get('/defaults')
-async def debate_defaults() -> DebateConfigOut:
-  return DebateConfigOut.of(DebateConfig())
+async def debate_defaults() -> DebateDefaultsOut:
+  return DebateDefaultsOut.of(DebateConfig())
 
 
 @router.post('', status_code=status.HTTP_201_CREATED)
@@ -43,6 +51,8 @@ async def create_debate(
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
   write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
 ) -> DebateOut:
+  """New debates only take catalog parties; stored debates with legacy
+  parties stay readable."""
   overrides = body.config.overrides()
   if overrides.get('web_search_enabled'):
     raise _unprocessable(
@@ -56,14 +66,27 @@ async def create_debate(
       status.HTTP_422_UNPROCESSABLE_CONTENT,
       detail=[_config_error(e) for e in error.errors()],
     ) from None
-  try:
-    await SqlitePersonaRepository(database).list_participants_for(
-      body.party_ids
+  if config.grounding_mode == 'documentary' and not any(
+    d.status is DocumentStatus.INDEXED
+    for d in await SqliteDocumentRepository(database).list_documents()
+  ):
+    raise _unprocessable(
+      ['body', 'config', 'grounding_mode'], NO_INDEXED_DOCUMENTS
     )
+  try:
+    participants = await SqlitePersonaRepository(
+      database
+    ).list_participants_for(body.party_ids)
   except PartyNotFoundError as error:
     raise _unprocessable(
       ['body', 'party_ids'], f'Partido desconocido: {error}'
     ) from None
+  active = active_party_ids()
+  for participant in participants:
+    if participant.party.id not in active:
+      raise _unprocessable(
+        ['body', 'party_ids'], INACTIVE_PARTY.format(participant.party.id)
+      )
   debate = Debate(
     id=uuid4().hex,
     topic=body.question,

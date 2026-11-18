@@ -1,6 +1,9 @@
 import type {
+  Citation,
   DebateConfig,
+  DebateDefaults,
   DebateDetail,
+  DocumentOut,
   Intervention,
   Party,
 } from '../api/types.ts'
@@ -22,15 +25,28 @@ export const defaults: DebateConfig = {
   memory_recent_interventions: 10,
 }
 
-function party(id: string, acronym: string, name: string, spokesperson: string) {
+export const debateDefaults: DebateDefaults = {
+  ...defaults,
+  grounding_modes: ['simulation', 'documentary'],
+}
+
+function party(
+  id: string,
+  acronym: string,
+  name: string,
+  spokesperson: string,
+  color: string,
+  isFictional = true,
+) {
   return {
     id,
     name,
     acronym,
-    description: `Descripción de ${name}`,
-    is_fictional: true,
+    color,
+    description: isFictional ? `Descripción de ${name}` : '',
+    is_fictional: isFictional,
     spokesperson: {
-      id: `sp-${id}`,
+      id: isFictional ? `sp-${id}` : `portavoz-${id}`,
       display_name: spokesperson,
       communication_style: 'sereno',
       rhetorical_traits: [],
@@ -38,10 +54,26 @@ function party(id: string, acronym: string, name: string, spokesperson: string) 
   } satisfies Party
 }
 
+// Fictional parties of historical debates: personal spokesperson names.
 export const parties: Party[] = [
-  party('p-alfa', 'PAL', 'Partido Alfa', 'Ana Alfa'),
-  party('p-beta', 'PBE', 'Partido Beta', 'Bruno Beta'),
-  party('p-gamma', 'PGA', 'Partido Gamma', 'Gema Gamma'),
+  party('p-alfa', 'PAL', 'Partido Alfa', 'Ana Alfa', '#2F6FB0'),
+  party('p-beta', 'PBE', 'Partido Beta', 'Bruno Beta', '#B3261E'),
+  party('p-gamma', 'PGA', 'Partido Gamma', 'Gema Gamma', '#1E7A3C'),
+]
+
+function real(id: string, acronym: string, name: string, color: string) {
+  return party(id, acronym, name, name, color, false)
+}
+
+// The real catalog as `GET /api/parties` lists it, in catalog order.
+export const realParties: Party[] = [
+  real('psoe', 'PSOE', 'PSOE', '#E30613'),
+  real('pp', 'PP', 'PP', '#0056A6'),
+  real('podemos', 'PODEMOS', 'Podemos', '#6E2C91'),
+  real('frente_amplio', 'FA', 'Frente Amplio', '#E75480'),
+  real('vox', 'VOX', 'Vox', '#63BE21'),
+  real('salf', 'SALF', 'SALF', '#795548'),
+  real('democracia21', 'D21', 'Democracia 21', '#F4C430'),
 ]
 
 export function detail(overrides: Partial<DebateDetail> = {}): DebateDetail {
@@ -145,6 +177,8 @@ export function intervention(
     content,
     addressed_to: [],
     citations: [],
+    evidence_status: null,
+    invalid_citation_markers: [],
     created_at: '2026-11-17T10:01:00Z',
     truncated: false,
     event_seq: null,
@@ -159,5 +193,44 @@ export function completed(seq: number, value: Intervention): ServerEvent {
     intervention_id: value.id,
     seq,
     payload: { intervention: value },
+  }
+}
+
+export function document(
+  id: string,
+  filename: string,
+  overrides: Partial<DocumentOut> = {},
+): DocumentOut {
+  return {
+    id,
+    filename,
+    party_id: null,
+    source_type: 'reference',
+    format: 'pdf',
+    status: 'indexed',
+    stale: false,
+    error_code: null,
+    error_message: null,
+    page_count: 3,
+    chunk_count: 7,
+    embedding_space: 'multilingual-e5-small-384',
+    ingested_at: '2026-11-17T09:00:00Z',
+    updated_at: '2026-11-17T09:00:00Z',
+    ...overrides,
+  }
+}
+
+export function citation(
+  chunkId: string,
+  overrides: Partial<Citation> = {},
+): Citation {
+  return {
+    document_id: 'doc-1',
+    chunk_id: chunkId,
+    filename: 'programa.pdf',
+    page: 4,
+    section: null,
+    excerpt: 'Ampliaremos la red de autobuses urbanos.',
+    ...overrides,
   }
 }

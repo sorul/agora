@@ -20,7 +20,20 @@ from agora.billing.models import (
   CostBreakdown,
   format_eur,
 )
-from agora.debate.models import Debate, DebateConfig, Intervention, Round
+from agora.debate.models import (
+  GROUNDING_MODES,
+  Debate,
+  DebateConfig,
+  Intervention,
+  Round,
+)
+from agora.knowledge.ingestion import IngestionAction
+from agora.knowledge.models import (
+  Chunk,
+  Citation,
+  Document,
+  DocumentStatus,
+)
 from agora.personas.models import Participant
 
 
@@ -35,10 +48,18 @@ class SpokespersonOut(_Out):
   rhetorical_traits: list[str]
 
 
+NEUTRAL_PARTY_COLOR = '#6B7280'
+"""Shown for parties stored before colors existed."""
+
+
 class PartyOut(_Out):
+  """A party and its spokesperson. `acronym` is the `@` mention handle;
+  `color` is application-defined `#RRGGBB` (not official branding)."""
+
   id: str
   name: str
   acronym: str
+  color: str
   description: str
   is_fictional: bool
   spokesperson: SpokespersonOut
@@ -50,6 +71,7 @@ class PartyOut(_Out):
       id=party.id,
       name=party.name,
       acronym=party.acronym,
+      color=party.color or NEUTRAL_PARTY_COLOR,
       description=party.description,
       is_fictional=party.is_fictional,
       spokesperson=SpokespersonOut(
@@ -81,6 +103,18 @@ class DebateConfigOut(_Out):
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
     )
+
+
+class DebateDefaultsOut(DebateConfigOut):
+  """Defaults plus the grounding modes a new debate may choose."""
+
+  grounding_modes: list[str] = Field(
+    default_factory=lambda: [str(mode) for mode in GROUNDING_MODES]
+  )
+
+  @classmethod
+  def of(cls, config: DebateConfig) -> 'DebateDefaultsOut':
+    return cls(**DebateConfigOut.of(config).model_dump())
 
 
 class DebateConfigIn(BaseModel):
@@ -161,10 +195,29 @@ class RoundOut(_Out):
     )
 
 
+class CitationOut(_Out):
+  """A validated reference from an intervention to a local passage."""
+
+  document_id: str
+  chunk_id: str
+  filename: str
+  page: int | None
+  section: str | None
+  excerpt: str
+
+  @classmethod
+  def of(cls, citation: Citation) -> 'CitationOut':
+    return cls.model_validate(citation.model_dump(mode='json'))
+
+
 class InterventionOut(_Out):
   """Same fields as the `intervention.completed` event payload, plus
   `event_seq`: the `seq` of that event (the envelope's `seq`), `None` for
-  older rows or an intervention not announced yet."""
+  older rows or an intervention not announced yet.
+
+  `evidence_status` is `None` in simulation mode, else `supported`,
+  `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
+  markers that matched no passage retrieved for that turn."""
 
   id: str
   debate_id: str
@@ -174,7 +227,9 @@ class InterventionOut(_Out):
   kind: str
   content: str
   addressed_to: list[str]
-  citations: list[dict[str, Any]]
+  citations: list[CitationOut]
+  evidence_status: str | None = None
+  invalid_citation_markers: list[str] = Field(default_factory=list)
   created_at: datetime
   truncated: bool = False
   event_seq: int | None = None
@@ -223,3 +278,76 @@ class DebateDetailOut(_Out):
   rounds: list[RoundOut]
   interventions: list[InterventionOut]
   costs: CostsOut
+
+
+class DocumentOut(_Out):
+  """A stored document. `stale` documents were indexed with another
+  embedding model and are not searchable until reindexed."""
+
+  id: str
+  filename: str
+  party_id: str | None
+  source_type: str
+  format: str
+  status: str
+  stale: bool
+  error_code: str | None
+  error_message: str | None
+  page_count: int | None
+  chunk_count: int
+  embedding_space: str | None
+  ingested_at: datetime
+  updated_at: datetime
+
+  @classmethod
+  def of(cls, document: Document) -> 'DocumentOut':
+    return cls(
+      id=document.id,
+      filename=document.filename,
+      party_id=document.party_id,
+      source_type=document.source_type,
+      format=document.format.value,
+      status=document.status.value,
+      stale=document.status is DocumentStatus.STALE,
+      error_code=(
+        None if document.error_code is None else document.error_code.value
+      ),
+      error_message=document.error_message,
+      page_count=document.page_count,
+      chunk_count=document.chunk_count,
+      embedding_space=document.embedding_space,
+      ingested_at=document.ingested_at,
+      updated_at=document.updated_at,
+    )
+
+
+class DocumentIngestOut(_Out):
+  """`action` is `created`, `updated`, `unchanged` or `failed` (the
+  failure is persisted on the document with its code and message)."""
+
+  action: IngestionAction
+  document: DocumentOut
+
+
+class ChunkOut(_Out):
+  """The passage behind a citation, as stored in the local index."""
+
+  document_id: str
+  chunk_id: str
+  filename: str
+  index: int
+  page: int | None
+  section: str | None
+  text: str
+
+  @classmethod
+  def of(cls, chunk: Chunk, filename: str) -> 'ChunkOut':
+    return cls(
+      document_id=chunk.document_id,
+      chunk_id=chunk.chunk_id,
+      filename=filename,
+      index=chunk.index,
+      page=chunk.page,
+      section=chunk.section,
+      text=chunk.text,
+    )

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEBATE_ID,
+  citation,
   completed,
+  defaults,
+  detail,
   intervention,
   snapshot,
   started,
@@ -14,6 +17,7 @@ import {
   initialDebateState,
 } from './debateReducer.ts'
 import type { ServerEvent } from './protocol.ts'
+import { interventionViews } from './views.ts'
 
 function apply(events: ServerEvent[], state = initialDebateState) {
   return events.reduce<DebateState>(
@@ -271,3 +275,71 @@ function notRunning(): ServerEvent {
     payload: { code: 'not_running', message: 'El debate no está en marcha.' },
   }
 }
+
+describe('documentary interventions', () => {
+  const grounded = intervention('i-1', 'Ampliaremos el autobús [F1] [F9].', {
+    citations: [citation('doc-1:0001')],
+    evidence_status: 'supported',
+    invalid_citation_markers: ['[F9]'],
+  })
+
+  function documentary(seq: number) {
+    return snapshot(seq, {
+      debate: {
+        ...detail().debate,
+        status: 'running',
+        config: { ...defaults, grounding_mode: 'documentary' },
+      },
+    })
+  }
+
+  it('carries citations, evidence and invalid markers once completed', () => {
+    const state = apply([
+      documentary(1),
+      started(2, 'i-1'),
+      token(3, 'i-1', 'Ampliaremos'),
+      completed(4, grounded),
+      completed(4, grounded),
+    ])
+
+    expect(state.interventions).toEqual([grounded])
+    expect(state.debate?.config.grounding_mode).toBe('documentary')
+    const [view] = interventionViews(state)
+    expect(view).toMatchObject({
+      mode: 'documentary',
+      evidenceStatus: 'supported',
+      citations: [citation('doc-1:0001')],
+      invalidMarkers: ['[F9]'],
+      streaming: false,
+    })
+  })
+
+  it('streams documentary text live without citations yet', () => {
+    const state = apply([
+      documentary(1),
+      started(2, 'i-1'),
+      token(3, 'i-1', 'Según [F1]'),
+    ])
+
+    expect(interventionViews(state)).toMatchObject([
+      {
+        content: 'Según [F1]',
+        mode: 'documentary',
+        evidenceStatus: null,
+        citations: [],
+        invalidMarkers: [],
+        streaming: true,
+      },
+    ])
+  })
+
+  it('defaults stored interventions to the simulation mode', () => {
+    const state = apply([snapshot(1, { interventions: [intervention('i-0', 'Hola.')] })])
+
+    expect(interventionViews(state)[0]).toMatchObject({
+      mode: 'simulation',
+      evidenceStatus: null,
+      citations: [],
+    })
+  })
+})

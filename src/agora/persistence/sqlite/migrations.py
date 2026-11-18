@@ -139,4 +139,71 @@ MIGRATIONS: tuple[str, ...] = (
 
   ALTER TABLE interventions ADD COLUMN event_seq INTEGER;
   """,
+  # 6: Phase 2 knowledge. Ingested documents (metadata only; vectors live
+  # in Qdrant), validated citations per intervention (`document_id` is not
+  # a foreign key so removing a document keeps historical citations),
+  # grounding outcome per intervention and retrieval diagnostics that never
+  # store query or passage text.
+  """
+  CREATE TABLE documents (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    party_id TEXT,
+    source_type TEXT NOT NULL,
+    format TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error_code TEXT,
+    error_message TEXT,
+    page_count INTEGER,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    embedding_space TEXT,
+    ingested_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX idx_documents_content_hash ON documents (content_hash);
+  CREATE INDEX idx_documents_party ON documents (party_id);
+
+  CREATE TABLE intervention_citations (
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    document_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    page INTEGER,
+    section TEXT,
+    excerpt TEXT NOT NULL,
+    PRIMARY KEY (intervention_id, position)
+  );
+
+  ALTER TABLE interventions ADD COLUMN evidence_status TEXT;
+  ALTER TABLE interventions
+    ADD COLUMN invalid_citation_markers TEXT NOT NULL DEFAULT '[]';
+
+  CREATE TABLE retrieval_logs (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    round_number INTEGER NOT NULL,
+    agent_id TEXT NOT NULL,
+    query_sha256 TEXT NOT NULL,
+    query_length INTEGER NOT NULL,
+    result_count INTEGER NOT NULL,
+    top_score REAL,
+    chunk_ids TEXT NOT NULL,
+    latency_ms REAL NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX idx_retrieval_logs_debate ON retrieval_logs (debate_id);
+  """,
+  # 7: Phase 2.1 party identity. Application-defined `#RRGGBB` color
+  # (NULL for parties stored before, shown with a neutral fallback) and
+  # the party's position in its catalog, used to list it.
+  """
+  ALTER TABLE parties ADD COLUMN color TEXT;
+  ALTER TABLE parties
+    ADD COLUMN catalog_order INTEGER NOT NULL DEFAULT 0;
+  """,
 )

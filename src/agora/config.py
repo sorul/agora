@@ -3,13 +3,15 @@
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 LLMBackend = Literal['fake', 'litellm']
+# Only local embedders exist; `hashing` is a deterministic dev/test backend.
+EmbeddingBackend = Literal['sentence_transformers', 'hashing']
 
 
 class Settings(BaseSettings):
@@ -45,6 +47,43 @@ class Settings(BaseSettings):
   # Model id -> (input, output) USD per 1k tokens, as JSON in the env var.
   price_overrides_usd_per_1k_tokens: dict[str, tuple[Decimal, Decimal]] = {}
 
+  # Embeddings. Inference is always local; the model is fetched from the
+  # Hugging Face hub into `models_dir` once unless `local_files_only`.
+  embedding_backend: EmbeddingBackend = 'sentence_transformers'
+  embedding_model: str = 'intfloat/multilingual-e5-small'
+  embedding_local_files_only: bool = False
+  embedding_device: str = 'cpu'
+  embedding_batch_size: Annotated[int, Field(ge=1, le=512)] = 32
+  hashing_embedding_dimension: Annotated[int, Field(ge=8, le=4096)] = 256
+
+  # Ingestion and retrieval.
+  max_upload_bytes: Annotated[int, Field(ge=1)] = 20 * 1024 * 1024
+  chunk_size: Annotated[int, Field(ge=100, le=8000)] = 1000
+  chunk_overlap: Annotated[int, Field(ge=0)] = 150
+  retrieval_top_k: Annotated[int, Field(ge=1, le=50)] = 6
+  # Cosine floor calibrated for multilingual-e5-small (Spanish): relevant
+  # query-passage pairs score ~0.84-0.87, on-topic but wrong passages
+  # ~0.78-0.80 and unrelated text ~0.76, since E5 scores are compressed
+  # into a high band. The value is model-specific: recalibrate it whenever
+  # AGORA_EMBEDDING_MODEL changes (the hashing dev backend needs ~0.05).
+  retrieval_min_score: Annotated[float, Field(ge=-1, le=1)] = 0.82
+  retrieval_max_context_chars: Annotated[int, Field(ge=1)] = 4000
+  # Only the local corpus is consulted; web search does not exist yet.
+  web_search_enabled: bool = False
+
+  @model_validator(mode='after')
+  def _check_knowledge(self) -> Self:
+    if self.chunk_overlap >= self.chunk_size:
+      raise ValueError('chunk_overlap must be smaller than chunk_size')
+    if self.retrieval_max_context_chars < self.chunk_size:
+      # Otherwise a single full chunk could never fit the context budget.
+      raise ValueError(
+        'retrieval_max_context_chars must be at least chunk_size'
+      )
+    if self.web_search_enabled:
+      raise ValueError('web search is not implemented in this phase')
+    return self
+
   @property
   def database_path(self) -> Path:
     """Application database (debates, interventions)."""
@@ -54,6 +93,21 @@ class Settings(BaseSettings):
   def checkpoints_path(self) -> Path:
     """LangGraph checkpoint database, kept apart from app data on purpose."""
     return self.data_dir / 'checkpoints.db'
+
+  @property
+  def models_dir(self) -> Path:
+    """Local cache of downloaded embedding models."""
+    return self.data_dir / 'models'
+
+  @property
+  def qdrant_path(self) -> Path:
+    """Qdrant local-mode storage (locked by one process at a time)."""
+    return self.data_dir / 'qdrant'
+
+  @property
+  def documents_dir(self) -> Path:
+    """Read-only managed copies of ingested documents."""
+    return self.data_dir / 'documents'
 
 
 @lru_cache

@@ -56,7 +56,9 @@ def test_start_streams_events_in_order_until_finished(
 @pytest.fixture
 def slow_client(tmp_path: Path) -> Any:
   settings = Settings(
-    _env_file=None, data_dir=tmp_path / 'data', fake_stream_delay_seconds=0.01
+    _env_file=None,
+    data_dir=tmp_path / 'data',
+    fake_stream_delay_seconds=0.01,
   )
   with TestClient(create_app(settings)) as test_client:
     yield test_client

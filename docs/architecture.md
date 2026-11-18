@@ -1,8 +1,8 @@
-# Agora architecture (Phase 1.1)
+# Agora architecture (Phase 2.1)
 
-Agora is a local, multi-agent platform where fictional spokespeople of
+Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
-debate: 2+ fictional participants, deterministic dynamic turns, token
+debate: 2+ participants, deterministic dynamic turns, token
 streaming over WebSocket, SQLite persistence, a stop control and a
 mandatory budget guard. Everything runs with `FakeLLM` and no API keys.
 
@@ -15,6 +15,23 @@ Phase 1.1 is a stabilization pass, with no new features:
 | `seq` survives restarts | [Durable event ordering](#durable-event-ordering) |
 | A crash leaves debates `interrupted`, not `running` | [Startup recovery](#startup-recovery) |
 | The UI reconnects on its own and classifies errors | [Frontend](#frontend) |
+
+Phase 2 grounds debates in a local document corpus:
+
+| Feature | Where to read |
+|---------|---------------|
+| Ingestion: extraction, chunking, local embeddings, Qdrant | [Knowledge](#knowledge-local-rag) |
+| Retrieval and the score threshold | [Retrieval](#retrieval) |
+| Documentary speak node and citation validation | [Grounded debates](#grounded-debates) |
+| Embedding model choice and resources | [Embedding model](#embedding-model) |
+
+Phase 2.1 switches to seven real Spanish parties:
+
+| Feature | Where to read |
+|---------|---------------|
+| Catalog, colors, migration 7, handles | [Personas catalog](#personas-catalog) |
+| Political-accuracy prompt rules | [Political accuracy](#political-accuracy) |
+| Colors and contrast in the UI | [Party identity in the UI](#party-identity-in-the-ui) |
 
 ## Quick path
 
@@ -56,14 +73,15 @@ The backend uses a screaming layout: top-level packages name features.
 | Package | Role | Kind |
 |---------|------|------|
 | `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors | Domain + port |
-| `agora.personas` | `Party`, `Spokesperson`, `Participant`; fictional fixtures + idempotent seeding | Domain |
+| `agora.personas` | `Party` (with `color`), `Spokesperson`, `Participant`; the single real catalog + idempotent seeding | Domain |
 | `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
 | `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
 | `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator and `@ACRONYM` mention parsing | Application |
 | `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer | Application |
 | `agora.persistence.sqlite` | Connection, migrations, debate/persona/round/cost repositories | Adapter |
 | `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
-| `agora.knowledge`, `agora.verification` | `Citation`, `Claim` (unused until Phase 2+) | Domain |
+| `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
+| `agora.verification` | `Claim` (unused until Phase 3) | Domain |
 | `agora.config` | `Settings` (pydantic-settings, `AGORA_*`) | Composition |
 
 Dependencies point inwards:
@@ -75,6 +93,8 @@ api, persistence, llm adapters  ->  orchestration, billing  ->  ports  ->  domai
 - Domain and ports never import FastAPI, aiosqlite, LangGraph or litellm.
 - `agora.llm.factory` is the only place that builds LLM clients.
 - litellm is imported only through `agora.llm.litellm_support`.
+- `agora.knowledge.policy` is the only place that builds retrieval and
+  ingestion services; torch and sentence-transformers load lazily.
 
 ## LLM access and cost
 
@@ -129,6 +149,30 @@ twice.
 
 Streamed text always equals persisted text. `FakeLLM(chunk_chars=n)`
 emits fixed-size deltas that split words, for tests.
+
+## Personas catalog
+
+One catalog ships in `agora/personas/fixtures/real_parties.json`; the
+app and the test suite both use it. It is seeded at startup and listed
+by `GET /api/parties`, in file order (`catalog_order`). Extend it by
+editing that file (see the README); there is no catalog setting.
+
+| Rule | Behaviour |
+|------|-----------|
+| Validation | Unique party ids, handles and spokesperson ids; `color` required as `#RRGGBB`. |
+| Seeding | Upsert only. Stored parties that are not in the catalog (legacy rows, e.g. the old fictional test parties) are never deleted, so historical debates keep their participants. |
+| Active parties | Exactly the catalog parties. New debates and document uploads accept only them: `Partido no disponible: <id>` (stored legacy party) or `Partido desconocido: <id>` (422). |
+| `is_fictional` | Column and field kept to read legacy rows; catalog parties are `false`. |
+| Spokesperson | `portavoz-<party_id>`, `display_name` = party name, a form-only communication style (structure, tone), optional `model`. |
+| Description | Neutral; the catalog never carries ideology or positions. |
+| Color | Application-defined, not official branding. Legacy rows without one get the neutral `#6B7280` in the API. |
+
+Mention handles are the party `acronym`, `^[A-Z][A-Z0-9]{1,9}$`:
+`PSOE`, `PP`, `PODEMOS`, `FA`, `VOX`, `SALF`, `D21`. Mentions match
+`(?<![\w@])@HANDLE(?!\w)`: case-sensitive whole tokens, so `@PP` never
+matches inside `@PPX` or `correo@PP`.
+
+Adding a party is adding one JSON entry; nothing else names a party.
 
 ## Turn coordinator
 
@@ -230,17 +274,174 @@ generation: `start` on an interrupted debate answers `not_startable`.
 | 3 | `cost_records.call_id` (legacy `legacy-<id>`, unique index) and `accounting_status` |
 | 4 | `interventions.truncated` (default 0) |
 | 5 | `debate_event_sequences` table and `interventions.event_seq` (nullable) |
+| 6 | `documents`, `intervention_citations`, `retrieval_logs` tables; `interventions.evidence_status` and `invalid_citation_markers` |
+| 7 | `parties.color` (nullable: legacy rows fall back to `#6B7280`) and `parties.catalog_order` (default 0) |
 
 The `interrupted` status needs no migration (status is TEXT).
+
+## Knowledge (local RAG)
+
+**Ingestion is separate from debates.** Documents are uploaded, indexed
+and removed through `/api/documents`; a debate only *reads* the index.
+Everything runs locally: no external embedding API, no web search.
+
+```text
+upload ──> dedupe (identity + sha256) ──> read-only managed copy
+       ──> extract (PDF/TXT/MD/DOCX) ──> chunk ──> embed (local model)
+       ──> Qdrant local mode ──> SQLite row `indexed`
+debate turn ──> query ──> embed ──> Qdrant search ──> filter ──> [F1..Fn]
+```
+
+| Stage | Behaviour |
+|-------|-----------|
+| Identity | `document_id = doc-` + sha256(casefolded filename + party)[:16]: the same name for the same party updates that document. |
+| Dedupe | Same bytes, same space -> `unchanged` (no re-embedding). Same bytes under another identity -> `409` `duplicate_of`. New bytes -> reindex. |
+| Managed copy | `data/documents/<id>/<sha256><ext>`, read-only; originals are never touched. Reindex reads the copy. |
+| Extraction | pypdf per page (page numbers kept), python-docx heading sections, Markdown heading sections, plain TXT. Failures (`empty`, `corrupted`, `unsupported`, `scanned`) are stored as `failed` with a Spanish message. |
+| Chunking | ~1000 chars, 150 overlap, never across a page or section, whitespace aware, deterministic. `chunk_id = <document_id>:<index>`. |
+| Embedding | `Embedder` port; `SentenceTransformerEmbedder` (E5 `query: `/`passage: ` prefixes, L2-normalized) or `HashingEmbedder` (tests). |
+| Index | `QdrantVectorIndex`, collection `agora_chunks__<space_id>`, cosine; payload carries document, party, source type, page, section, text. |
+
+### Consistency and ordering
+
+SQLite is the source of truth; the index follows it.
+
+| Operation | Order |
+|-----------|-------|
+| Index / reindex | Delete old points -> upsert new points -> commit the row `indexed`. |
+| Failure | Row becomes `failed` and the document's points are cleared, so no orphan or outdated vectors stay searchable. |
+| Removal | Delete points -> delete row -> delete managed copy. |
+| Concurrency | The ingestion service's lock serializes ingest/reindex/remove; the app write lock is held only around each SQLite write, so embedding never blocks debate creation. |
+
+`KnowledgeRuntime` builds the stack lazily on the first upload or
+documentary turn (startup and listing never load the model). A failed
+build is not cached and maps to `503`.
+
+### Embedding space and stale documents
+
+`space_id = slug(model) + '-' + dimension`; each document row records the
+space it was embedded in. Vectors of different models are never mixed:
+
+1. On the first build, rows from another space are marked `stale`.
+2. Stale documents are not in the active collection, so they are not
+   retrieved until reindexed (`POST /api/documents/{id}/reindex`).
+3. Reindexing embeds into the new collection; the old one is left on disk.
+
+### Source policy
+
+`LocalSourcePolicy` is enforced where adapters are wired: the factories in
+`agora.knowledge.policy` refuse any embedder or index that is not a local
+adapter (`ExternalSourceDisabledError`), `require_source` accepts only
+`'local'`, and settings reject `web_search_enabled=true`. There is no
+fallback to an external provider.
+
+### Retrieval
+
+`RetrievalService` is independent of the LLM: query -> filters
+(`party_ids`, `document_ids`, `source_types`) -> `top_k` -> min score ->
+dedupe -> character budget (passages are skipped, never truncated). No
+match gives an explicit empty `RetrievalResult`. Every party's documents
+are searchable by every speaker, so speakers can cite opponents.
+
+#### Threshold calibration
+
+E5 compresses cosine scores into a high band, so the floor is
+model-specific. Measured with `multilingual-e5-small` on Spanish text:
+
+| Pair | Score |
+|------|-------|
+| Relevant query and passage | 0.84–0.87 |
+| Same topic, wrong passage | 0.78–0.80 |
+| Unrelated (football vs. housing programs) | 0.74–0.76 |
+
+The default `AGORA_RETRIEVAL_MIN_SCORE=0.82` sits between the bands. The
+gated test `test_real_model_retrieval_under_the_default_threshold` checks
+it. Recalibrate whenever `AGORA_EMBEDDING_MODEL` changes; the hashing
+backend needs about `0.05`.
+
+## Grounded debates
+
+`grounding_mode` is part of `DebateConfig`: `simulation` (default,
+byte-identical Phase 1 prompts) or `documentary` (needs at least one
+indexed document at creation).
+
+In documentary mode the speak node does, per turn:
+
+1. **Query**: the question plus the latest intervention, ≤ 1000 chars.
+2. **Retrieve** through the runtime's `RetrievalService`. Any error
+   (model missing, Qdrant locked) degrades to "no evidence" with a
+   warning; the debate continues.
+3. **Log** one `retrieval_logs` row: query sha256 and length, result
+   count, top score, chunk ids, latency. No query or passage text.
+4. **Prompt**: passages numbered `[F1]..[Fn]` in rank order inside a
+   `<documentos>` block marked as untrusted data. Inside passages `<`/`>`
+   become `‹`/`›` and `[F..]` becomes `(F..)`, so a document cannot close
+   the block or forge a marker. Rules: cite with `[Fn]`, separate evidence
+   from reasoning, mark unsupported claims `[sin verificar]`, absence of
+   evidence is not falsity, programs are declared positions.
+5. **Stream** through the metered client (the evidence counts towards
+   the budget estimate); streamed text equals persisted text.
+6. **Validate** markers against the passages of *this* turn. Valid ones
+   become `Citation`s (document, chunk, file, page, section, excerpt);
+   unknown ones are kept verbatim in `invalid_citation_markers`.
+7. **Persist** the intervention and its `intervention_citations` rows in
+   one transaction.
+
+| `evidence_status` | When |
+|-------------------|------|
+| `supported` | At least one valid citation |
+| `unsupported` | Passages were retrieved but none was validly cited |
+| `no_evidence` | Nothing was retrieved (or retrieval failed) |
+| `null` | Simulation mode |
+
+### Political accuracy
+
+Both modes tell the model it is a **simulated** spokesperson, never a
+real politician or an official representative, and forbid inventing
+party positions.
+
+| Mode | Prompt rules |
+|------|--------------|
+| `simulation` | No documented positions exist: every policy stance is a `[hipotético]` argument, never asserted as the party's official position. |
+| `documentary` | Passages show their party (or «sin partido»). A party's position may be stated only with a citation to a passage of *that* party; other parties' passages may be cited as theirs. When no passage of the speaker's party was retrieved, the turn adds «No consta documentación de <partido> sobre este punto». Absence of evidence ≠ having no position; `[hipotético]` arguments stay apart from documented positions. |
+
+Only the explicit `party_id` upload field associates a document with a
+party; filenames are never used. `FakeLLM` follows the same rules: its
+bodies are `[hipotético]`, it never claims an official programme, and it
+says «No consta documentación de mi partido sobre este punto» when no
+passage of its party is listed.
+
+## Embedding model
+
+**`intfloat/multilingual-e5-small`**, chosen because it is:
+
+- multilingual with strong Spanish retrieval quality;
+- trained for retrieval (asymmetric `query:`/`passage:` prefixes);
+- small enough for CPU-only laptops.
+
+| Resource | Measured on this machine (WSL2, CPU) |
+|----------|--------------------------------------|
+| Disk | ~471 MB in `data/models/` |
+| Dimensions | 384 |
+| First load incl. download | ~16 s |
+| Load from cache + first 1-chunk upload | ~4.4 s |
+| Embedding | ~4 ms per query; 7 chunks ingested in ~0.26 s end to end |
+| Retrieval latency (`retrieval_logs`) | 19–44 ms per turn, ~25 ms average |
+| Backend RSS | ~1.15 GB after the model loads, ~1.27 GB after a debate |
 
 ## HTTP API
 
 | Method | Path | Result |
 |--------|------|--------|
 | `GET` | `/api/health` | `{"status":"ok"}` |
-| `GET` | `/api/parties` | Parties with their fictional spokesperson |
-| `GET` | `/api/debates/defaults` | Default `DebateConfig` |
-| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, or web search enabled |
+| `GET` | `/api/parties` | Catalog parties in order, with `color` and their simulated spokesperson |
+| `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes` |
+| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, web search enabled, or documentary mode without an indexed document |
+| `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
+| `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party, `503` knowledge unavailable |
+| `POST` | `/api/documents/{id}/reindex` | `200`; `404` unknown; `410` managed copy missing |
+| `DELETE` | `/api/documents/{id}` | `204`; `404` unknown |
+| `GET` | `/api/documents/{id}/chunks/{chunk_id}` | The stored passage (file, page, section, text); `404` if not in the active index |
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs}`; `404` if unknown |
 
 ## WebSocket protocol (`/ws/debates/{id}`)
@@ -256,7 +457,7 @@ Client messages: `{"type":"start"}` and `{"type":"stop"}`.
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
 | `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
 | `intervention.token` | `text` | Append to that intervention id only. |
-| `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`) except `event_seq`, which is the envelope `seq`. |
+| `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
 | `intervention.cancelled` | `reason` | Discard the partial text. |
 | `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete` | Decimal strings; see the call ledger. |
 | `error` | `code`, `message` | `seq: null` when replying to a client message. |
@@ -287,22 +488,38 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_WORDS_TO_TOKENS_FACTOR` | `1.6` | Tokens per Spanish word for `max_tokens`. |
 | `AGORA_MAX_TOKENS_HEADROOM_FACTOR` | `1.25` | Extra `max_tokens` (≥ 1) so the provider never cuts before the word limiter. |
 | `AGORA_PRICE_OVERRIDES_USD_PER_1K_TOKENS` | `{}` | JSON: model -> `[input, output]` USD per 1k tokens. |
+| `AGORA_EMBEDDING_BACKEND` | `sentence_transformers` | Or `hashing` (deterministic, dev/test only). |
+| `AGORA_EMBEDDING_MODEL` | `intfloat/multilingual-e5-small` | Local sentence-transformers model. |
+| `AGORA_EMBEDDING_LOCAL_FILES_ONLY` | `false` | `true` forbids hub downloads. |
+| `AGORA_EMBEDDING_DEVICE` / `_BATCH_SIZE` | `cpu` / `32` | Torch device and encode batch. |
+| `AGORA_HASHING_EMBEDDING_DIMENSION` | `256` | Hashing backend vector size. |
+| `AGORA_MAX_UPLOAD_BYTES` | `20971520` | Upload limit. |
+| `AGORA_CHUNK_SIZE` / `_OVERLAP` | `1000` / `150` | Chunk characters and overlap. |
+| `AGORA_RETRIEVAL_TOP_K` | `6` | Passages per turn, at most. |
+| `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
+| `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
+| `AGORA_WEB_SEARCH_ENABLED` | `false` | `true` is rejected at startup. |
+
+Derived paths under `AGORA_DATA_DIR`: `models/` (model cache),
+`qdrant/` (vector store), `documents/` (read-only managed copies).
 
 Provider keys for `litellm` (e.g. `OPENAI_API_KEY`) are read by litellm
 from the environment.
 
 Debate limits (`DebateConfig`, per debate): `rounds` 3,
 `max_interventions_per_round` 10, `max_words_per_intervention` 300
-(20–2000), `max_cost_eur` 1.0.
+(20–2000), `max_cost_eur` 1.0, `grounding_mode` `simulation`.
 
 ## Factual integrity
 
-| Rule | Phase 1 behaviour |
-|------|-------------------|
-| Participants | Fictional parties and spokespeople only (`is_fictional`); no real names or real positions. |
-| Grounding | `grounding_mode = simulation`: no documents, no citations generated. |
-| Labelling | The UI always shows "Modo simulación" and labels every statement "Declaración simulada". |
-| Web search | Disabled; the API rejects `web_search_enabled: true`. |
+| Rule | Behaviour |
+|------|-----------|
+| Participants | Real parties with simulated spokespeople named after the party; never a real politician. Historical debates may show legacy fictional parties (`is_fictional`). |
+| Positions | Never invented: only documents associated with the party back its position (see [Political accuracy](#political-accuracy)). |
+| Simulation | `grounding_mode = simulation`: no documents, no citations, stances labelled `[hipotético]`; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
+| Documentary | Only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status instead of "Declaración simulada". |
+| No fact-check | Party programs show declared positions, not proven effects; nothing is independently verified (Phase 3). |
+| Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
 
 ## Frontend
 
@@ -316,8 +533,24 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/debateReducer.ts` | Pure: snapshot reset, `seq` cursor, live text keyed by intervention id, error clearing |
 | `src/debate/useDebateSocket.ts` | One live socket, dispatches events, `start()`/`stop()`/`retry()`, bounded reconnect |
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
-| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm`, `DebateStatusBar`, `InterventionList`, `InterventionCard`, `StopButton` |
-| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate) |
+| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios), `DebateStatusBar`, `InterventionList`, `InterventionCard` (evidence badge, `[sin verificar]` marks), `CitationList` (on-demand passages), `DocumentUploadForm`, `DocumentList`, `StopButton` |
+| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
+
+### Party identity in the UI
+
+Colors come only from `Party.color`; no component names a party or a
+color.
+
+| Piece | Behaviour |
+|-------|-----------|
+| `src/ui/partyColor.ts` | Validates `#RRGGBB` (else `#6B7280`), computes WCAG relative luminance and picks black or white text, whichever contrasts more. Every catalog color reaches ≥ 4.5:1 (lowest: PSOE 4.88, neutral 4.83). |
+| CSS custom properties | `partyColorVars` sets `--party-color` / `--party-text`; `.party-badge`, `.mention`, `.party-swatch`, `.party-option` and the card accent read them. |
+| Never color alone | Every color sits next to the party name or `@HANDLE`; selection uses a checkbox plus a «Turno N» text. |
+| Selector | All catalog parties in order: swatch, name, `@HANDLE`; the spokesperson name only when it differs from the party (legacy fictional). |
+| Card | Party name as heading, `@HANDLE` badge, colored accent border; a differing (legacy fictional) spokesperson name appears muted. Streaming cards too. |
+| Text | `src/ui/richText.ts` tokenizes content: participant `@HANDLE`s become colored `<abbr title="party">` badges (unknown handles stay text), `[sin verificar]` and `[hipotético]` get distinct `<mark>` styles. |
+| Elsewhere | Participant badges in the status bar, party badge in the document list, swatch next to the upload party select (options cannot be styled reliably). |
+| Layout | Flex-wrap everywhere, no horizontal scroll at 360 px; focus outlines kept. |
 
 ### Reconnection
 
@@ -355,19 +588,28 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Truncation is at word level | A truncated intervention may end mid-sentence. |
 | `seq` gaps | After a restart `seq` jumps to the next 256 block. |
 | Reconnect gives up | After 8 failed attempts (about 46 s) the moderator must press **Reintentar**. |
+| No OCR | Scanned PDF pages (no text layer) are rejected as `scanned`. |
+| Qdrant local mode | The store is locked by one process: run a single backend process per data dir. |
+| Old collections stay | After a model change, the previous `agora_chunks__<space>` collection is left on disk. |
+| Hashing embedder | Lexical bag of words for tests/dev; useless as real semantic search. |
+| Model-specific threshold | `AGORA_RETRIEVAL_MIN_SCORE` must be recalibrated for any other model. |
+| No independent fact-checking | Citations prove a passage exists and was retrieved, not that it is true (Phase 3). |
 
 ### `.env.example`
 
 Template for local settings (`cp .env.example .env`). It holds no
 credentials. `.env` and `.env.*` are git-ignored; `.env.example` is
 tracked through the `!.env.example` exception.
+It does not list the Phase 2 knowledge settings yet; the README gives
+the lines to append
+(the defaults apply without them).
 
 ## Deferred on purpose
 
 | Item | Phase |
 |------|-------|
-| RAG, ingestion, Qdrant, embeddings, citations | 2 |
-| Fact-checker | Later |
+| Fact-checker | 3 |
+| OCR for scanned PDFs | Later |
 | Pause/resume, budget extension, moderator interventions, topic change | Later |
 | LLM coordinator fallback | 5 |
 | Parallel openings, summaries | Later |

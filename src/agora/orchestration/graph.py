@@ -18,6 +18,12 @@ the stream is closed as soon as the next word starts (the intervention is
 then marked `truncated`). The persisted content is exactly the published
 text. `max_tokens` keeps some headroom over the word limit so providers
 rarely cut a word in half.
+
+In documentary mode the speak node first retrieves evidence for the turn
+(see `orchestration.grounding`), renders it into the documentary prompt
+and, after streaming, validates the cited `[Fn]` markers before the
+intervention is persisted; retrieval failures mean "no evidence", never
+a failed debate.
 """
 
 from collections.abc import AsyncIterator, Sequence
@@ -36,6 +42,7 @@ from agora.debate.models import (
   InterventionKind,
 )
 from agora.debate.ports import DebateRepository, RoundRepository
+from agora.knowledge.ports import RetrievalLogRepository
 from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
 from agora.orchestration.coordinator import (
   CoordinatorState,
@@ -48,7 +55,18 @@ from agora.orchestration.coordinator import (
   start_round,
 )
 from agora.orchestration.events import EventSink
-from agora.orchestration.prompts import TurnContext, build_intervention_messages
+from agora.orchestration.grounding import (
+  EvidencePassage,
+  RetrievalProvider,
+  build_retrieval_query,
+  retrieve_evidence,
+  validate_citations,
+)
+from agora.orchestration.prompts import (
+  TurnContext,
+  build_documentary_messages,
+  build_intervention_messages,
+)
 from agora.orchestration.state import DebateGraphState
 from agora.orchestration.word_limit import WordLimiter
 from agora.personas.models import Participant
@@ -96,6 +114,8 @@ class DebateContext:
   default_model: str
   words_to_tokens: Decimal
   max_tokens_headroom: Decimal = Decimal('1.25')
+  retrieval: RetrievalProvider | None = None
+  retrieval_logs: RetrievalLogRepository | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -189,21 +209,44 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       ctx.debate_id,
       after_sequence=max(0, sequence - 1 - config.memory_recent_interventions),
     )
-    request = LLMRequest(
-      messages=build_intervention_messages(
+    turn = TurnContext(
+      round_number=coordinator.round_number,
+      is_opening=is_opening,
+      addressed_by=(
+        None if addressed_by is None else ctx.by_party[addressed_by]
+      ),
+    )
+    documentary = config.grounding_mode == 'documentary'
+    evidence: tuple[EvidencePassage, ...] = ()
+    if documentary:
+      evidence = await retrieve_evidence(
+        ctx.retrieval,
+        build_retrieval_query(ctx.debate.topic, recent),
+        debate_id=ctx.debate_id,
+        round_number=coordinator.round_number,
+        agent_id=speaker.party.id,
+        logs=ctx.retrieval_logs,
+      )
+      messages = build_documentary_messages(
         question=ctx.debate.topic,
         speaker=speaker,
         participants=ctx.participants,
         recent=recent,
-        turn=TurnContext(
-          round_number=coordinator.round_number,
-          is_opening=is_opening,
-          addressed_by=(
-            None if addressed_by is None else ctx.by_party[addressed_by]
-          ),
-        ),
+        turn=turn,
         max_words=config.max_words_per_intervention,
-      ),
+        evidence=evidence,
+      )
+    else:
+      messages = build_intervention_messages(
+        question=ctx.debate.topic,
+        speaker=speaker,
+        participants=ctx.participants,
+        recent=recent,
+        turn=turn,
+        max_words=config.max_words_per_intervention,
+      )
+    request = LLMRequest(
+      messages=messages,
       model=speaker.spokesperson.model or ctx.default_model,
       max_tokens=max_tokens_for_words(
         config.max_words_per_intervention,
@@ -249,6 +292,14 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     addressed_to = parse_mentions(
       content, coordinator.participants, speaker.party.id
     )
+    grounding: dict[str, Any] = {}
+    if documentary:
+      outcome = validate_citations(content, evidence)
+      grounding = {
+        'citations': outcome.citations,
+        'evidence_status': outcome.evidence_status,
+        'invalid_citation_markers': outcome.invalid_markers,
+      }
     intervention = Intervention(
       id=live.intervention_id,
       debate_id=ctx.debate_id,
@@ -259,6 +310,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       content=content,
       addressed_to=addressed_to,
       truncated=limiter.truncated,
+      **grounding,
     )
     await ctx.debates.append_intervention(intervention)
     await announce_intervention(ctx, intervention)

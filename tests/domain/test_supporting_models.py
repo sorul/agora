@@ -11,10 +11,14 @@ from agora.verification.models import Claim, ClaimStatus
 
 
 def test_citation_page_must_be_positive_when_present() -> None:
-  Citation(document_id='d', source_path='p.pdf', page=None, excerpt='x')
+  Citation(
+    document_id='d', chunk_id='d:0000', filename='p.pdf', page=None, excerpt='x'
+  )
 
   with pytest.raises(ValidationError):
-    Citation(document_id='d', source_path='p.pdf', page=0, excerpt='x')
+    Citation(
+      document_id='d', chunk_id='d:0000', filename='p.pdf', page=0, excerpt='x'
+    )
 
 
 def test_spokesperson_belongs_to_party() -> None:
@@ -87,7 +91,29 @@ def test_cost_record_keeps_decimal_and_rejects_negative_cost() -> None:
     )
 
 
-@pytest.mark.parametrize('acronym', ['P', 'pfn', 'ABCDEF', 'P-F', 'P1'])
-def test_party_acronym_is_two_to_five_uppercase_letters(acronym: str) -> None:
+@pytest.mark.parametrize(
+  'acronym', ['P', 'pfn', 'ABCDEFGHIJK', 'P-F', '1P', 'D 21', 'Pp']
+)
+def test_party_acronym_is_an_uppercase_handle(acronym: str) -> None:
   with pytest.raises(ValidationError):
     Party(id='x', name='Partido Ficticio', acronym=acronym, description='')
+
+
+@pytest.mark.parametrize('acronym', ['PP', 'D21', 'PODEMOS', 'ABCDEFGHIJ'])
+def test_party_acronym_accepts_letters_then_digits(acronym: str) -> None:
+  assert Party(id='x', name='Partido', acronym=acronym).acronym == acronym
+
+
+def test_party_color_is_normalized_hex() -> None:
+  party = Party(id='x', name='Partido', acronym='PP', color='#e30613')
+
+  assert party.color == '#E30613'
+  assert Party(id='x', name='Partido', acronym='PP').color is None
+
+
+@pytest.mark.parametrize(
+  'color', ['E30613', '#E3061', '#E306133', '#GG0613', 'red', '', '#e306 3']
+)
+def test_party_color_rejects_non_hex(color: str) -> None:
+  with pytest.raises(ValidationError):
+    Party(id='x', name='Partido', acronym='PP', color=color)

@@ -7,14 +7,24 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
-from agora.api.routes import debate_socket, debates, health, parties
+from agora.api.routes import (
+  debate_socket,
+  debates,
+  documents,
+  health,
+  parties,
+)
 from agora.config import Settings, get_settings
+from agora.knowledge.runtime import KnowledgeRuntime
 from agora.llm.factory import build_inner_llm
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.event_bus import EventBus
 from agora.orchestration.recovery import reconcile_interrupted_debates
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.database import apply_migrations, open_database
+from agora.persistence.sqlite.document_repository import (
+  SqliteDocumentRepository,
+)
 from agora.persistence.sqlite.event_sequence_store import (
   SqliteEventSequenceStore,
 )
@@ -22,19 +32,23 @@ from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.recovery_repository import (
   SqliteRecoveryRepository,
 )
-from agora.personas.seed import seed_fictional_personas
+from agora.personas.seed import seed_personas
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
   """Build the app; the lifespan owns every long-lived resource.
 
-  Startup opens and migrates the database, seeds the fictional personas,
+  Startup opens and migrates the database, seeds the party catalog
+  (never deleting stored parties that left it),
   opens the LangGraph checkpointer and builds the event bus (with durable
   per-debate sequence numbers), reconciles debates an unexpected
   termination left `running` (they become `interrupted`, see
-  `orchestration.recovery`) and builds the debate runner. Shutdown stops
-  running debates (reason `server_shutdown`) before closing the
-  checkpointer and the database.
+  `orchestration.recovery`), builds the debate runner and creates the
+  knowledge runtime without initializing it (the embedding model loads on
+  first document use, see `knowledge.runtime`). Shutdown stops running
+  debates (reason `server_shutdown`), closes the knowledge runtime (which
+  releases the Qdrant directory lock) and then the checkpointer and the
+  database.
   """
   resolved = settings or get_settings()
   logging.basicConfig(level=resolved.log_level)
@@ -45,7 +59,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       database = await open_database(resolved.database_path)
       stack.push_async_callback(database.close)
       await apply_migrations(database)
-      await seed_fictional_personas(SqlitePersonaRepository(database))
+      await seed_personas(SqlitePersonaRepository(database))
+      write_lock = asyncio.Lock()
       checkpointer = await stack.enter_async_context(
         open_checkpointer(resolved.checkpoints_path)
       )
@@ -57,16 +72,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       await reconcile_interrupted_debates(
         SqliteRecoveryRepository(database), checkpointer, bus
       )
+      knowledge = KnowledgeRuntime(
+        resolved, SqliteDocumentRepository(database), write_lock
+      )
+      stack.push_async_callback(knowledge.close)
       runner = DebateRunner(
         settings=resolved,
         inner_llm=build_inner_llm(resolved),
         sink=bus,
         checkpointer=checkpointer,
+        retrieval_provider=knowledge.retrieval,
       )
       stack.push_async_callback(runner.shutdown)
       app.state.settings = resolved
       app.state.database = database
-      app.state.database_write_lock = asyncio.Lock()
+      app.state.database_write_lock = write_lock
+      app.state.knowledge = knowledge
       app.state.event_bus = bus
       app.state.runner = runner
       yield
@@ -75,5 +96,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   app.include_router(health.router)
   app.include_router(parties.router)
   app.include_router(debates.router)
+  app.include_router(documents.router)
   app.include_router(debate_socket.router)
   return app

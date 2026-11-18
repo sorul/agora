@@ -13,7 +13,7 @@ from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
-from agora.personas.seed import seed_fictional_personas
+from agora.personas.seed import seed_personas
 from tests.api.helpers import PARTY_IDS
 
 
@@ -22,7 +22,7 @@ async def leave_a_crashed_debate(settings: Settings) -> None:
   conn = await open_database(settings.database_path)
   try:
     await apply_migrations(conn)
-    await seed_fictional_personas(SqlitePersonaRepository(conn))
+    await seed_personas(SqlitePersonaRepository(conn))
     debates = SqliteDebateRepository(conn)
     await debates.add(
       Debate(

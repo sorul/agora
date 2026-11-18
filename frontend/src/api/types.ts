@@ -13,6 +13,23 @@ export type DebateStatus =
 
 export type InterventionKind = 'opening' | 'reply' | 'moderator'
 
+// `documentary` grounds interventions in the local indexed documents.
+export type GroundingMode = 'simulation' | 'documentary'
+
+// Validated support of a documentary intervention; `null` in simulation.
+export type EvidenceStatus = 'supported' | 'unsupported' | 'no_evidence'
+
+// A validated reference to a local passage. Citations are deduplicated
+// in first-appearance order: `[F2]` is not necessarily the second one.
+export interface Citation {
+  document_id: string
+  chunk_id: string
+  filename: string
+  page: number | null
+  section: string | null
+  excerpt: string
+}
+
 export interface Spokesperson {
   id: string
   display_name: string
@@ -23,7 +40,10 @@ export interface Spokesperson {
 export interface Party {
   id: string
   name: string
+  // Mention handle, e.g. `FA` for `@FA`.
   acronym: string
+  // Application-defined `#RRGGBB`, never official branding.
+  color: string
   description: string
   is_fictional: boolean
   spokesperson: Spokesperson
@@ -35,8 +55,13 @@ export interface DebateConfig {
   max_words_per_intervention: number
   max_cost_eur: string
   web_search_enabled: boolean
-  grounding_mode: string
+  grounding_mode: GroundingMode
   memory_recent_interventions: number
+}
+
+// `GET /api/debates/defaults` also lists the selectable modes.
+export interface DebateDefaults extends DebateConfig {
+  grounding_modes: GroundingMode[]
 }
 
 export interface DebateConfigInput {
@@ -44,6 +69,7 @@ export interface DebateConfigInput {
   max_interventions_per_round?: number
   max_words_per_intervention?: number
   max_cost_eur?: string
+  grounding_mode?: GroundingMode
 }
 
 export interface DebateCreateInput {
@@ -80,7 +106,10 @@ export interface Intervention {
   content: string
   // Party ids mentioned with `@ACRONYM`.
   addressed_to: string[]
-  citations: Record<string, unknown>[]
+  citations: Citation[]
+  evidence_status: EvidenceStatus | null
+  // Cited markers that matched no retrieved passage, e.g. `[F9]`.
+  invalid_citation_markers: string[]
   created_at: string
   // Cut at `max_words_per_intervention` while streaming.
   truncated: boolean
@@ -108,4 +137,62 @@ export interface DebateDetail {
   rounds: Round[]
   interventions: Intervention[]
   costs: Costs
+}
+
+export type DocumentFormat = 'pdf' | 'txt' | 'markdown' | 'docx'
+
+export type DocumentStatus = 'pending' | 'indexed' | 'failed' | 'stale'
+
+export type SourceType = 'party_program' | 'reference'
+
+export type DocumentErrorCode =
+  | 'empty'
+  | 'corrupted'
+  | 'unsupported'
+  | 'scanned'
+  | 'too_large'
+  | 'embedding_failed'
+  | 'index_failed'
+
+// A local document of the knowledge base.
+export interface DocumentOut {
+  id: string
+  filename: string
+  party_id: string | null
+  source_type: SourceType
+  format: DocumentFormat
+  status: DocumentStatus
+  // Embedded in another embedding space; needs a reindex.
+  stale: boolean
+  error_code: DocumentErrorCode | null
+  // Spanish explanation of `error_code`.
+  error_message: string | null
+  page_count: number | null
+  chunk_count: number
+  embedding_space: string | null
+  ingested_at: string
+  updated_at: string
+}
+
+export type IngestAction = 'created' | 'updated' | 'unchanged' | 'failed'
+
+export interface DocumentIngestOut {
+  action: IngestAction
+  document: DocumentOut
+}
+
+// One indexed passage of a document.
+export interface ChunkOut {
+  document_id: string
+  chunk_id: string
+  filename: string
+  index: number
+  page: number | null
+  section: string | null
+  text: string
+}
+
+export interface UploadOptions {
+  partyId?: string
+  sourceType?: SourceType
 }

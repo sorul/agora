@@ -3,9 +3,9 @@ from typing import Any
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
 
-from agora.personas.seed import load_fictional_personas
+from agora.personas.seed import active_party_ids
 
-PARTY_IDS = [p.party.id for p in load_fictional_personas()]
+PARTY_IDS = list(active_party_ids())
 
 
 def create_debate(client: TestClient, **config: Any) -> str:

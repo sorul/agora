@@ -1,39 +1,137 @@
-import type { InterventionKind } from '../api/types.ts'
-import { KIND_LABELS } from '../debate/labels.ts'
+import type { ReactNode } from 'react'
+import type {
+  Citation,
+  EvidenceStatus,
+  GroundingMode,
+  InterventionKind,
+} from '../api/types.ts'
+import { EVIDENCE_STATUS_LABELS, KIND_LABELS } from '../debate/labels.ts'
+import type { PassageState } from '../debate/views.ts'
+import { partyColorVars } from '../ui/partyColor.ts'
+import { type MentionTarget, tokenizeContent } from '../ui/richText.ts'
+import { CitationList } from './CitationList.tsx'
+import { PartyBadge } from './PartyBadge.tsx'
 
 interface InterventionCardProps {
   acronym: string
-  displayName: string
   partyName: string
+  color: string
+  // Shown, muted, only when it differs from the party name (historical
+  // debates with fictional spokespeople).
+  spokespersonName?: string | null
   roundNumber: number
   kind: InterventionKind
   content: string
   mentions: string[]
   streaming?: boolean
   truncated?: boolean
+  mode?: GroundingMode
+  evidenceStatus?: EvidenceStatus | null
+  citations?: Citation[]
+  invalidMarkers?: string[]
+  passages?: Record<string, PassageState>
+  onRequestPassage?: (citation: Citation) => void
+  // Debate participants by handle; other `@HANDLE`s stay plain text.
+  mentionTargets?: Map<string, MentionTarget>
+}
+
+const NO_TARGETS = new Map<string, MentionTarget>()
+
+// Mentions keep their `@HANDLE` text; labels keep their own text too.
+function renderContent(
+  content: string,
+  targets: Map<string, MentionTarget>,
+): ReactNode[] {
+  return tokenizeContent(content, targets).map((token, index) => {
+    switch (token.kind) {
+      case 'text':
+        return token.text
+      case 'unverified':
+        return (
+          <mark key={index} className="unverified">
+            {token.text}
+          </mark>
+        )
+      case 'hypothetical':
+        return (
+          <mark key={index} className="hypothetical">
+            {token.text}
+          </mark>
+        )
+      case 'mention':
+        return (
+          <abbr
+            key={index}
+            className="mention"
+            title={token.target.name}
+            style={partyColorVars(token.target.color)}
+          >
+            {token.text}
+          </abbr>
+        )
+    }
+  })
 }
 
 export function InterventionCard({
   acronym,
-  displayName,
   partyName,
+  color,
+  spokespersonName = null,
   roundNumber,
   kind,
   content,
   mentions,
   streaming = false,
   truncated = false,
+  mode = 'simulation',
+  evidenceStatus = null,
+  citations = [],
+  invalidMarkers = [],
+  passages = {},
+  onRequestPassage = () => {},
+  mentionTargets = NO_TARGETS,
 }: InterventionCardProps) {
   return (
-    <article className="intervention" aria-busy={streaming}>
+    <article
+      className="intervention"
+      aria-busy={streaming}
+      style={partyColorVars(color)}
+    >
       <header>
-        <span className="badge">{acronym}</span>
-        <strong>{displayName}</strong>
-        {partyName && <span className="party-name">{partyName}</span>}
+        <h3 className="party-title">{partyName}</h3>
+        <PartyBadge
+          name={partyName}
+          acronym={acronym}
+          color={color}
+          show="handle"
+        />
+        {spokespersonName && spokespersonName !== partyName && (
+          <span className="spokesperson">{spokespersonName}</span>
+        )}
         <span className="meta">{`Ronda ${roundNumber} · ${KIND_LABELS[kind]}`}</span>
-        <span className="simulated">Declaración simulada</span>
+        {mode === 'simulation' && (
+          <span className="simulated">Declaración simulada</span>
+        )}
+        {mode === 'documentary' && evidenceStatus !== null && (
+          <span className={`evidence evidence-${evidenceStatus}`}>
+            {EVIDENCE_STATUS_LABELS[evidenceStatus]}
+          </span>
+        )}
       </header>
-      <p className="content">{content}</p>
+      <p className="content">{renderContent(content, mentionTargets)}</p>
+      {citations.length > 0 && (
+        <CitationList
+          citations={citations}
+          passages={passages}
+          onRequestPassage={onRequestPassage}
+        />
+      )}
+      {invalidMarkers.length > 0 && (
+        <p className="invalid-markers">
+          {`Referencias no válidas descartadas: ${invalidMarkers.join(', ')}`}
+        </p>
+      )}
       <footer>
         {mentions.length > 0 && (
           <span className="mentions">{`Se dirige a: ${mentions.join(', ')}`}</span>

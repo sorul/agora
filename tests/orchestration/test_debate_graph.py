@@ -13,7 +13,7 @@ from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
-from agora.personas.seed import load_fictional_personas, seed_fictional_personas
+from agora.personas.seed import load_personas, seed_personas
 
 
 def test_recursion_limit_covers_every_turn_of_every_round() -> None:
@@ -25,8 +25,8 @@ async def test_graph_state_is_checkpointed_by_debate_id(tmp_path: Path) -> None:
   settings = Settings(_env_file=None, data_dir=tmp_path)
   conn = await open_database(settings.database_path)
   await apply_migrations(conn)
-  await seed_fictional_personas(SqlitePersonaRepository(conn))
-  party_ids = tuple(p.party.id for p in load_fictional_personas())[:2]
+  await seed_personas(SqlitePersonaRepository(conn))
+  party_ids = tuple(p.party.id for p in load_personas())[:2]
   await SqliteDebateRepository(conn).add(
     Debate(
       id='d1',

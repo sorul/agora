@@ -134,3 +134,44 @@ async def test_identities_persist_across_reopen(tmp_path: Path) -> None:
 
   assert party == make_party('pfn', 'PFN')
   assert spokesperson == make_spokesperson('pfn')
+
+
+async def test_color_and_order_persist_across_reopen(tmp_path: Path) -> None:
+  path = tmp_path / 'agora.db'
+  conn = await open_database(path)
+  await apply_migrations(conn)
+  colored = make_party('pfn', 'PFN').model_copy(
+    update={'color': '#E30613', 'catalog_order': 1}
+  )
+  first = make_party('ufs', 'UFS').model_copy(update={'catalog_order': 0})
+  await SqlitePersonaRepository(conn).upsert_party(colored)
+  await SqlitePersonaRepository(conn).upsert_party(first)
+  await conn.close()
+
+  reopened = await open_database(path)
+  try:
+    await apply_migrations(reopened)
+    repo = SqlitePersonaRepository(reopened)
+    assert await repo.get_party('pfn') == colored
+    assert [p.id for p in await repo.list_parties()] == ['ufs', 'pfn']
+    recolored = colored.model_copy(update={'color': '#0056A6', 'name': 'X'})
+    await repo.upsert_party(recolored)
+    assert await repo.get_party('pfn') == recolored
+    assert (await repo.get_party('ufs')) == first
+    assert first.color is None
+  finally:
+    await reopened.close()
+
+
+async def test_list_parties_filters_by_catalog(
+  personas: SqlitePersonaRepository,
+) -> None:
+  real = make_party('psoe', 'PSOE').model_copy(update={'is_fictional': False})
+  await personas.upsert_party(make_party('pfn', 'PFN'))
+  await personas.upsert_party(real)
+
+  assert await personas.list_parties(is_fictional=False) == [real]
+  assert [p.id for p in await personas.list_parties(is_fictional=True)] == [
+    'pfn'
+  ]
+  assert len(await personas.list_parties()) == 2

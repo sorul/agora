@@ -11,14 +11,14 @@ from tests.api.helpers import (
 )
 
 
-def test_parties_lists_the_fictional_catalog(client: TestClient) -> None:
+def test_parties_lists_the_catalog(client: TestClient) -> None:
   response = client.get('/api/parties')
 
   assert response.status_code == 200
   parties = response.json()
   assert {p['id'] for p in parties} == set(PARTY_IDS)
   first = parties[0]
-  assert first['is_fictional'] is True
+  assert first['is_fictional'] is False
   assert set(first['spokesperson']) == {
     'id',
     'display_name',
@@ -36,6 +36,7 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'web_search_enabled': False,
     'grounding_mode': 'simulation',
     'memory_recent_interventions': 10,
+    'grounding_modes': ['simulation', 'documentary'],
   }
 
 

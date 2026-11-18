@@ -33,9 +33,9 @@ from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
-from agora.personas.seed import load_fictional_personas, seed_fictional_personas
+from agora.personas.seed import load_personas, seed_personas
 
-PARTY_IDS = tuple(p.party.id for p in load_fictional_personas())
+PARTY_IDS = tuple(p.party.id for p in load_personas())[:4]
 
 
 class RecordingBus(EventBus):
@@ -97,7 +97,7 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
   settings = Settings(_env_file=None, data_dir=tmp_path)
   conn = await open_database(settings.database_path)
   await apply_migrations(conn)
-  await seed_fictional_personas(SqlitePersonaRepository(conn))
+  await seed_personas(SqlitePersonaRepository(conn))
   async with open_checkpointer(settings.checkpoints_path) as saver:
     yield Env(conn, saver, RecordingBus(), settings)
   await conn.close()
@@ -150,7 +150,7 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
 
   request = llm.requests[0]
   assert request.metadata['purpose'] == 'intervention'
-  assert request.metadata['agent_acronym'] == 'PFN'
+  assert request.metadata['agent_acronym'] == 'PSOE'
   assert request.metadata['max_words'] == '30'
   # ceil(30 words * 1.6 tokens/word * 1.25 headroom)
   assert request.max_tokens == 60
@@ -323,6 +323,52 @@ async def test_shutdown_stops_every_debate(env: Env) -> None:
     assert debate.status is DebateStatus.STOPPED
     assert debate.status_reason == 'server_shutdown'
     assert not runner.is_running(debate_id)
+
+
+class HangAfterFinishBus(RecordingBus):
+  """Blocks the run right after the `finished` status is published."""
+
+  def __init__(self, **kwargs: Any) -> None:
+    super().__init__(**kwargs)
+    self.finished = asyncio.Event()
+
+  async def publish(
+    self,
+    type: EventType,
+    debate_id: str,
+    payload: dict[str, Any],
+    *,
+    intervention_id: str | None = None,
+  ) -> DebateEvent:
+    event = await super().publish(
+      type, debate_id, payload, intervention_id=intervention_id
+    )
+    if type == 'debate.status' and payload['status'] == 'finished':
+      self.finished.set()
+      await asyncio.Event().wait()
+    return event
+
+
+async def test_shutdown_after_finish_keeps_the_debate_finished(
+  env: Env,
+) -> None:
+  await env.create(max_words_per_intervention=20)
+  bus = HangAfterFinishBus()
+  runner = DebateRunner(
+    settings=env.settings,
+    inner_llm=fake_llm(),
+    sink=bus,
+    checkpointer=env.saver,
+  )
+  await runner.start('d1')
+  await asyncio.wait_for(bus.finished.wait(), timeout=5)
+
+  await runner.shutdown()
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.FINISHED
+  assert debate.status_reason is None
+  assert not runner.is_running('d1')
 
 
 async def test_stop_of_an_idle_debate_returns_false(env: Env) -> None:

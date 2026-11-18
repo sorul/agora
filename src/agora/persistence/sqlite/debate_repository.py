@@ -1,4 +1,11 @@
-"""SQLite implementation of the `DebateRepository` port."""
+"""SQLite implementation of the `DebateRepository` port.
+
+Citations: the `intervention_citations` table (migration 6) is canonical.
+They are inserted in the same transaction as their intervention, and new
+rows keep `'[]'` in the legacy `interventions.citations` JSON column.
+Reading prefers the table and falls back to the legacy JSON only when the
+table holds no row for that intervention (rows written before Phase 2).
+"""
 
 import json
 import sqlite3
@@ -17,6 +24,7 @@ from agora.debate.models import (
   Debate,
   DebateConfig,
   DebateStatus,
+  EvidenceStatus,
   Intervention,
   InterventionKind,
 )
@@ -26,7 +34,12 @@ _CITATIONS = TypeAdapter(tuple[Citation, ...])
 
 _INTERVENTION_COLUMNS = (
   'id, debate_id, round_number, sequence, speaker_id, kind, content, '
-  'addressed_to, citations, created_at, truncated, event_seq'
+  'addressed_to, citations, created_at, truncated, event_seq, '
+  'evidence_status, invalid_citation_markers'
+)
+_CITATION_COLUMNS = (
+  'intervention_id, position, document_id, chunk_id, filename, page, '
+  'section, excerpt'
 )
 
 
@@ -119,7 +132,7 @@ class SqliteDebateRepository:
     try:
       await self._conn.execute(
         f'INSERT INTO interventions ({_INTERVENTION_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
           intervention.id,
           intervention.debate_id,
@@ -129,17 +142,41 @@ class SqliteDebateRepository:
           intervention.kind.value,
           intervention.content,
           json.dumps(list(intervention.addressed_to)),
-          _CITATIONS.dump_json(intervention.citations).decode(),
+          '[]',
           intervention.created_at.isoformat(),
           int(intervention.truncated),
           intervention.event_seq,
+          None
+          if intervention.evidence_status is None
+          else intervention.evidence_status.value,
+          json.dumps(list(intervention.invalid_citation_markers)),
         ),
+      )
+      await self._conn.executemany(
+        f'INSERT INTO intervention_citations ({_CITATION_COLUMNS})'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          (
+            intervention.id,
+            position,
+            c.document_id,
+            c.chunk_id,
+            c.filename,
+            c.page,
+            c.section,
+            c.excerpt,
+          )
+          for position, c in enumerate(intervention.citations)
+        ],
       )
     except sqlite3.IntegrityError as error:
       await self._conn.rollback()
       if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
         raise DebateNotFoundError(intervention.debate_id) from error
       raise DuplicateInterventionError(intervention.id) from error
+    except BaseException:
+      await self._conn.rollback()
+      raise
     await self._conn.commit()
 
   async def set_intervention_event_seq(
@@ -170,10 +207,41 @@ class SqliteDebateRepository:
       params.append(limit)
     async with self._conn.execute(query, params) as cursor:
       rows = await cursor.fetchall()
-    return [_to_intervention(row) for row in rows]
+    citations = await self._citations_for([row[0] for row in rows])
+    return [_to_intervention(row, citations.get(row[0])) for row in rows]
+
+  async def _citations_for(
+    self, intervention_ids: list[str]
+  ) -> dict[str, tuple[Citation, ...]]:
+    found: dict[str, list[Citation]] = {}
+    # Stay well under SQLite's bound-parameter limit.
+    for start in range(0, len(intervention_ids), 500):
+      batch = intervention_ids[start : start + 500]
+      placeholders = ', '.join('?' for _ in batch)
+      async with self._conn.execute(
+        f'SELECT {_CITATION_COLUMNS} FROM intervention_citations'
+        f' WHERE intervention_id IN ({placeholders})'
+        ' ORDER BY intervention_id, position',
+        batch,
+      ) as cursor:
+        for row in await cursor.fetchall():
+          found.setdefault(row[0], []).append(
+            Citation(
+              document_id=row[2],
+              chunk_id=row[3],
+              filename=row[4],
+              page=row[5],
+              section=row[6],
+              excerpt=row[7],
+            )
+          )
+    return {key: tuple(value) for key, value in found.items()}
 
 
-def _to_intervention(row: sqlite3.Row | tuple[Any, ...]) -> Intervention:
+def _to_intervention(
+  row: sqlite3.Row | tuple[Any, ...],
+  citations: tuple[Citation, ...] | None,
+) -> Intervention:
   return Intervention(
     id=row[0],
     debate_id=row[1],
@@ -183,8 +251,12 @@ def _to_intervention(row: sqlite3.Row | tuple[Any, ...]) -> Intervention:
     kind=InterventionKind(row[5]),
     content=row[6],
     addressed_to=tuple(json.loads(row[7])),
-    citations=_CITATIONS.validate_json(row[8]),
+    citations=(
+      citations if citations is not None else _CITATIONS.validate_json(row[8])
+    ),
     created_at=datetime.fromisoformat(row[9]),
     truncated=bool(row[10]),
     event_seq=row[11],
+    evidence_status=None if row[12] is None else EvidenceStatus(row[12]),
+    invalid_citation_markers=tuple(json.loads(row[13])),
   )

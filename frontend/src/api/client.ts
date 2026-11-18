@@ -1,22 +1,33 @@
 // Typed REST client for the FastAPI backend (proxied under `/api`).
 
 import type {
+  ChunkOut,
   Debate,
-  DebateConfig,
   DebateCreateInput,
+  DebateDefaults,
+  DocumentIngestOut,
+  DocumentOut,
   Party,
+  UploadOptions,
 } from './types.ts'
 
 // A failed request with Spanish messages ready to show to the user.
 export class ApiError extends Error {
   readonly status: number
   readonly messages: string[]
+  // Id of the existing document a 409 duplicate upload collides with.
+  readonly duplicateOf: string | null
 
-  constructor(status: number, messages: string[]) {
+  constructor(
+    status: number,
+    messages: string[],
+    duplicateOf: string | null = null,
+  ) {
     super(messages.join(' '))
     this.name = 'ApiError'
     this.status = status
     this.messages = messages
+    this.duplicateOf = duplicateOf
   }
 }
 
@@ -29,16 +40,31 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(response.status, errorMessages(response.status, body))
+    throw new ApiError(
+      response.status,
+      errorMessages(response.status, body),
+      duplicateOf(body),
+    )
   }
   return body as T
 }
 
-// FastAPI returns `detail` as a string or as a list of `{loc, msg}`.
+function detailOf(body: unknown): unknown {
+  return (body as { detail?: unknown } | null)?.detail
+}
+
+// FastAPI returns `detail` as a string, as a list of `{loc, msg}` or, for
+// a duplicate upload, as one `{msg, type, duplicate_of}` object.
 function errorMessages(status: number, body: unknown): string[] {
-  const detail = (body as { detail?: unknown } | null)?.detail
+  const detail = detailOf(body)
   if (typeof detail === 'string') {
     return [detail]
+  }
+  if (typeof detail === 'object' && detail !== null && !Array.isArray(detail)) {
+    const { msg } = detail as { msg?: unknown }
+    if (typeof msg === 'string') {
+      return [msg]
+    }
   }
   if (Array.isArray(detail)) {
     const messages = detail
@@ -51,12 +77,21 @@ function errorMessages(status: number, body: unknown): string[] {
   return [`Error inesperado del servidor (${status}).`]
 }
 
+function duplicateOf(body: unknown): string | null {
+  const detail = detailOf(body)
+  if (typeof detail !== 'object' || detail === null) {
+    return null
+  }
+  const { duplicate_of: id } = detail as { duplicate_of?: unknown }
+  return typeof id === 'string' ? id : null
+}
+
 export function listParties(): Promise<Party[]> {
   return request<Party[]>('/api/parties')
 }
 
-export function getDebateDefaults(): Promise<DebateConfig> {
-  return request<DebateConfig>('/api/debates/defaults')
+export function getDebateDefaults(): Promise<DebateDefaults> {
+  return request<DebateDefaults>('/api/debates/defaults')
 }
 
 export function createDebate(input: DebateCreateInput): Promise<Debate> {
@@ -65,4 +100,43 @@ export function createDebate(input: DebateCreateInput): Promise<Debate> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
+}
+
+export function listDocuments(): Promise<DocumentOut[]> {
+  return request<DocumentOut[]>('/api/documents')
+}
+
+// The browser sets the multipart boundary, so no content type is given.
+export function uploadDocument(
+  file: File,
+  { partyId, sourceType }: UploadOptions = {},
+): Promise<DocumentIngestOut> {
+  const body = new FormData()
+  body.append('file', file)
+  if (partyId) body.append('party_id', partyId)
+  if (sourceType) body.append('source_type', sourceType)
+  return request<DocumentIngestOut>('/api/documents', { method: 'POST', body })
+}
+
+export function reindexDocument(
+  id: string,
+  force = false,
+): Promise<DocumentIngestOut> {
+  return request<DocumentIngestOut>(
+    `/api/documents/${encodeURIComponent(id)}/reindex?force=${force}`,
+    { method: 'POST' },
+  )
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+  await request<null>(`/api/documents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getChunk(documentId: string, chunkId: string): Promise<ChunkOut> {
+  return request<ChunkOut>(
+    `/api/documents/${encodeURIComponent(documentId)}/chunks/` +
+      encodeURIComponent(chunkId),
+  )
 }

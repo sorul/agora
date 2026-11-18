@@ -1,11 +1,18 @@
 import { type FormEvent, useState } from 'react'
 import { parseEurInput } from '../api/format.ts'
-import type { DebateConfig, DebateCreateInput, Party } from '../api/types.ts'
+import type {
+  DebateCreateInput,
+  DebateDefaults,
+  GroundingMode,
+  Party,
+} from '../api/types.ts'
+import { GROUNDING_MODE_LABELS } from '../debate/labels.ts'
 import { PartySelector } from './PartySelector.tsx'
+import { SimulationNotice } from './SimulationNotice.tsx'
 
 interface DebateSetupFormProps {
   parties: Party[]
-  defaults: DebateConfig
+  defaults: DebateDefaults
   submitting: boolean
   serverErrors: string[]
   onSubmit: (input: DebateCreateInput) => void
@@ -77,6 +84,7 @@ export function DebateSetupForm({
     maxWords: String(defaults.max_words_per_intervention),
     maxCost: defaults.max_cost_eur,
   })
+  const [mode, setMode] = useState<GroundingMode>(defaults.grounding_mode)
   const [errors, setErrors] = useState<Errors>({})
 
   const toggleParty = (id: string) =>
@@ -101,12 +109,15 @@ export function DebateSetupForm({
         max_interventions_per_round: Number(limits.maxInterventions),
         max_words_per_intervention: Number(limits.maxWords),
         max_cost_eur: parseEurInput(limits.maxCost),
+        grounding_mode: mode,
       },
     })
   }
 
   return (
     <form className="setup" onSubmit={handleSubmit} noValidate>
+      <SimulationNotice mode={mode} />
+
       <div className="field">
         <label htmlFor="question">Pregunta del debate</label>
         <textarea
@@ -124,6 +135,30 @@ export function DebateSetupForm({
         onToggle={toggleParty}
         error={errors.parties}
       />
+
+      <fieldset className="field">
+        <legend>Modo del debate</legend>
+        <div className="mode-options">
+          {defaults.grounding_modes.map((value) => (
+            <label key={value}>
+              <input
+                type="radio"
+                name="grounding-mode"
+                value={value}
+                checked={mode === value}
+                onChange={() => setMode(value)}
+              />{' '}
+              {GROUNDING_MODE_LABELS[value]}
+            </label>
+          ))}
+        </div>
+        {mode === 'documentary' && (
+          <p className="hint">
+            Las intervenciones se apoyan en los documentos locales indexados.
+            No se realiza verificación independiente de hechos.
+          </p>
+        )}
+      </fieldset>
 
       <fieldset className="field limits">
         <legend>Límites</legend>

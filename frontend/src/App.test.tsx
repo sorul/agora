@@ -1,6 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
+import { debateDefaults, parties } from './test/fixtures.ts'
 
 beforeEach(() => {
   // The setup view loads the catalog; keep it pending for these checks.
@@ -24,12 +25,33 @@ describe('App', () => {
     ).toBeDefined()
   })
 
-  it('always shows the simulation notice', () => {
+  it('shows the simulation notice on the setup screen', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        Response.json(url === '/api/parties' ? parties : debateDefaults),
+      ),
+    )
     render(<App />)
 
-    expect(screen.getByRole('note').textContent).toBe(
-      'Modo simulación: partidos y portavoces ficticios. Las intervenciones ' +
-        'no han sido verificadas con documentos.',
+    expect((await screen.findByRole('note')).textContent).toBe(
+      'Modo simulación: portavoces simulados. Las posturas son argumentos ' +
+        'hipotéticos, no posiciones oficiales de los partidos, y no han ' +
+        'sido verificadas con documentos.',
     )
+  })
+
+  it('toggles the local documents panel', () => {
+    render(<App />)
+
+    expect(screen.queryByText('Cargando documentos…')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Documentos' }))
+
+    expect(screen.getByText('Cargando documentos…')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ocultar documentos' }))
+
+    expect(screen.queryByText('Cargando documentos…')).toBeNull()
   })
 })

@@ -1,10 +1,13 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError, getChunk } from '../api/client.ts'
+import type { Citation } from '../api/types.ts'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
+import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { StopButton } from '../components/StopButton.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
-import { interventionViews } from '../debate/views.ts'
+import { type PassageState, interventionViews } from '../debate/views.ts'
 
 interface DebateContainerProps {
   debateId: string
@@ -22,6 +25,33 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
   } = useDebateSocket(debateId)
   const startSent = useRef(false)
   const status = state.debate?.status
+  const [passages, setPassages] = useState<Record<string, PassageState>>({})
+
+  // Cited passages are read from the local index only when expanded.
+  const requestPassage = useCallback(async (citation: Citation) => {
+    const key = citation.chunk_id
+    const put = (value: PassageState) =>
+      setPassages((current) => ({ ...current, [key]: value }))
+    put({ status: 'loading' })
+    try {
+      put({
+        status: 'loaded',
+        chunk: await getChunk(citation.document_id, citation.chunk_id),
+      })
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        put({ status: 'missing' })
+      } else {
+        put({
+          status: 'failed',
+          message:
+            error instanceof ApiError
+              ? error.messages.join(' ')
+              : 'No se pudo cargar el fragmento.',
+        })
+      }
+    }
+  }, [])
 
   // A freshly created debate is started as soon as its snapshot arrives,
   // once per mount: a reconnect snapshot still `created` never re-sends it.
@@ -44,6 +74,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       ) : (
         <>
           <h2 id="debate-title">{state.debate.question}</h2>
+          <SimulationNotice mode={state.debate.config.grounding_mode} />
           <DebateStatusBar
             status={state.debate.status}
             reason={state.debate.status_reason}
@@ -51,9 +82,14 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             currentRound={state.currentRound}
             totalRounds={state.debate.config.rounds}
             costs={state.costs}
+            participants={state.participants}
           />
           <StopButton status={state.debate.status} onStop={stop} />
-          <InterventionList items={interventionViews(state)} />
+          <InterventionList
+            items={interventionViews(state)}
+            passages={passages}
+            onRequestPassage={requestPassage}
+          />
         </>
       )}
       {alerts.map((alert) => (

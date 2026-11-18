@@ -1,6 +1,15 @@
 // Spanish labels for codes sent by the backend.
 
-import type { DebateStatus, InterventionKind } from '../api/types.ts'
+import type {
+  DebateStatus,
+  DocumentFormat,
+  DocumentStatus,
+  EvidenceStatus,
+  GroundingMode,
+  IngestAction,
+  InterventionKind,
+  SourceType,
+} from '../api/types.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
   created: 'Preparado',
@@ -54,4 +63,41 @@ export function reasonLabel(reason: string | null): string | null {
     return CRASH_LABEL
   }
   return REASON_LABELS[reason] ?? `Motivo: ${reason}`
+}
+
+export const DOCUMENT_STATUS_LABELS: Record<DocumentStatus, string> = {
+  pending: 'Pendiente',
+  indexed: 'Indexado',
+  failed: 'Error',
+  stale: 'Desactualizado — requiere reindexar',
+}
+
+export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
+  party_program: 'Programa del partido',
+  reference: 'Documento de referencia',
+}
+
+export const FORMAT_LABELS: Record<DocumentFormat, string> = {
+  pdf: 'PDF',
+  txt: 'Texto',
+  markdown: 'Markdown',
+  docx: 'Word',
+}
+
+export const INGEST_ACTION_LABELS: Record<IngestAction, string> = {
+  created: 'Documento indexado',
+  updated: 'Documento actualizado',
+  unchanged: 'Sin cambios: el documento ya estaba indexado',
+  failed: 'No se pudo indexar el documento',
+}
+
+export const GROUNDING_MODE_LABELS: Record<GroundingMode, string> = {
+  simulation: 'Simulación',
+  documentary: 'Documental',
+}
+
+export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
+  supported: 'Con respaldo documental',
+  unsupported: 'Sin respaldo documental',
+  no_evidence: 'Sin evidencia disponible',
 }

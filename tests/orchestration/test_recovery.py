@@ -33,9 +33,9 @@ from agora.persistence.sqlite.recovery_repository import (
   SqliteRecoveryRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
-from agora.personas.seed import load_fictional_personas, seed_fictional_personas
+from agora.personas.seed import load_personas, seed_personas
 
-PARTY_IDS = tuple(p.party.id for p in load_fictional_personas())
+PARTY_IDS = tuple(p.party.id for p in load_personas())
 
 
 class HangingLLM:
@@ -60,7 +60,7 @@ async def settings(tmp_path: Path) -> AsyncIterator[Settings]:
   settings = Settings(_env_file=None, data_dir=tmp_path)
   conn = await open_database(settings.database_path)
   await apply_migrations(conn)
-  await seed_fictional_personas(SqlitePersonaRepository(conn))
+  await seed_personas(SqlitePersonaRepository(conn))
   await conn.close()
   yield settings
 
