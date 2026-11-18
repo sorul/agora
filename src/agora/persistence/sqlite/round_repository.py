@@ -70,6 +70,16 @@ class SqliteRoundRepository:
     if cursor.rowcount == 0:
       raise RoundNotFoundError(f'{debate_id}#{number}')
 
+  async def reopen_round(self, debate_id: str, number: int) -> None:
+    cursor = await self._conn.execute(
+      'UPDATE rounds SET status = ?, ended_at = NULL'
+      ' WHERE debate_id = ? AND number = ?',
+      (RoundStatus.RUNNING.value, debate_id, number),
+    )
+    await self._conn.commit()
+    if cursor.rowcount == 0:
+      raise RoundNotFoundError(f'{debate_id}#{number}')
+
   async def list_rounds(self, debate_id: str) -> list[Round]:
     async with self._conn.execute(
       'SELECT debate_id, number, status, started_at, ended_at FROM rounds'

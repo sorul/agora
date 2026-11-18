@@ -17,11 +17,18 @@ from agora.debate.models import DebateStatus
 from agora.shared.types import NonEmptyStr, UtcDatetime
 
 CommandType = Literal[
-  'start', 'stop', 'retry_verification', 'skip_verification'
+  'start',
+  'stop',
+  'pause',
+  'resume',
+  'retry_verification',
+  'skip_verification',
 ]
 COMMAND_TYPES: tuple[CommandType, ...] = (
   'start',
   'stop',
+  'pause',
+  'resume',
   'retry_verification',
   'skip_verification',
 )

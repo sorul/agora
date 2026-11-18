@@ -14,11 +14,19 @@ service only orders, validates, deduplicates and records commands.
 - Validation: against the persisted debate (`debate_not_found`;
   `stale_command` when `expected_status` differs from the persisted
   status), then the runner's own guards (`not_startable`,
-  `already_running`, `not_awaiting_verification`, `not_running`).
+  `already_running`, `not_awaiting_verification`, `not_running`,
+  `not_resumable`, `budget_exhausted`).
 - Acceptance is returned only after the effect is persisted: `stop` waits
   for the task to record `stopped` (or persists it itself for a debate
-  without a task); `start` and the verification decisions wait for the
-  run's first persisted status change.
+  without a task); `pause` waits for `paused` (a debate already `pausing`
+  or `paused` is accepted without any change); `start`, `resume` and the
+  verification decisions wait for the run's first persisted status
+  change.
+- Concurrent `resume` commands: the lock applies them one after the
+  other, so the first relaunches the task and is acknowledged once
+  `running` is persisted; the next finds the task (runner `_runs`
+  guard) and is rejected with `already_running`. A repeated
+  `command_id` replays the first outcome instead.
 - Recording: only commands with an id are stored (`moderator_commands`),
   after they settle; a debate that does not exist has nothing to attach
   a record to. A crash between applying and recording loses the record,
@@ -36,7 +44,9 @@ from agora.debate.commands import CommandRecord, ModeratorCommand
 from agora.debate.errors import DebateNotFoundError, DuplicateCommandError
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
+  DebateBudgetExhaustedError,
   DebateNotAwaitingVerificationError,
+  DebateNotResumableError,
   DebateNotStartableError,
   DebateRunner,
 )
@@ -52,11 +62,19 @@ REJECTION_MESSAGES: dict[str, str] = {
   'debate_not_found': 'El debate no existe.',
   'invalid_message': (
     'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
-    ' "retry_verification" o "skip_verification".'
+    ' "pause", "resume", "retry_verification" o "skip_verification".'
   ),
   'already_running': 'El debate ya está en marcha.',
   'not_startable': 'Solo se puede iniciar un debate recién creado.',
   'not_running': 'El debate no está en marcha.',
+  'not_resumable': (
+    'Solo se puede reanudar un debate en pausa o interrumpido de forma'
+    ' recuperable.'
+  ),
+  'budget_exhausted': (
+    'No se puede reanudar: el presupuesto restante no cubre la siguiente'
+    ' intervención.'
+  ),
   'not_awaiting_verification': (
     'El debate no está esperando una decisión sobre la verificación.'
   ),
@@ -134,8 +152,12 @@ class ModeratorCommandService:
     if command.type == 'stop':
       stopped = await runner.stop(debate_id)
       return None if stopped else 'not_running'
+    if command.type == 'pause':
+      paused = await runner.pause(debate_id)
+      return None if paused else 'not_running'
     actions = {
       'start': runner.start,
+      'resume': runner.resume,
       'retry_verification': runner.retry_verification,
       'skip_verification': runner.skip_verification,
     }
@@ -147,6 +169,10 @@ class ModeratorCommandService:
       return 'not_startable'
     except DebateNotAwaitingVerificationError:
       return 'not_awaiting_verification'
+    except DebateNotResumableError:
+      return 'not_resumable'
+    except DebateBudgetExhaustedError:
+      return 'budget_exhausted'
     except DebateNotFoundError:
       return 'debate_not_found'
     await runner.wait_status_change(debate_id)

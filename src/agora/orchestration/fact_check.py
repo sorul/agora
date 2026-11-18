@@ -14,7 +14,10 @@ with the `FactChecker` and publishes `round.verified` (see
 - longer than `timeout_seconds`: `failed` with error `timeout` (the
   metered client records the cut-off call as `incomplete`);
 - budget refusal: `paused` with error `budget`;
-- cancellation (stop, shutdown): `cancelled`, then the runner stops it.
+- cancellation (stop, shutdown): `cancelled`, then the runner stops it;
+- cancellation by a moderator pause (`cancel_as_pause` was called first):
+  `paused` with error `moderator_pause`; `resume` later runs a new
+  attempt of that round only (its interventions are not regenerated).
 
 A `failed` or `paused` round raises `VerificationAwaitingDecision` after
 it is published: the debate does not advance (not even past the last
@@ -75,6 +78,7 @@ EXTERNAL_SOURCE_ERROR = 'external_source_disabled'
 INTERNAL_ERROR = 'internal_error'
 TIMEOUT_ERROR = 'timeout'
 BUDGET_ERROR = 'budget'
+PAUSE_ERROR = 'moderator_pause'
 
 _SETTLED = frozenset(
   {
@@ -135,6 +139,12 @@ class RoundFactCheckStage:
     self._retrieval = retrieval
     self._model = model
     self._timeout = timeout_seconds
+    self._pausing = False
+
+  def cancel_as_pause(self) -> None:
+    """The coming cancellation is a moderator pause: an attempt it cuts
+    off becomes `paused` (resumable) instead of `cancelled`."""
+    self._pausing = True
 
   @property
   def verifications(self) -> VerificationRepository:
@@ -201,6 +211,38 @@ class RoundFactCheckStage:
       round_number,
       interventions,
       attempt=existing.attempt + 1,
+    )
+
+  async def resume(
+    self,
+    *,
+    debate: Debate,
+    participants: Sequence[Participant],
+    round_number: int,
+    interventions: Sequence[Intervention],
+  ) -> dict[str, Any] | None:
+    """Continue a resumed debate at a finished round: a verification the
+    moderator's pause cut off gets a new attempt; anything else behaves
+    like `run` (a settled round is left alone, a missing one is verified,
+    a failed one raises `VerificationAwaitingDecision`)."""
+    existing = await self._repo.get_round(debate.id, round_number)
+    if (
+      existing is not None
+      and existing.status is RoundVerificationStatus.PAUSED
+      and existing.error == PAUSE_ERROR
+    ):
+      return await self._attempt(
+        debate,
+        participants,
+        round_number,
+        interventions,
+        attempt=existing.attempt + 1,
+      )
+    return await self.run(
+      debate=debate,
+      participants=participants,
+      round_number=round_number,
+      interventions=interventions,
     )
 
   async def skip(self, debate_id: str, round_number: int) -> dict[str, Any]:
@@ -296,7 +338,12 @@ class RoundFactCheckStage:
       await settle(RoundVerificationStatus.FAILED)
       raise VerificationAwaitingDecision(round_number, str(error)) from error
     except asyncio.CancelledError:
-      await settle(RoundVerificationStatus.CANCELLED, force=True)
+      if self._pausing:
+        await settle(
+          RoundVerificationStatus.PAUSED, error=PAUSE_ERROR, force=True
+        )
+      else:
+        await settle(RoundVerificationStatus.CANCELLED, force=True)
       raise
     except TimeoutError as error:
       logger.warning(

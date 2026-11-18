@@ -17,6 +17,13 @@ Outcomes:
   `intervention.cancelled` and its partial text is discarded, the open
   round is closed as `cancelled`, and the status becomes `stopped` with
   reason `moderator_stop` or `server_shutdown`.
+- moderator `pause` of a running debate: `pausing` (reason
+  `moderator_pause`) is persisted first, then the task is cancelled; the
+  live intervention is announced as `intervention.cancelled` and its
+  partial text is discarded (the metered client settles the cut call as
+  `incomplete`), the open round stays `running` and the status becomes
+  `paused` with reason `moderator_pause` (no `error` event). A round
+  verification it cuts off becomes `paused` with error `moderator_pause`.
 - `BudgetExceededError`: status `paused` with reason `budget_exhausted` or
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
   The open round stays `running` until the moderator resumes or stops.
@@ -46,12 +53,26 @@ On success the debate continues from the next round (graph state
 `start_round`, `next_sequence` = highest stored sequence + 1) or, after
 the last round, becomes `finished`; a failed retry leaves it
 `awaiting_verification` again with the new error.
+
+`resume` (from `paused` with any reason, or from `interrupted` unless the
+reason notes a `checkpoint_mismatch`) also runs as a task, after a
+budget re-check (see `_ensure_budget`). It continues from the persisted
+transcript, never from the checkpoint (thread id = debate id is kept):
+
+- the highest round is still open (`running` after a pause, `cancelled`
+  after a crash): that round is reopened (`resume_round`) and the graph
+  replays its persisted interventions, so counts, caps and the last
+  speaker carry on; the cut-off intervention was never stored;
+- the highest round is `completed`: its verification goes on first
+  (`RoundFactCheckStage.resume`: a new attempt when a pause cut it off,
+  `awaiting_verification` when it failed, nothing when settled), then
+  the next round starts, or the debate becomes `finished` after the last.
 """
 
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from decimal import Decimal
 from typing import Any, Literal, assert_never
 
@@ -59,23 +80,28 @@ import aiosqlite
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from agora.billing.budget import BudgetExceededError, BudgetGuard
+from agora.billing.budget import (
+  BudgetExceededError,
+  BudgetGuard,
+  cost_eur,
+  max_tokens_for_words,
+)
 from agora.billing.metered import CostUpdate
-from agora.billing.models import CostBreakdown, format_eur
+from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.errors import (
   DebateNotFoundError,
   InvalidStatusTransitionError,
 )
 from agora.debate.lifecycle import STOPPABLE_WITHOUT_TASK
-from agora.debate.models import DebateStatus, RoundStatus
+from agora.debate.models import Debate, DebateStatus, RoundStatus
 from agora.llm.errors import (
   LLMAuthenticationError,
   LLMError,
   LLMRateLimitError,
   LLMTimeoutError,
 )
-from agora.llm.factory import build_metered_llm
+from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import (
@@ -105,12 +131,17 @@ from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
+from agora.personas.models import Participant
 
 logger = logging.getLogger(__name__)
 
 StopReason = Literal['moderator_stop', 'server_shutdown']
-Action = Literal['start', 'retry_verification', 'skip_verification']
+CancelReason = StopReason | Literal['moderator_pause']
+Action = Literal['start', 'retry_verification', 'skip_verification', 'resume']
 AWAITING_REASON = 'verification_failed'
+PAUSE_REASON: Literal['moderator_pause'] = 'moderator_pause'
+PAUSE_MESSAGE = 'El moderador ha pausado el debate.'
+PAUSING_MESSAGE = 'Pausando el debate…'
 Connect = Callable[[], Awaitable[aiosqlite.Connection]]
 
 _STOP_MESSAGES: dict[StopReason, str] = {
@@ -131,6 +162,23 @@ class DebateNotStartableError(ValueError):
     self.status = status
 
 
+class DebateNotResumableError(ValueError):
+  """Only `paused` debates, and `interrupted` ones whose checkpoint
+  matched the transcript, can be resumed."""
+
+  def __init__(self, debate_id: str, status: DebateStatus) -> None:
+    super().__init__(f'debate {debate_id} is {status.value}')
+    self.status = status
+
+
+class DebateBudgetExhaustedError(ValueError):
+  """The remaining budget cannot cover the next intervention."""
+
+  def __init__(self, debate_id: str, remaining_eur: Decimal) -> None:
+    super().__init__(f'debate {debate_id} has {remaining_eur} EUR left')
+    self.remaining_eur = remaining_eur
+
+
 class DebateNotAwaitingVerificationError(ValueError):
   """Only `awaiting_verification` debates accept a verification decision."""
 
@@ -143,7 +191,7 @@ class _Run:
   def __init__(self) -> None:
     self.task: asyncio.Task[None] | None = None
     self.context: DebateContext | None = None
-    self.stop_reason: StopReason = 'moderator_stop'
+    self.stop_reason: CancelReason = 'moderator_stop'
     # Set once the outcome is recorded: the task is only winding down.
     self.settled = False
 
@@ -201,6 +249,88 @@ class DebateRunner:
     Raises like `retry_verification`.
     """
     await self._launch(debate_id, 'skip_verification')
+
+  async def resume(self, debate_id: str) -> None:
+    """Continue a paused or interrupted debate in the background.
+
+    Raises `DebateNotFoundError`, `DebateAlreadyRunningError`,
+    `DebateNotResumableError` or `DebateBudgetExhaustedError`.
+    """
+    await self._launch(debate_id, 'resume')
+
+  async def pause(self, debate_id: str) -> bool:
+    """Pause a running debate and wait until `paused` is persisted.
+
+    `pausing` is persisted first and the task is cancelled right after
+    (no await in between, so the task cannot write another status
+    first). True as well when the debate already is `pausing`/`paused`
+    (idempotent); False when there is nothing to pause.
+    """
+    run = self._runs.get(debate_id)
+    if (
+      run is not None
+      and run.task is not None
+      and not run.settled
+      and not run.task.cancelling()
+      and await self._persist_pausing(debate_id)
+    ):
+      run.stop_reason = PAUSE_REASON
+      if run.context is not None and run.context.fact_check is not None:
+        run.context.fact_check.cancel_as_pause()
+      run.task.cancel()
+      await self.wait(debate_id)
+      # The task records `paused`; should it have ended without doing so
+      # (it was already winding down), the pause is completed here.
+      await self._complete_pause(debate_id)
+      return True
+    if run is not None and run.settled:
+      await self.wait(debate_id)
+    debate = await self._read(debate_id)
+    return debate is not None and debate.status in (
+      DebateStatus.PAUSING,
+      DebateStatus.PAUSED,
+    )
+
+  async def _read(self, debate_id: str) -> Debate | None:
+    conn = await self._connect()
+    try:
+      return await SqliteDebateRepository(conn).get(debate_id)
+    finally:
+      await conn.close()
+
+  async def _persist_pausing(self, debate_id: str) -> bool:
+    conn = await self._connect()
+    try:
+      await SqliteDebateRepository(conn).update_status(
+        debate_id, DebateStatus.PAUSING, reason=PAUSE_REASON
+      )
+    except (InvalidStatusTransitionError, DebateNotFoundError):
+      return False
+    finally:
+      await conn.close()
+    return True
+
+  async def _complete_pause(self, debate_id: str) -> None:
+    conn = await self._connect()
+    try:
+      debates = SqliteDebateRepository(conn)
+      debate = await debates.get(debate_id)
+      if debate is None or debate.status is not DebateStatus.PAUSING:
+        return
+      await debates.update_status(
+        debate_id, DebateStatus.PAUSED, reason=PAUSE_REASON
+      )
+    finally:
+      await conn.close()
+    await self._sink.publish(
+      'debate.status',
+      debate_id,
+      {
+        'status': DebateStatus.PAUSED.value,
+        'reason': PAUSE_REASON,
+        'message': PAUSE_MESSAGE,
+      },
+    )
 
   async def _launch(self, debate_id: str, action: Action) -> None:
     current = self._runs.get(debate_id)
@@ -342,6 +472,9 @@ class DebateRunner:
     if action == 'start':
       if debate.status is not DebateStatus.CREATED:
         raise DebateNotStartableError(debate_id, debate.status)
+    elif action == 'resume':
+      if not _resumable(debate):
+        raise DebateNotResumableError(debate_id, debate.status)
     elif debate.status is not DebateStatus.AWAITING_VERIFICATION:
       raise DebateNotAwaitingVerificationError(debate_id, debate.status)
     participants = await SqlitePersonaRepository(conn).list_participants_for(
@@ -352,6 +485,8 @@ class DebateRunner:
       debate.config.max_cost_eur,
       spent=await costs.total_for_debate(debate_id),
     )
+    if action == 'resume':
+      self._ensure_budget(debate, participants, budget)
 
     async def publish_cost(update: CostUpdate) -> None:
       breakdown = CostBreakdown.of(update.by_status)
@@ -404,6 +539,42 @@ class DebateRunner:
       status=debate.status,
     )
 
+  def _ensure_budget(
+    self,
+    debate: Debate,
+    participants: Sequence[Participant],
+    budget: BudgetGuard,
+  ) -> None:
+    """Refuse a resume the guard would refuse at its first call.
+
+    The exact estimate depends on the next prompt, so this uses its lower
+    bound: the output tokens of one intervention, at the cheapest known
+    price among the participants' models. A resume that passes may still
+    pause again with `budget_exhausted` at that first call.
+    """
+    remaining = budget.remaining
+    config = debate.config
+    max_tokens = max_tokens_for_words(
+      config.max_words_per_intervention,
+      self._settings.words_to_tokens_factor
+      * self._settings.max_tokens_headroom_factor,
+    )
+    pricing = build_pricing(self._settings)
+    models = {
+      p.spokesperson.model or self._settings.default_model for p in participants
+    }
+    floors = [
+      cost_eur(
+        price,
+        TokenUsage(prompt_tokens=0, completion_tokens=max_tokens),
+        fx_usd_to_eur=self._settings.usd_to_eur_rate,
+      )
+      for price in map(pricing.price_for, models)
+      if price is not None
+    ]
+    if remaining <= 0 or (floors and min(floors) > remaining):
+      raise DebateBudgetExhaustedError(debate.id, remaining)
+
   async def _run(
     self,
     run: _Run,
@@ -422,6 +593,17 @@ class DebateRunner:
       if ctx.status is DebateStatus.FINISHED:
         raise
       run.settled = True
+      if run.stop_reason == PAUSE_REASON:
+        await self._settle(
+          ctx,
+          conn,
+          status=DebateStatus.PAUSED,
+          reason=PAUSE_REASON,
+          message=PAUSE_MESSAGE,
+          close_round=False,
+          announce=DebateStatus.PAUSING,
+        )
+        raise
       await self._settle(
         ctx,
         conn,
@@ -483,8 +665,14 @@ class DebateRunner:
     the graph from the next round (or finish after the last one)."""
     config = ctx.debate.config
     stage = ctx.fact_check
+    reopen = False
     if action == 'start':
       start = 1
+    elif action == 'resume':
+      point = await self._resume_point(ctx)
+      if point is None:
+        return
+      start, reopen = point
     elif stage is None:  # pragma: no cover - always built by `_prepare`
       raise RuntimeError('the fact-check stage is missing')
     else:
@@ -515,10 +703,35 @@ class DebateRunner:
     }
     await graph.ainvoke(
       initial_state(
-        ctx.debate_id, start_round=start, next_sequence=next_sequence
+        ctx.debate_id,
+        start_round=start,
+        next_sequence=next_sequence,
+        resume_round=reopen,
       ),
       graph_config,
     )
+
+  async def _resume_point(self, ctx: DebateContext) -> tuple[int, bool] | None:
+    """Where a resumed debate continues: `(round, reopen)`, or `None`
+    once it is `finished` (see the module doc)."""
+    rounds = await ctx.rounds.list_rounds(ctx.debate_id)
+    if not rounds:
+      return 1, False
+    last = rounds[-1]
+    if last.status is not RoundStatus.COMPLETED:
+      return last.number, True
+    await ctx.set_status(DebateStatus.RUNNING)
+    if ctx.fact_check is not None:
+      await ctx.fact_check.resume(
+        debate=ctx.debate,
+        participants=ctx.participants,
+        round_number=last.number,
+        interventions=await ctx.debates.list_interventions(ctx.debate_id),
+      )
+    if last.number >= ctx.debate.config.rounds:
+      await ctx.set_status(DebateStatus.FINISHED)
+      return None
+    return last.number + 1, False
 
   async def _settle(
     self,
@@ -530,12 +743,24 @@ class DebateRunner:
     message: str,
     close_round: bool = True,
     details: dict[str, Any] | None = None,
+    announce: DebateStatus | None = None,
   ) -> None:
     """Record a non-normal outcome; never raises. `details` extends the
-    `error` event payload."""
+    `error` event payload. `announce` is a status already persisted by
+    someone else (`pausing`), published first so events keep order."""
     try:
       # Discard a transaction an interrupted write may have left open.
       await conn.rollback()
+      if announce is not None:
+        await self._sink.publish(
+          'debate.status',
+          ctx.debate_id,
+          {
+            'status': announce.value,
+            'reason': reason,
+            'message': PAUSING_MESSAGE,
+          },
+        )
       live, ctx.live = ctx.live, None
       if live is not None:
         await self._close_live(ctx, live, reason)
@@ -554,7 +779,7 @@ class DebateRunner:
         )
         ctx.open_round = None
       await ctx.set_status(status, reason=reason, message=message)
-      if status is not DebateStatus.STOPPED:
+      if status is not DebateStatus.STOPPED and reason != PAUSE_REASON:
         await self._sink.publish(
           'error',
           ctx.debate_id,
@@ -586,8 +811,9 @@ class DebateRunner:
 
 
 async def _decision_round(ctx: DebateContext, action: Action) -> int:
-  """The round awaiting the moderator's decision (0 for `start`)."""
-  if action == 'start':
+  """The round awaiting the moderator's decision (0 for `start` and
+  `resume`)."""
+  if action in ('start', 'resume'):
     return 0
   awaiting = None
   if ctx.fact_check is not None:
@@ -595,6 +821,14 @@ async def _decision_round(ctx: DebateContext, action: Action) -> int:
   if awaiting is None:
     raise DebateNotAwaitingVerificationError(ctx.debate_id, ctx.status)
   return awaiting.round_number
+
+
+def _resumable(debate: Debate) -> bool:
+  if debate.status is DebateStatus.PAUSED:
+    return True
+  return debate.status is DebateStatus.INTERRUPTED and (
+    'checkpoint_mismatch' not in (debate.status_reason or '')
+  )
 
 
 def _awaiting_message(signal: VerificationAwaitingDecision) -> str:

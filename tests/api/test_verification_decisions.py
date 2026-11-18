@@ -131,7 +131,7 @@ def test_unknown_messages_list_the_decisions(client: TestClient) -> None:
   upload_programs(client)
   debate_id = create_documentary(client)
 
-  error = control_error(client, debate_id, 'pause')
+  error = control_error(client, debate_id, 'dance')
 
   assert error['payload']['code'] == 'invalid_message'
   assert 'retry_verification' in error['payload']['message']

@@ -78,6 +78,11 @@ class RoundRepository(Protocol):
     """Close a round as `completed` or `cancelled`."""
     ...
 
+  async def reopen_round(self, debate_id: str, number: int) -> None:
+    """Set a round back to `running` (a resumed debate continues it);
+    `RoundNotFoundError` when it does not exist."""
+    ...
+
   async def list_rounds(self, debate_id: str) -> list[Round]: ...
 
 

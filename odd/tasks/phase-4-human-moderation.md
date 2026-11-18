@@ -145,6 +145,79 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
 - Known limit: a crash between applying and recording a command loses
   its record; a retried duplicate is then validated afresh.
 
+### As implemented (T2)
+
+- Commands `pause` / `resume` added to `CommandType`/`COMMAND_TYPES`;
+  new rejection codes `not_resumable`, `budget_exhausted` (Spanish
+  messages in `REJECTION_MESSAGES`); `invalid_message` lists them.
+- Pause (`DebateRunner.pause`): only a run with a live, unsettled,
+  not-already-cancelling task. `running→pausing` (reason
+  `moderator_pause`) is persisted on a separate connection, then the task
+  is cancelled with no await in between (the task cannot write another
+  status first; a status write racing it is refused by the lifecycle
+  guard and the task still sees `CancelledError`). Cancel reason
+  `moderator_pause` (`_Run.stop_reason: CancelReason`): `_settle`
+  publishes the already-persisted `pausing`, closes the live
+  intervention (`intervention.cancelled {reason: moderator_pause}`,
+  partial text never stored), keeps the open round **`running`** (no
+  `RoundStatus.PAUSED`, no migration: same shape as a budget pause and a
+  recovered `pausing→paused`), persists `paused`/`moderator_pause` and
+  publishes no `error` event. The metered client already settles the cut
+  stream as `incomplete` in its `finally`. If the task ended without
+  recording it, `pause` itself completes `pausing→paused`. Already
+  `pausing`/`paused` (any reason) → accepted no-op; anything else →
+  `not_running`. Ack after `paused` is persisted (`pause` awaits the
+  task).
+- Pause during a round verification: the runner calls
+  `RoundFactCheckStage.cancel_as_pause()` before cancelling; the cut
+  attempt is stored `paused` with error `moderator_pause` (instead of
+  `cancelled`, which is final). Claims are only written by a successful
+  attempt, so nothing partial is kept.
+- Resume (`DebateRunner.resume`, task like `start`): allowed from
+  `paused` (any reason) and `interrupted` unless the reason contains
+  `checkpoint_mismatch` (`not_resumable` otherwise). Budget re-check in
+  `_prepare` with the guard seeded from the ledger: refused
+  (`budget_exhausted`) when `remaining <= 0` or below a lower bound of
+  the next call (one intervention's max output tokens at the cheapest
+  known participant price; the exact estimate depends on the prompt, so
+  a resume that passes may still pause again at its first call).
+- Resume point (`_resume_point`, from the persisted rounds): highest
+  round not `completed` (`running` after a pause, `cancelled` after a
+  crash) → `initial_state(start_round=N, resume_round=True,
+  next_sequence=max+1)`; `initialize` calls `reopen_round` (new
+  `RoundRepository.reopen_round`: same row back to `running`, publishes
+  `round.started {resumed: true}`) and `_replay(include_open=True)`
+  replays the open round's interventions too (counts, caps, pending
+  replies, last speaker). Highest round `completed` → `running`, then
+  `RoundFactCheckStage.resume`: a `paused`/`moderator_pause` verification
+  gets a new attempt (Phase 3.1 retry semantics, interventions never
+  regenerated); a missing one runs normally; a `failed` or budget-paused
+  one raises `VerificationAwaitingDecision` → `awaiting_verification`
+  (the moderator decides retry/skip explicitly — the safest choice, same
+  rule as crash recovery); settled → next round, or `finished` after the
+  last. No rounds yet → round 1.
+- Concurrency: the service lock serializes resumes; the first relaunches
+  and is acked after `running` is persisted, the second hits the runner
+  `_runs` guard → rejected `already_running` (same `command_id` →
+  replayed ack). Startup and WS reconnect never resume (tested).
+- LangGraph evaluation (installed langgraph 1.2.22): `interrupt()` raises
+  `GraphInterrupt` only where a node calls it (cooperative), so it
+  cannot stop a model stream awaiting inside `speak`; and
+  `Command(resume=…)` re-executes the interrupted node from its start
+  (documented in `langgraph.types.interrupt`), which would regenerate the
+  cut intervention. The runner already cancels tasks explicitly and the
+  transcript is the source of truth, so the continuation model (fresh
+  invocation, thread_id = debate_id, new optional state key
+  `resume_round` read with `.get`) was kept; old checkpoints stay
+  compatible.
+- Notes for T3/T4: a moderator message received while generating can
+  reuse `pause` mechanics minus the status change (persist the message,
+  cancel with a dedicated cancel reason, then relaunch through the
+  `resume` path: the open round is reopened and replayed, so a moderator
+  intervention persisted in it is part of the transcript and only needs
+  `_replay` to derive `moderator_directive`). `set_budget` makes a
+  `budget_exhausted` resume pass `_ensure_budget`.
+
 ### Moderator messages / topics (T3)
 
 - Moderator message = intervention `kind='moderator'`, `speaker_id
@@ -190,7 +263,7 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   `pausing`, command ids, dedupe table, ack/reject, ordering lock, stale
   validation; existing commands migrated. Route: delegated (one writer;
   2+ non-trivial files: domain, persistence, orchestration, API).
-- [ ] **T2 Pause / resume** — cancel active generation, mid-round resume,
+- [x] **T2 Pause / resume** — cancel active generation, mid-round resume,
   resume from paused/interrupted, recovery, budget re-check, cost of
   cancelled calls. Route: delegated (one writer).
 - [ ] **T3 Moderator messages, directed questions, topic changes** —
@@ -227,6 +300,17 @@ kept from previous phases; work-unit commits per task on the branch.
   `ruff format --check .` clean; `mypy` no issues (191 files).
   `docs/architecture.md` not updated yet (outside T1 surface; T8).
 
+- T2 done (route: delegated, one writer; commit recorded below). RED
+  observed: `tests/orchestration/test_pause_resume.py` failed at
+  collection (`ImportError: DebateBudgetExhaustedError`) before any
+  implementation. The verification-pause, WS and `reopen_round` tests
+  were written after the implementation (no RED observed for them).
+  A first WS test version was flaky under full-suite load (the short
+  fake debate could finish before the pause landed); fixed with slower
+  fake streams in that module. GREEN: `pytest -q tests` 723 passed,
+  2 skipped (4 consecutive full runs); `ruff check .` clean;
+  `ruff format --check .` clean; `mypy` no issues (194 files).
+
 ## Next step
 
-T2 (pause / resume).
+T3 (moderator messages, directed questions, topic changes).

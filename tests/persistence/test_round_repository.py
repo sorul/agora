@@ -90,3 +90,20 @@ async def test_complete_rejects_running_status(
 
   with pytest.raises(ValueError, match='terminal'):
     await rounds.complete_round('debate-1', 1, status=RoundStatus.RUNNING)
+
+
+async def test_reopen_sets_a_closed_round_running_again(
+  rounds: SqliteRoundRepository,
+) -> None:
+  await rounds.start_round('debate-1', 1, started_at=T0)
+  await rounds.complete_round(
+    'debate-1', 1, status=RoundStatus.CANCELLED, ended_at=T1
+  )
+
+  await rounds.reopen_round('debate-1', 1)
+
+  assert await rounds.list_rounds('debate-1') == [
+    Round(debate_id='debate-1', number=1, started_at=T0)
+  ]
+  with pytest.raises(RoundNotFoundError):
+    await rounds.reopen_round('debate-1', 9)

@@ -10,7 +10,8 @@ Event types and payload fields:
 
 - `debate.status`: `status`, `reason` (or `None`), `message` (Spanish, or
   `None`).
-- `round.started`: `round_number`.
+- `round.started`: `round_number`; `resumed: true` when a resumed debate
+  reopens a round it had started (no new round row).
 - `round.completed`: `round_number`, `status` (`completed`|`cancelled`),
   `reason` (coordinator end reason, or `None`).
 - `round.verified`: the round's fact-check state, published after it is

@@ -32,6 +32,10 @@ included, before the next round starts or the debate finishes (see
 `VerificationAwaitingDecision` out of the graph instead of advancing: the
 runner leaves the debate `awaiting_verification`, and once the moderator
 retries or skips it a new run starts at the next round (`start_round`).
+A moderator resume after a pause (or an interruption) mid-round sets
+`resume_round`: `initialize` reopens that round and replays its persisted
+interventions instead of starting a new one, so completed turns are
+never regenerated.
 Every later prompt carries the bounded, cumulative findings of all the
 earlier rounds whose verification completed (see
 `orchestration.feedback`); a round whose verification failed, was
@@ -200,6 +204,16 @@ class DebateContext:
       'round.started', self.debate_id, {'round_number': number}
     )
 
+  async def reopen_round(self, number: int) -> None:
+    """Continue a round a pause or crash left open (or cancelled)."""
+    await self.rounds.reopen_round(self.debate_id, number)
+    self.open_round = number
+    await self.sink.publish(
+      'round.started',
+      self.debate_id,
+      {'round_number': number, 'resumed': True},
+    )
+
 
 def recursion_limit(rounds: int, max_interventions_per_round: int) -> int:
   """Super-step budget: two steps per turn plus round (select, end,
@@ -213,8 +227,12 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
 
   async def initialize(state: DebateGraphState) -> dict[str, Any]:
     number = state.get('start_round', 1)
+    reopen = state.get('resume_round', False)
     await ctx.set_status(DebateStatus.RUNNING)
-    await ctx.begin_round(number)
+    if reopen:
+      await ctx.reopen_round(number)
+    else:
+      await ctx.begin_round(number)
     coordinator = CoordinatorState(
       participants=tuple(
         ParticipantRef(party_id=p.party.id, acronym=p.party.acronym)
@@ -223,8 +241,8 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       round_number=1,
       max_interventions_per_round=config.max_interventions_per_round,
     )
-    if number > 1:
-      coordinator = await _replay(ctx, coordinator, number)
+    if number > 1 or reopen:
+      coordinator = await _replay(ctx, coordinator, number, include_open=reopen)
     return {'coordinator': coordinator.model_dump(mode='json')}
 
   async def select_speaker(state: DebateGraphState) -> dict[str, Any]:
@@ -478,13 +496,24 @@ async def _close(events: AsyncIterator[StreamEvent]) -> None:
 
 
 async def _replay(
-  ctx: DebateContext, coordinator: CoordinatorState, number: int
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  number: int,
+  *,
+  include_open: bool = False,
 ) -> CoordinatorState:
   """The coordinator positioned at the start of round `number`, with the
   debate-wide history (last speaker, turn order) of the persisted
-  interventions of the earlier rounds."""
+  interventions of the earlier rounds.
+
+  With `include_open` (a resumed round), it is positioned after the
+  persisted interventions of round `number` too, so per-round and
+  per-party counts, pending replies and the last speaker carry on. A
+  cancelled intervention was never persisted, so it does not count."""
   for intervention in await ctx.debates.list_interventions(ctx.debate_id):
-    if intervention.round_number >= number:
+    if intervention.round_number > number or (
+      intervention.round_number == number and not include_open
+    ):
       break
     if intervention.speaker_id not in coordinator.party_ids:
       continue
@@ -493,6 +522,8 @@ async def _replay(
     coordinator = record_turn(
       coordinator, intervention.speaker_id, intervention.addressed_to
     )
+  if include_open and coordinator.round_number == number:
+    return coordinator
   return start_round(coordinator, number)
 
 
