@@ -233,7 +233,14 @@ class InterventionOut(_Out):
 
   `evidence_status` is `None` in simulation mode, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
-  markers that matched no passage retrieved for that turn."""
+  markers that matched no passage retrieved for that turn.
+
+  Moderator rows share the shape: `speaker_id` `moderator`, `kind`
+  `moderator` (a message; `message_kind` `question`, `clarification`,
+  `challenge` or `instruction`, `addressed_to` the one addressed party or
+  empty for every party, `refers_to_intervention_id` the party
+  intervention it is about, if any) or `topic_change` (`content` is the
+  new topic). Both are `None` for party turns and older rows."""
 
   id: str
   debate_id: str
@@ -249,6 +256,8 @@ class InterventionOut(_Out):
   created_at: datetime
   truncated: bool = False
   event_seq: int | None = None
+  message_kind: str | None = None
+  refers_to_intervention_id: str | None = None
 
   @classmethod
   def of(cls, intervention: Intervention) -> 'InterventionOut':
@@ -405,7 +414,10 @@ class RoundVerificationOut(_Out):
 
 class DebateDetailOut(_Out):
   """`verifications` lists one entry per fact-checked round (empty for
-  debates from before Phase 3 or not started yet)."""
+  debates from before Phase 3 or not started yet). `interventions` holds
+  party turns and moderator rows (messages, topic changes) in sequence
+  order; `current_topic` is the latest topic change, else the initial
+  question (`debate.question`)."""
 
   debate: DebateOut
   participants: list[PartyOut]
@@ -413,6 +425,7 @@ class DebateDetailOut(_Out):
   interventions: list[InterventionOut]
   costs: CostsOut
   verifications: list[RoundVerificationOut] = Field(default_factory=list)
+  current_topic: str | None = None
 
 
 class DocumentVersionOut(_Out):

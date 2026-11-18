@@ -39,3 +39,17 @@ class InvalidStatusTransitionError(ValueError):
 
 class DuplicateCommandError(ValueError):
   """A moderator command with the same id was already recorded."""
+
+
+class ModeratorInputRejectedError(ValueError):
+  """A moderator message or topic change cannot be applied.
+
+  `code` is the command rejection code (`invalid_payload`,
+  `invalid_recipient`, `invalid_reference`, `not_running`); `message`
+  is a specific Spanish explanation, or `None` for the code's default.
+  """
+
+  def __init__(self, code: str, message: str | None = None) -> None:
+    super().__init__(code if message is None else f'{code}: {message}')
+    self.code = code
+    self.message = message

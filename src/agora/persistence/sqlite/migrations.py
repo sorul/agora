@@ -338,4 +338,13 @@ MIGRATIONS: tuple[str, ...] = (
     UNIQUE (debate_id, command_id)
   );
   """,
+  # 13: Phase 4 moderator messages. Moderator rows live in `interventions`
+  # (`speaker_id` 'moderator', kind `moderator` or `topic_change`; kinds
+  # are TEXT, so the new kind needs no change). A message records what it
+  # asks for and, optionally, the party intervention it is about; rows
+  # stored before keep NULL.
+  """
+  ALTER TABLE interventions ADD COLUMN message_kind TEXT;
+  ALTER TABLE interventions ADD COLUMN refers_to_intervention_id TEXT;
+  """,
 )

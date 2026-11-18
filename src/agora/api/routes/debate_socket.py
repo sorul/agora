@@ -26,8 +26,18 @@ object and an optional `expected_status`. A command with an id is
 answered to this connection only, after its effect is persisted, with
 `command.accepted {command_id, type}` or `command.rejected {command_id,
 type, code, message}` (`seq: null`); a duplicate id replays the stored
-answer without applying the command again. A malformed message with a
-valid id is rejected with `invalid_message` and not recorded. Messages
+answer without applying the command again.
+
+`moderator_message` (payload `text`, optional `addressed_to` party id,
+`message_kind` `question` (default) | `clarification` | `challenge` |
+`instruction`, optional `refers_to_intervention_id`) and `change_topic`
+(payload `topic`) add a moderator row to the transcript, announced as
+`intervention.completed` and included in later snapshots (see
+`DebateRunner.moderate`); rejections: `invalid_payload`,
+`invalid_recipient`, `invalid_reference`, `not_running`.
+
+A malformed message with a valid id is rejected with `invalid_message`
+and not recorded. Messages
 without an id keep the legacy behavior: nothing on success, an `error`
 envelope on rejection. Acks are not bus events: they answer one sender,
 and every state change they confirm is already broadcast (with its

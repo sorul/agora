@@ -11,6 +11,7 @@ from agora.api.schemas import (
   RoundOut,
   RoundVerificationOut,
 )
+from agora.debate.moderation import current_topic
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
@@ -56,4 +57,5 @@ async def load_debate_detail(
       )
       for v in await verifications.list_rounds(debate_id)
     ],
+    current_topic=current_topic(debate.topic, interventions),
   )

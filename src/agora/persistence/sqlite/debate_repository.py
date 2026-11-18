@@ -29,6 +29,7 @@ from agora.debate.models import (
   EvidenceStatus,
   Intervention,
   InterventionKind,
+  ModeratorMessageKind,
 )
 from agora.knowledge.models import Citation
 
@@ -37,7 +38,8 @@ _CITATIONS = TypeAdapter(tuple[Citation, ...])
 _INTERVENTION_COLUMNS = (
   'id, debate_id, round_number, sequence, speaker_id, kind, content, '
   'addressed_to, citations, created_at, truncated, event_seq, '
-  'evidence_status, invalid_citation_markers'
+  'evidence_status, invalid_citation_markers, message_kind, '
+  'refers_to_intervention_id'
 )
 _CITATION_COLUMNS = (
   'intervention_id, position, document_id, chunk_id, filename, page, '
@@ -150,7 +152,7 @@ class SqliteDebateRepository:
     try:
       await self._conn.execute(
         f'INSERT INTO interventions ({_INTERVENTION_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
           intervention.id,
           intervention.debate_id,
@@ -168,6 +170,10 @@ class SqliteDebateRepository:
           if intervention.evidence_status is None
           else intervention.evidence_status.value,
           json.dumps(list(intervention.invalid_citation_markers)),
+          None
+          if intervention.message_kind is None
+          else intervention.message_kind.value,
+          intervention.refers_to_intervention_id,
         ),
       )
       await self._conn.executemany(
@@ -277,4 +283,6 @@ def _to_intervention(
     event_seq=row[11],
     evidence_status=None if row[12] is None else EvidenceStatus(row[12]),
     invalid_citation_markers=tuple(json.loads(row[13])),
+    message_kind=None if row[14] is None else ModeratorMessageKind(row[14]),
+    refers_to_intervention_id=row[15],
   )

@@ -360,7 +360,7 @@ async def test_v12_adds_moderator_commands_to_v11_database(
   finally:
     await conn.close()
 
-  assert user_version == (len(MIGRATIONS),) == (12,)
+  assert user_version == (len(MIGRATIONS),)
   assert columns == {
     'debate_id',
     'command_id',
@@ -373,3 +373,38 @@ async def test_v12_adds_moderator_commands_to_v11_database(
     'settled_at',
   }
   assert status == ('paused',)
+
+
+async def test_v13_adds_moderator_columns_keeping_old_interventions(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:12], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.execute(
+    'INSERT INTO interventions (id, debate_id, round_number, sequence,'
+    ' speaker_id, kind, content, addressed_to, citations, created_at)'
+    " VALUES ('i1', 'd1', 1, 1, 'p1', 'opening', 'Hola', '[]', '[]',"
+    " '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    [old] = await SqliteDebateRepository(conn).list_interventions('d1')
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),) == (13,)
+  assert old.content == 'Hola'
+  assert old.message_kind is None
+  assert old.refers_to_intervention_id is None
+  assert old.is_party_turn

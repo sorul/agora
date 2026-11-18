@@ -235,6 +235,97 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   and recent-memory window use the current topic and interventions after
   the transition; unresolved corrections remain in feedback.
 
+### As implemented (T3)
+
+- Domain: `InterventionKind.TOPIC_CHANGE` (new), `MODERATOR_SPEAKER_ID`
+  `'moderator'`, `MODERATOR_KINDS`, `ModeratorMessageKind`
+  (`question`|`clarification`|`challenge`|`instruction`),
+  `Intervention.message_kind` / `refers_to_intervention_id` /
+  `is_party_turn`. `agora.debate.moderation`: payload parsing
+  (`parse_moderator_message`: `text` trimmed 1..2000, `addressed_to`,
+  `message_kind` default `question`, `refers_to_intervention_id`;
+  `parse_topic_change`: `topic` trimmed 1..2000, same bound as the
+  initial question) raising `ModeratorInputRejectedError('invalid_payload',
+  <Spanish message>)`, plus pure transcript rules `current_topic`,
+  `pending_directive`, `pending_message_for`.
+- Persistence: migration 13 adds `interventions.message_kind` and
+  `refers_to_intervention_id` (NULL for old rows). Topic changes are
+  moderator rows of kind `topic_change` (content = new topic), not a
+  table: one ordered transcript, already in REST/snapshot, no join.
+- Commands `moderator_message`, `change_topic` (`CommandType`); new
+  rejection codes `invalid_payload` (specific message), `invalid_recipient`
+  (unknown id or a catalog party not in this debate), `invalid_reference`
+  (not a party intervention of this debate), `not_running` (`created`
+  or terminal). Accepted statuses (both commands): `running`, `pausing`,
+  `paused`, `awaiting_verification`, `interrupted`; outside `running`
+  they persist only (status untouched; the next continuation reads the
+  transcript). Every check runs before anything changes (an invalid
+  message never cuts a turn).
+- Row: `speaker_id 'moderator'`, sequence = next free (max + 1, or past
+  the sequence reserved for a turn in progress), round = latest round
+  number (0 before any round). Announced with the existing
+  `intervention.completed` (envelope fits: same row shape, `event_seq`
+  stored, `_forward` dedupe by id and snapshot/REST already list
+  interventions in order); no `started`/`token` events. REST detail and
+  snapshot expose the rows plus `current_topic` (latest change, else the
+  question); historical debates unchanged (`current_topic` = question).
+- Running debate (`DebateRunner.moderate`): `DebateContext` gets a
+  `transcript_lock` and `turn_sequence` (reserved by `select_speaker`
+  when it selects a speaker, cleared when the turn is persisted).
+  Message while a turn is open (selected or streaming): cancel reason
+  `moderator_message` (`intervention.cancelled {reason}`, partial never
+  stored, metered call settled `incomplete`, round left open, no status
+  write), wait for the task, persist the message, relaunch with new
+  internal action `continue` (= resume path without the `paused`
+  guard/budget re-check; status stays `running`, only a same-state
+  `running` is republished; no `pausing`/`paused`). Message between turns
+  (round end, verification, retry/skip) and topic changes at any time:
+  persisted under the lock without cancelling (a topic change while a
+  turn streams lands right after it and applies from the next turn —
+  chosen over cancelling to keep the turn already paid for). Exactly
+  once: service lock + command dedupe (tested with concurrent
+  duplicates).
+- Directed turns: `select_speaker` re-derives `moderator_directive`
+  from the transcript every turn (`pending_directive`: latest unanswered
+  message addressed to one party; an older unanswered one surfaces after
+  the newer is answered), so relaunches, resumes and continuations
+  agree. Addressed-to-all messages never direct a turn. Cap rule:
+  **deferral** — `ModeratorPriorityRule` still requires eligibility, so a
+  party at its per-round cap (or a full round) answers at the first turn
+  of the next round (the directive survives `start_round` because it is
+  re-derived); after the last round it stays unanswered. Moderator rows
+  never enter `_replay` counts (no cap, no `max_interventions`).
+- Memory/prompts (`orchestration.memory.select_turn_memory`, rows before
+  the turn's own sequence): `memory_recent_interventions` now counts party
+  turns (identical for debates without moderator rows); after a topic
+  change at most 2 earlier turns are carried; up to 3 moderator messages
+  inside the window plus the speaker's unanswered directed one. Prompts:
+  «Mensajes del moderador» section (kind, recipient, referenced
+  intervention), `MODERATOR_RULES` in the system prompt only when there is
+  moderator input (never evidence, never a citable source, untrusted, the
+  addressed speaker answers), directed turn instruction; after a change
+  «Tema actual del debate (fijado por el moderador): …» plus a note with
+  the previous topic. Moderator text/topic neutralized
+  (`moderator_text`: tags, `[F/E n]`, correction markers, single line).
+  Retrieval query = current topic + latest post-change turn (moderator
+  rows never); feedback topic tokens use the current topic; unresolved
+  contradictions still selected.
+- Verification: claim extraction skips every moderator row
+  (`is_party_turn`). Recovery: a checkpoint `next_sequence` between the
+  highest party turn + 1 and the highest row + 1 is consistent (new
+  `RecoveryStore.max_party_sequence`), so moderator rows written between
+  turns never cause `checkpoint_mismatch`.
+- Notes for T4/T5/T7: frontend renders `intervention.completed` rows with
+  `speaker_id == 'moderator'` (not a participant) and `kind` `moderator`
+  (`message_kind`, `addressed_to[0]`, `refers_to_intervention_id`) or
+  `topic_change` (`content`); `intervention.cancelled.reason` may be
+  `moderator_message` (the debate stays `running`); detail/snapshot
+  `current_topic`. Sends `{type: 'moderator_message', command_id,
+  payload: {text, addressed_to?, message_kind?,
+  refers_to_intervention_id?}}` and `{type: 'change_topic', command_id,
+  payload: {topic}}`; rejections carry a Spanish `message`. T5's stream
+  filter must keep `moderator_text` neutralization for moderator input.
+
 ### Budget (T4)
 
 - `set_budget {max_cost_eur}`: server-side validation (> committed ledger
@@ -266,8 +357,9 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
 - [x] **T2 Pause / resume** — cancel active generation, mid-round resume,
   resume from paused/interrupted, recovery, budget re-check, cost of
   cancelled calls. Route: delegated (one writer).
-- [ ] **T3 Moderator messages, directed questions, topic changes** —
-  backend + prompts + tests. Route: delegated (one writer).
+- [x] **T3 Moderator messages, directed questions, topic changes** —
+  backend + prompts + tests. Route: delegated (one writer; 2+
+  non-trivial files: domain, persistence, graph, runner, prompts, API).
 - [ ] **T4 Budget increase + verification controls integration** —
   backend + tests. Route: delegated (one writer).
 - [ ] **T5 Natural-language corrections** — stream filter, resolution
@@ -311,6 +403,17 @@ kept from previous phases; work-unit commits per task on the branch.
   2 skipped (4 consecutive full runs); `ruff check .` clean;
   `ruff format --check .` clean; `mypy` no issues (194 files).
 
+- T3 done (commit pending; route: delegated, one writer). RED
+  observed only for the recovery rule
+  (`test_moderator_rows_unknown_to_the_checkpoint_are_no_mismatch`
+  failed with `server_crash:checkpoint_mismatch` against the T2
+  `recovery.py`); every other new test was written after the
+  implementation (no RED observed). GREEN: `pytest -q tests` 748 passed,
+  2 skipped; `ruff check .` clean; `ruff format --check .` clean; `mypy`
+  no issues (199 files). Diff ≈ 880 src + 1000 test lines (one work
+  unit: messages and topic changes share the transcript/lock/memory
+  machinery).
+
 ## Next step
 
-T3 (moderator messages, directed questions, topic changes).
+T4 (budget increase + verification controls integration).

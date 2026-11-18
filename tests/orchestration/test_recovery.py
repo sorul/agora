@@ -360,3 +360,31 @@ async def test_a_pausing_debate_becomes_paused_and_is_never_resumed(
     'reason': expected,
     'message': PAUSED_MESSAGE,
   }
+
+
+async def test_moderator_rows_unknown_to_the_checkpoint_are_no_mismatch(
+  settings: Settings,
+) -> None:
+  conn = await open_database(settings.database_path)
+  try:
+    await add_debate(conn, 'd1', DebateStatus.RUNNING)
+    await SqliteRoundRepository(conn).start_round('d1', 1)
+    # A message persisted between turns, before any checkpoint.
+    await SqliteDebateRepository(conn).append_intervention(
+      Intervention(
+        id='m1',
+        debate_id='d1',
+        round_number=1,
+        sequence=1,
+        speaker_id='moderator',
+        kind=InterventionKind.MODERATOR,
+        content='¿Y el coste?',
+      )
+    )
+  finally:
+    await conn.close()
+
+  [recovered] = await reconcile(settings, EventBus())
+
+  assert recovered.reason == 'server_crash'
+  assert recovered.persisted_interventions == 1

@@ -32,8 +32,14 @@ Event types and payload fields:
 - `intervention.token`: `text`.
 - `intervention.completed`: `intervention` (the persisted intervention,
   including `truncated`: cut at the word limit). Its `event_seq` is the
-  envelope's `seq` and is not repeated in the payload.
-- `intervention.cancelled`: `reason`; the partial text is discarded.
+  envelope's `seq` and is not repeated in the payload. Moderator rows are
+  announced the same way, with no `started`/`token` events before:
+  `speaker_id` `moderator` and `kind` `moderator` (`message_kind`,
+  `addressed_to`, `refers_to_intervention_id`) or `topic_change`
+  (`content` is the new topic).
+- `intervention.cancelled`: `reason` (`moderator_stop`,
+  `server_shutdown`, `moderator_pause`, or `moderator_message` when a
+  moderator message cut the turn); the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
   `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
   `estimated_eur` (estimated, incomplete or pending calls) as decimal

@@ -75,6 +75,15 @@ class SqliteRecoveryRepository:
       row = await cursor.fetchone()
     return 0 if row is None else int(row[0])
 
+  async def max_party_sequence(self, debate_id: str) -> int:
+    async with self._conn.execute(
+      'SELECT COALESCE(MAX(sequence), 0) FROM interventions'
+      " WHERE debate_id = ? AND kind NOT IN ('moderator', 'topic_change')",
+      (debate_id,),
+    ) as cursor:
+      row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])
+
   async def unsettled_verification_round(self, debate_id: str) -> int | None:
     async with self._conn.execute(
       'SELECT number, status FROM rounds WHERE debate_id = ?'

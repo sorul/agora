@@ -67,6 +67,35 @@ transcript, never from the checkpoint (thread id = debate id is kept):
   (`RoundFactCheckStage.resume`: a new attempt when a pause cut it off,
   `awaiting_verification` when it failed, nothing when settled), then
   the next round starts, or the debate becomes `finished` after the last.
+
+`moderate` adds a moderator message or a topic change (see
+`agora.debate.moderation`) as a moderator row of the transcript. It is
+accepted while the debate is `running`, `pausing`, `paused`,
+`awaiting_verification` or `interrupted` (`not_running` for `created`
+and terminal debates); a message's `addressed_to` must be a party of
+the debate (`invalid_recipient`) and its `refers_to_intervention_id` a
+party intervention of the debate (`invalid_reference`). Every check runs
+before anything changes. The row takes the next sequence and the latest
+round number (0 before any round), and is announced as
+`intervention.completed`; then:
+
+- no task (paused, awaiting, interrupted): persisted only; the status
+  does not change and the next continuation reads it from the
+  transcript;
+- a message while a speaker is selected or streaming: that turn is cut
+  like a pause, minus the status change (cancel reason
+  `moderator_message`: `intervention.cancelled {reason:
+  moderator_message}`, partial text never stored, the cut call settled
+  `incomplete`, the round left open), the message is persisted and the
+  run is relaunched at once through the resume path (action
+  `continue`): the round is reopened and replayed, and the status stays
+  `running` throughout (the relaunch only republishes `running`; no
+  `pausing`/`paused`, no budget re-check: a refused first call pauses
+  with `budget_exhausted` as usual);
+- a message between turns (round end, verification), or a topic change
+  at any point of a run: persisted without cancelling anything, under
+  the context's transcript lock and after the sequence reserved for the
+  turn in progress, so it applies from the next turn on.
 """
 
 import asyncio
@@ -75,6 +104,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from decimal import Decimal
 from typing import Any, Literal, assert_never
+from uuid import uuid4
 
 import aiosqlite
 from langchain_core.runnables import RunnableConfig
@@ -92,9 +122,18 @@ from agora.config import Settings
 from agora.debate.errors import (
   DebateNotFoundError,
   InvalidStatusTransitionError,
+  ModeratorInputRejectedError,
 )
 from agora.debate.lifecycle import STOPPABLE_WITHOUT_TASK
-from agora.debate.models import Debate, DebateStatus, RoundStatus
+from agora.debate.models import (
+  MODERATOR_SPEAKER_ID,
+  Debate,
+  DebateStatus,
+  Intervention,
+  InterventionKind,
+  RoundStatus,
+)
+from agora.debate.moderation import ModeratorInput
 from agora.llm.errors import (
   LLMAuthenticationError,
   LLMError,
@@ -113,6 +152,7 @@ from agora.orchestration.graph import (
   LiveIntervention,
   announce_intervention,
   build_debate_graph,
+  publish_intervention,
   recursion_limit,
 )
 from agora.orchestration.grounding import RetrievalProvider
@@ -136,10 +176,23 @@ from agora.personas.models import Participant
 logger = logging.getLogger(__name__)
 
 StopReason = Literal['moderator_stop', 'server_shutdown']
-CancelReason = StopReason | Literal['moderator_pause']
-Action = Literal['start', 'retry_verification', 'skip_verification', 'resume']
+CancelReason = StopReason | Literal['moderator_pause', 'moderator_message']
+Action = Literal[
+  'start', 'retry_verification', 'skip_verification', 'resume', 'continue'
+]
 AWAITING_REASON = 'verification_failed'
 PAUSE_REASON: Literal['moderator_pause'] = 'moderator_pause'
+MESSAGE_REASON: Literal['moderator_message'] = 'moderator_message'
+# Statuses that accept moderator messages and topic changes.
+MODERATABLE: frozenset[DebateStatus] = frozenset(
+  {
+    DebateStatus.RUNNING,
+    DebateStatus.PAUSING,
+    DebateStatus.PAUSED,
+    DebateStatus.AWAITING_VERIFICATION,
+    DebateStatus.INTERRUPTED,
+  }
+)
 PAUSE_MESSAGE = 'El moderador ha pausado el debate.'
 PAUSING_MESSAGE = 'Pausando el debate…'
 Connect = Callable[[], Awaitable[aiosqlite.Connection]]
@@ -290,6 +343,123 @@ class DebateRunner:
       DebateStatus.PAUSING,
       DebateStatus.PAUSED,
     )
+
+  async def moderate(
+    self, debate_id: str, entry: ModeratorInput
+  ) -> Intervention:
+    """Persist a moderator message or topic change (see the module doc)
+    and return the stored row.
+
+    Raises `DebateNotFoundError` or `ModeratorInputRejectedError`.
+    """
+    await self._validate(debate_id, entry)
+    run = self._runs.get(debate_id)
+    if run is not None and (
+      run.settled or run.task is None or run.task.cancelling()
+    ):
+      # Winding down (or being stopped): act on its persisted outcome.
+      await self.wait(debate_id)
+      run = self._runs.get(debate_id)
+    ctx = None if run is None else run.context
+    if run is None or run.task is None or ctx is None:
+      return await self._moderate_idle(debate_id, entry)
+    async with ctx.transcript_lock:
+      if run.settled or run.task.done():
+        relaunch = False
+      elif (
+        entry.kind is InterventionKind.MODERATOR
+        and ctx.turn_sequence is not None
+      ):
+        # No await between the check and the cancel.
+        run.stop_reason = MESSAGE_REASON
+        run.task.cancel()
+        relaunch = True
+      else:
+        return await self._store_moderation(
+          debate_id, entry, after=ctx.turn_sequence
+        )
+    await self.wait(debate_id)
+    return await self._moderate_idle(debate_id, entry, relaunch=relaunch)
+
+  async def _validate(self, debate_id: str, entry: ModeratorInput) -> None:
+    conn = await self._connect()
+    try:
+      debates = SqliteDebateRepository(conn)
+      debate = await debates.get(debate_id)
+      if debate is None:
+        raise DebateNotFoundError(debate_id)
+      _check_moderatable(debate)
+      if (
+        entry.addressed_to is not None
+        and entry.addressed_to not in debate.party_ids
+      ):
+        raise ModeratorInputRejectedError('invalid_recipient')
+      ref = entry.refers_to_intervention_id
+      if ref is not None and not any(
+        i.id == ref and i.is_party_turn
+        for i in await debates.list_interventions(debate_id)
+      ):
+        raise ModeratorInputRejectedError('invalid_reference')
+    finally:
+      await conn.close()
+
+  async def _moderate_idle(
+    self, debate_id: str, entry: ModeratorInput, *, relaunch: bool = False
+  ) -> Intervention:
+    """Persist without a live task; relaunch the run a moderator message
+    cut, unless it ended otherwise meanwhile (budget pause, finish)."""
+    conn = await self._connect()
+    try:
+      debate = await SqliteDebateRepository(conn).get(debate_id)
+      if debate is None:
+        raise DebateNotFoundError(debate_id)
+      _check_moderatable(debate)
+    finally:
+      await conn.close()
+    stored = await self._store_moderation(debate_id, entry)
+    if relaunch and debate.status is DebateStatus.RUNNING:
+      try:
+        await self._launch(debate_id, 'continue')
+      except (DebateAlreadyRunningError, DebateNotResumableError) as error:
+        # Someone else moved the debate on meanwhile: nothing to relaunch.
+        logger.warning(
+          'Debate %s not relaunched after a moderator message: %s',
+          debate_id,
+          type(error).__name__,
+        )
+    return stored
+
+  async def _store_moderation(
+    self, debate_id: str, entry: ModeratorInput, *, after: int | None = None
+  ) -> Intervention:
+    """Append the moderator row at the next free sequence (beyond
+    `after`, the sequence reserved for a turn in progress) and announce
+    it."""
+    conn = await self._connect()
+    try:
+      debates = SqliteDebateRepository(conn)
+      stored = await debates.list_interventions(debate_id)
+      highest = max((i.sequence for i in stored), default=0)
+      rounds = await SqliteRoundRepository(conn).list_rounds(debate_id)
+      intervention = Intervention(
+        id=uuid4().hex,
+        debate_id=debate_id,
+        round_number=max((r.number for r in rounds), default=0),
+        sequence=max(highest, after or 0) + 1,
+        speaker_id=MODERATOR_SPEAKER_ID,
+        kind=entry.kind,
+        content=entry.content,
+        addressed_to=(
+          () if entry.addressed_to is None else (entry.addressed_to,)
+        ),
+        message_kind=entry.message_kind,
+        refers_to_intervention_id=entry.refers_to_intervention_id,
+      )
+      await debates.append_intervention(intervention)
+      await publish_intervention(self._sink, debates, intervention)
+    finally:
+      await conn.close()
+    return intervention
 
   async def _read(self, debate_id: str) -> Debate | None:
     conn = await self._connect()
@@ -475,6 +645,10 @@ class DebateRunner:
     elif action == 'resume':
       if not _resumable(debate):
         raise DebateNotResumableError(debate_id, debate.status)
+    elif action == 'continue':
+      # Internal: relaunch a run a moderator message cut off.
+      if debate.status is not DebateStatus.RUNNING:
+        raise DebateNotResumableError(debate_id, debate.status)
     elif debate.status is not DebateStatus.AWAITING_VERIFICATION:
       raise DebateNotAwaitingVerificationError(debate_id, debate.status)
     participants = await SqlitePersonaRepository(conn).list_participants_for(
@@ -593,6 +767,9 @@ class DebateRunner:
       if ctx.status is DebateStatus.FINISHED:
         raise
       run.settled = True
+      if run.stop_reason == MESSAGE_REASON:
+        await self._yield_turn(ctx, conn)
+        raise
       if run.stop_reason == PAUSE_REASON:
         await self._settle(
           ctx,
@@ -668,7 +845,7 @@ class DebateRunner:
     reopen = False
     if action == 'start':
       start = 1
-    elif action == 'resume':
+    elif action == 'resume' or action == 'continue':
       point = await self._resume_point(ctx)
       if point is None:
         return
@@ -792,6 +969,23 @@ class DebateRunner:
         type(error).__name__,
       )
 
+  async def _yield_turn(
+    self, ctx: DebateContext, conn: aiosqlite.Connection
+  ) -> None:
+    """Close the turn a moderator message cut; the status (`running`)
+    and the open round stay as they are. Never raises."""
+    try:
+      await conn.rollback()
+      live, ctx.live = ctx.live, None
+      if live is not None:
+        await self._close_live(ctx, live, MESSAGE_REASON)
+    except Exception as error:
+      logger.error(
+        'Could not close the cut turn of debate %s: %s',
+        ctx.debate_id,
+        type(error).__name__,
+      )
+
   async def _close_live(
     self, ctx: DebateContext, live: LiveIntervention, reason: str
   ) -> None:
@@ -811,9 +1005,9 @@ class DebateRunner:
 
 
 async def _decision_round(ctx: DebateContext, action: Action) -> int:
-  """The round awaiting the moderator's decision (0 for `start` and
-  `resume`)."""
-  if action in ('start', 'resume'):
+  """The round awaiting the moderator's decision (0 for `start`,
+  `resume` and `continue`)."""
+  if action in ('start', 'resume', 'continue'):
     return 0
   awaiting = None
   if ctx.fact_check is not None:
@@ -821,6 +1015,11 @@ async def _decision_round(ctx: DebateContext, action: Action) -> int:
   if awaiting is None:
     raise DebateNotAwaitingVerificationError(ctx.debate_id, ctx.status)
   return awaiting.round_number
+
+
+def _check_moderatable(debate: Debate) -> None:
+  if debate.status not in MODERATABLE:
+    raise ModeratorInputRejectedError('not_running')
 
 
 def _resumable(debate: Debate) -> bool:

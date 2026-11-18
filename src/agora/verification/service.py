@@ -44,7 +44,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from agora.billing.budget import BudgetExceededError
-from agora.debate.models import Intervention, InterventionKind
+from agora.debate.models import Intervention
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.knowledge.metadata import same_source
 from agora.knowledge.models import (
@@ -301,11 +301,8 @@ class _Run:
   async def execute(
     self, interventions: Sequence[Intervention]
   ) -> tuple[list[Claim], list[ClaimVerdict]]:
-    spoken = [
-      i
-      for i in interventions
-      if i.kind is not InterventionKind.MODERATOR and i.content.strip()
-    ]
+    # Moderator messages and topic changes are never claim sources.
+    spoken = [i for i in interventions if i.is_party_turn and i.content.strip()]
     if not spoken:
       return [], []
     claims = await self._extract(spoken)

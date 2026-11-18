@@ -15,13 +15,19 @@ service only orders, validates, deduplicates and records commands.
   `stale_command` when `expected_status` differs from the persisted
   status), then the runner's own guards (`not_startable`,
   `already_running`, `not_awaiting_verification`, `not_running`,
-  `not_resumable`, `budget_exhausted`).
+  `not_resumable`, `budget_exhausted`). `moderator_message` and
+  `change_topic` validate their payload first (`invalid_payload`, with
+  a specific Spanish message), then the runner checks the debate
+  (`not_running`, `invalid_recipient`, `invalid_reference`; see
+  `DebateRunner.moderate`).
 - Acceptance is returned only after the effect is persisted: `stop` waits
   for the task to record `stopped` (or persists it itself for a debate
   without a task); `pause` waits for `paused` (a debate already `pausing`
   or `paused` is accepted without any change); `start`, `resume` and the
   verification decisions wait for the run's first persisted status
-  change.
+  change; a moderator message or topic change is acknowledged once its
+  row is persisted and announced (and, for a message that cut a turn,
+  once the run is relaunched).
 - Concurrent `resume` commands: the lock applies them one after the
   other, so the first relaunches the task and is acknowledged once
   `running` is persisted; the next finds the task (runner `_runs`
@@ -41,7 +47,12 @@ from collections.abc import Awaitable, Callable
 import aiosqlite
 
 from agora.debate.commands import CommandRecord, ModeratorCommand
-from agora.debate.errors import DebateNotFoundError, DuplicateCommandError
+from agora.debate.errors import (
+  DebateNotFoundError,
+  DuplicateCommandError,
+  ModeratorInputRejectedError,
+)
+from agora.debate.moderation import parse_moderator_message, parse_topic_change
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
   DebateBudgetExhaustedError,
@@ -62,7 +73,15 @@ REJECTION_MESSAGES: dict[str, str] = {
   'debate_not_found': 'El debate no existe.',
   'invalid_message': (
     'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
-    ' "pause", "resume", "retry_verification" o "skip_verification".'
+    ' "pause", "resume", "retry_verification", "skip_verification",'
+    ' "moderator_message" o "change_topic".'
+  ),
+  'invalid_payload': 'Los datos de la orden no son válidos.',
+  'invalid_recipient': (
+    'El destinatario no es un partido participante en este debate.'
+  ),
+  'invalid_reference': (
+    'La intervención referida no pertenece a este debate o no es de un partido.'
   ),
   'already_running': 'El debate ya está en marcha.',
   'not_startable': 'Solo se puede iniciar un debate recién creado.',
@@ -117,6 +136,7 @@ class ModeratorCommandService:
         return stored
     received = utc_now()
     debate = await SqliteDebateRepository(conn).get(debate_id)
+    message: str | None = None
     if debate is None:
       code: str | None = 'debate_not_found'
     elif (
@@ -124,6 +144,8 @@ class ModeratorCommandService:
       and command.expected_status is not debate.status
     ):
       code = 'stale_command'
+    elif command.type in ('moderator_message', 'change_topic'):
+      code, message = await self._moderate(debate_id, command)
     else:
       code = await self._apply(debate_id, command)
     record = CommandRecord(
@@ -133,7 +155,7 @@ class ModeratorCommandService:
       payload=command.payload,
       status='accepted' if code is None else 'rejected',
       code=code,
-      message=None if code is None else REJECTION_MESSAGES[code],
+      message=(None if code is None else message or REJECTION_MESSAGES[code]),
       created_at=received,
       settled_at=utc_now(),
     )
@@ -143,6 +165,25 @@ class ModeratorCommandService:
       with contextlib.suppress(DuplicateCommandError, DebateNotFoundError):
         await commands.add(record)
     return record
+
+  async def _moderate(
+    self, debate_id: str, command: ModeratorCommand
+  ) -> tuple[str | None, str | None]:
+    """Apply a moderator message or topic change: `(None, None)` when
+    accepted, else the rejection code and its specific message (or
+    `None` for the code's default)."""
+    parse = (
+      parse_moderator_message
+      if command.type == 'moderator_message'
+      else parse_topic_change
+    )
+    try:
+      await self._runner.moderate(debate_id, parse(command.payload))
+    except ModeratorInputRejectedError as error:
+      return error.code, error.message
+    except DebateNotFoundError:
+      return 'debate_not_found', None
+    return None, None
 
   async def _apply(
     self, debate_id: str, command: ModeratorCommand

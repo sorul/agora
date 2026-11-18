@@ -33,7 +33,11 @@ for the moderator's resume. It is never resumed automatically.
 Completed interventions and costs are kept and generation is never
 resumed. The LangGraph checkpoint (thread id = debate id) is compared with
 the persisted interventions: a disagreement is logged and noted in the
-reason as `server_crash:checkpoint_mismatch`. Only `running` and
+reason as `server_crash:checkpoint_mismatch`. Moderator rows (messages,
+topic changes) may be persisted while a run is between turns or after
+the turn in progress, without the checkpoint knowing them, so the
+checkpoint agrees when its `next_sequence` lies between the highest
+party turn + 1 and the highest row of any kind + 1. Only `running` and
 `pausing` debates are touched, so running it again changes nothing.
 """
 
@@ -88,6 +92,11 @@ class RecoveryStore(Protocol):
 
   async def max_sequence(self, debate_id: str) -> int:
     """Highest persisted intervention sequence, 0 when none."""
+    ...
+
+  async def max_party_sequence(self, debate_id: str) -> int:
+    """Highest sequence of a party turn (moderator rows excluded), 0
+    when none."""
     ...
 
   async def unsettled_verification_round(self, debate_id: str) -> int | None:
@@ -154,11 +163,12 @@ async def reconcile_interrupted_debates(
     )
   for debate_id in await store.running_debate_ids():
     persisted = await store.max_sequence(debate_id)
+    party = await store.max_party_sequence(debate_id)
     next_sequence = await _checkpoint_next_sequence(checkpointer, debate_id)
     consistent = (
-      persisted == 0
+      party == 0
       if next_sequence is None
-      else next_sequence == persisted + 1
+      else party + 1 <= next_sequence <= persisted + 1
     )
     reason = CRASH_REASON if consistent else MISMATCH_REASON
     awaiting = await store.unsettled_verification_round(debate_id)

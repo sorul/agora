@@ -32,7 +32,24 @@ class DebateStatus(StrEnum):
 class InterventionKind(StrEnum):
   OPENING = 'opening'
   REPLY = 'reply'
+  # Rows written by the human moderator (`speaker_id` `moderator`): a
+  # message to every party or to one, and a change of the debate topic
+  # (`content` is the new topic). They are never a party's turn.
   MODERATOR = 'moderator'
+  TOPIC_CHANGE = 'topic_change'
+
+
+MODERATOR_SPEAKER_ID = 'moderator'
+MODERATOR_KINDS: frozenset[InterventionKind] = frozenset(
+  {InterventionKind.MODERATOR, InterventionKind.TOPIC_CHANGE}
+)
+
+
+class ModeratorMessageKind(StrEnum):
+  QUESTION = 'question'
+  CLARIFICATION = 'clarification'
+  CHALLENGE = 'challenge'
+  INSTRUCTION = 'instruction'
 
 
 GroundingMode = Literal['simulation', 'documentary']
@@ -140,6 +157,12 @@ class Intervention(BaseModel):
   `evidence_status` is `None` in simulation mode. `citations` holds only
   markers validated against the passages retrieved for that turn;
   `invalid_citation_markers` keeps the others verbatim (e.g. `'[F9]'`).
+
+  Moderator rows (`kind` in `MODERATOR_KINDS`) are never a party's turn:
+  `message_kind` (only for `moderator`) says what the moderator asks
+  for, `addressed_to` holds the one addressed party (empty: every
+  party) and `refers_to_intervention_id` the party intervention a
+  clarification or challenge is about. Party rows leave both `None`.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -158,3 +181,9 @@ class Intervention(BaseModel):
   truncated: bool = False
   event_seq: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)
+  message_kind: ModeratorMessageKind | None = None
+  refers_to_intervention_id: str | None = None
+
+  @property
+  def is_party_turn(self) -> bool:
+    return self.kind not in MODERATOR_KINDS

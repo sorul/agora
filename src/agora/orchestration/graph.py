@@ -43,6 +43,18 @@ skipped or did not apply gives none. After each intervention is
 persisted and announced, its explicit `[RECTIFICO V-…]` /
 `[RECONOZCO V-…]` markers resolve the speaker's earlier contradicted
 claims (see `orchestration.corrections`).
+
+Moderator input lives in the transcript (see `agora.debate.moderation`):
+`select_speaker` reads it under `DebateContext.transcript_lock` and
+derives `moderator_directive` (the addressed party speaks next, through
+`ModeratorPriorityRule`, if it is still under its per-round cap; at the
+cap the directive waits for the next round) and the next free sequence;
+`speak` builds its memory from the rows before its own sequence (see
+`orchestration.memory`: current topic, recent turns favoring those after
+a topic change, moderator messages). While a speaker is selected and
+until its intervention is persisted, `turn_sequence` holds the sequence
+reserved for it, so moderator rows written meanwhile are placed after
+it (see `DebateRunner.moderate`).
 """
 
 import asyncio
@@ -61,6 +73,7 @@ from agora.debate.models import (
   Intervention,
   InterventionKind,
 )
+from agora.debate.moderation import pending_directive
 from agora.debate.ports import DebateRepository, RoundRepository
 from agora.knowledge.ports import RetrievalLogRepository
 from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
@@ -84,6 +97,7 @@ from agora.orchestration.grounding import (
   retrieve_evidence,
   validate_citations,
 )
+from agora.orchestration.memory import select_turn_memory
 from agora.orchestration.prompts import (
   TurnContext,
   build_documentary_messages,
@@ -145,6 +159,11 @@ class DebateContext:
   status: DebateStatus = DebateStatus.CREATED
   # Set once this run persisted its first status change.
   status_persisted: asyncio.Event = field(default_factory=asyncio.Event)
+  # Serializes moderator rows written during the run with the graph's
+  # choice of the next sequence (see the module doc).
+  transcript_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+  # The sequence reserved for the selected speaker, until it is persisted.
+  turn_sequence: int | None = None
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -246,8 +265,30 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     return {'coordinator': coordinator.model_dump(mode='json')}
 
   async def select_speaker(state: DebateGraphState) -> dict[str, Any]:
-    decision = decide(_coordinator(state))
-    return {'decision': decision.model_dump(mode='json')}
+    coordinator = _coordinator(state)
+    async with ctx.transcript_lock:
+      transcript = await ctx.debates.list_interventions(ctx.debate_id)
+      directive = pending_directive(transcript, coordinator.party_ids)
+      coordinator = coordinator.model_copy(
+        update={
+          'moderator_directive': (
+            None if directive is None else directive.addressed_to[0]
+          )
+        }
+      )
+      next_sequence = max(
+        state['next_sequence'],
+        max((i.sequence for i in transcript), default=0) + 1,
+      )
+      decision = decide(coordinator)
+      ctx.turn_sequence = (
+        next_sequence if isinstance(decision, SpeakerSelected) else None
+      )
+    return {
+      'coordinator': coordinator.model_dump(mode='json'),
+      'decision': decision.model_dump(mode='json'),
+      'next_sequence': next_sequence,
+    }
 
   async def speak(state: DebateGraphState) -> dict[str, Any]:
     coordinator = _coordinator(state)
@@ -276,10 +317,19 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       reason=decision.reason,
       addressed_by=addressed_by,
     )
-    recent = await ctx.debates.list_interventions(
-      ctx.debate_id,
-      after_sequence=max(0, sequence - 1 - config.memory_recent_interventions),
+    transcript = [
+      i
+      for i in await ctx.debates.list_interventions(ctx.debate_id)
+      if i.sequence < sequence
+    ]
+    memory = select_turn_memory(
+      transcript,
+      initial_topic=ctx.debate.topic,
+      speaker_id=speaker.party.id,
+      recent_limit=config.memory_recent_interventions,
     )
+    recent = list(memory.recent)
+    moderation = memory.moderator_context()
     turn = TurnContext(
       round_number=coordinator.round_number,
       is_opening=is_opening,
@@ -294,14 +344,14 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       feedback = await ctx.feedback_candidates(coordinator.round_number)
       evidence = await retrieve_evidence(
         ctx.retrieval,
-        build_retrieval_query(ctx.debate.topic, recent),
+        build_retrieval_query(memory.topic, memory.query_context),
         debate_id=ctx.debate_id,
         round_number=coordinator.round_number,
         agent_id=speaker.party.id,
         logs=ctx.retrieval_logs,
       )
       messages = build_documentary_messages(
-        question=ctx.debate.topic,
+        question=memory.topic,
         speaker=speaker,
         participants=ctx.participants,
         recent=recent,
@@ -309,16 +359,18 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         max_words=config.max_words_per_intervention,
         evidence=evidence,
         feedback=feedback,
+        moderation=moderation,
       )
     else:
       messages = build_intervention_messages(
-        question=ctx.debate.topic,
+        question=memory.topic,
         speaker=speaker,
         participants=ctx.participants,
         recent=recent,
         turn=turn,
         max_words=config.max_words_per_intervention,
         feedback=feedback,
+        moderation=moderation,
       )
     request = LLMRequest(
       messages=messages,
@@ -388,6 +440,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       **grounding,
     )
     await ctx.debates.append_intervention(intervention)
+    ctx.turn_sequence = None
     await announce_intervention(ctx, intervention)
     ctx.live = None
     await ctx.apply_corrections(intervention)
@@ -475,9 +528,17 @@ async def announce_intervention(
   ctx: DebateContext, intervention: Intervention
 ) -> None:
   """Publish `intervention.completed` and store the event's `seq`."""
-  event = await ctx.sink.publish(
+  await publish_intervention(ctx.sink, ctx.debates, intervention)
+
+
+async def publish_intervention(
+  sink: EventSink, debates: DebateRepository, intervention: Intervention
+) -> None:
+  """Publish `intervention.completed` (party turns and moderator rows
+  alike) and store the event's `seq`."""
+  event = await sink.publish(
     'intervention.completed',
-    ctx.debate_id,
+    intervention.debate_id,
     {
       'intervention': intervention.model_dump(
         mode='json', exclude={'event_seq'}
@@ -485,7 +546,7 @@ async def announce_intervention(
     },
     intervention_id=intervention.id,
   )
-  await ctx.debates.set_intervention_event_seq(intervention.id, event.seq)
+  await debates.set_intervention_event_seq(intervention.id, event.seq)
 
 
 async def _close(events: AsyncIterator[StreamEvent]) -> None:
@@ -511,12 +572,16 @@ async def _replay(
   per-party counts, pending replies and the last speaker carry on. A
   cancelled intervention was never persisted, so it does not count."""
   for intervention in await ctx.debates.list_interventions(ctx.debate_id):
+    # Moderator rows are never turns: they count against no cap.
+    if (
+      not intervention.is_party_turn
+      or intervention.speaker_id not in coordinator.party_ids
+    ):
+      continue
     if intervention.round_number > number or (
       intervention.round_number == number and not include_open
     ):
       break
-    if intervention.speaker_id not in coordinator.party_ids:
-      continue
     if intervention.round_number != coordinator.round_number:
       coordinator = start_round(coordinator, intervention.round_number)
     coordinator = record_turn(

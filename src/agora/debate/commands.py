@@ -5,8 +5,10 @@ A command may carry a client-generated `command_id` (1-64 characters of
 and a duplicate id replays it without applying the command again. Legacy
 commands without an id are applied and never recorded. `expected_status`
 makes the command conditional on the persisted status (`stale_command`
-otherwise). `payload` is reserved for commands that take arguments; the
-current ones ignore it.
+otherwise). `payload` carries the arguments of `moderator_message`
+(`text`, `addressed_to`, `message_kind`, `refers_to_intervention_id`) and
+`change_topic` (`topic`), validated by `agora.debate.moderation`; the
+other commands ignore it.
 """
 
 from typing import Any, Literal
@@ -23,6 +25,8 @@ CommandType = Literal[
   'resume',
   'retry_verification',
   'skip_verification',
+  'moderator_message',
+  'change_topic',
 ]
 COMMAND_TYPES: tuple[CommandType, ...] = (
   'start',
@@ -31,6 +35,8 @@ COMMAND_TYPES: tuple[CommandType, ...] = (
   'resume',
   'retry_verification',
   'skip_verification',
+  'moderator_message',
+  'change_topic',
 )
 CommandStatus = Literal['accepted', 'rejected']
 COMMAND_ID_PATTERN = r'^[A-Za-z0-9_-]{1,64}$'
