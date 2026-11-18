@@ -407,6 +407,68 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
   `intervention_corrections`. Historical marker content stays readable
   (frontend chips kept for old rows).
 
+### As implemented (T5)
+
+- Filter (`orchestration.correction_stream`): `MarkerFilter` removes only
+  well-formed markers (`MARKER`, the Phase 3.1 regex moved there and
+  re-used by `corrections`) plus one whitespace character right after
+  them; a hand-written prefix scanner (`re` has no partial matching)
+  buffers only while the text since a `[` can still become a marker, at
+  most `MARKER_MAX_CHARS` (96; the minimal 64-digit marker is 78). A
+  non-marker releases its first char and rescans the rest, so lookalikes
+  (`[F1]`, `[RECTIFICO V-ab12]`, `[CORRIJO …]`, unclosed, too long) pass
+  through byte for byte. `flush` releases an unterminated buffer as text
+  at stream end; a cancelled turn drops it with its partial text.
+- Placement: `CorrectionStream` = filter → `WordLimiter` in `graph.speak`
+  (replaces the bare limiter); tokens published == `content` persisted
+  (tested with 3-char chunks). Word limit counts **visible words only**
+  (markers are removed before counting); markers after the limit are
+  dropped. Each extracted marker keeps its offset in the visible text.
+- Wording rule (`orchestration.corrections.select_corrections`): the
+  marker's sentence (previous sentence end → next `[.!?…]`+space or
+  newline; a marker at a boundary belongs to the following sentence),
+  case/accent-folded, whole-word lexicon. `corrected` needs
+  `RECTIFY_WORDING` (rectifico, rectificar, corrijo, corregir, retiro,
+  me equivoqué, me he equivocado, estaba equivocado/a, no es correcto lo
+  que dije, no era correcto, no es cierto lo que dije); `acknowledged`
+  accepts `ACKNOWLEDGE_WORDING` (reconozco, admito, acepto que) or
+  rectifying wording. Unbacked markers are logged and ignored; then
+  strongest valid marker per ref; Phase 3.1 rules unchanged (own claim,
+  contradicted, completed earlier round, forward-only).
+- Persistence: migration 15 `intervention_corrections(debate_id,
+  intervention_id, claim_id, ref, kind, created_at, UNIQUE(intervention_id,
+  claim_id))`, CHECK on kind, FK cascade on debate and intervention,
+  **no FK on `claim_id`** (re-saving a round deletes/re-inserts claims
+  under the same ids), extra `debate_id` to list without a join, implicit
+  rowid order (no AUTOINCREMENT). `apply_correction` writes the row and
+  the resolution in one transaction; a row is written for every accepted
+  marker even when the claim's resolution does not move (e.g. a repeated
+  rectification), `claim.resolved` only when it moves. `resolve_claim`
+  kept (shared internals).
+- Historical rows: no backfill; old `content` keeps its markers and
+  `parse_markers` still reads it; already-resolved claims untouched
+  (migration test).
+- Prompt: rule tells the speaker to put the internal marker right before
+  a natural-language correction sentence (Spanish examples), that it is
+  invisible, never alone, never the ref inside the sentence, and has no
+  effect without explicit wording. No speaker `PROMPT_VERSION` exists
+  (only the fact-checker's), so nothing to bump. Feedback quotes and
+  moderator text were already defused (`_CORRECTION_LIKE` →
+  `(RECTIFICO V-…)`), and the filter only runs on model output.
+- Fake responder unchanged in output (`[RECTIFICO V-…] Rectifico: …`),
+  which now exercises the full path.
+- API: `InterventionOut.corrections: [{claim_id, ref, kind}]` (REST
+  detail and WS snapshot via `load_debate_detail`); `claim.resolved`
+  unchanged (`resolution` already is the kind); `intervention.completed`
+  unchanged (corrections are applied after it).
+- Known limit: markers live only in memory between persisting the
+  intervention and applying corrections; a crash in between loses the
+  resolution (the visible sentence stays).
+- Notes for T7: render `content` as-is for new rows; link via
+  `corrections[].claim_id/ref` and live `claim.resolved
+  {resolved_by_intervention_id}`; keep chips only for historical rows
+  whose `content` still has markers (`corrections` empty).
+
 ### Documentary metadata (T6)
 
 - Speaker passage header reuses the verifier's `SourceContext` formatting:
@@ -428,7 +490,7 @@ frontend controls/display, migrations, tests, docs. No Phase 5.
 - [x] **T4 Budget increase + verification controls integration** —
   backend + tests. Route: delegated (one writer; 2+ non-trivial files:
   domain, billing, persistence, runner, service, API).
-- [ ] **T5 Natural-language corrections** — stream filter, resolution
+- [x] **T5 Natural-language corrections** — stream filter, resolution
   rules, relation table, compatibility. Route: delegated (one writer).
 - [ ] **T6 Document metadata in speaker context** — Route: delegated.
 - [ ] **T7 Frontend** — controls, display, acks, reconnect. Route:
@@ -493,6 +555,20 @@ kept from previous phases; work-unit commits per task on the branch.
   budget tests stable over 3 extra runs; `ruff check .` clean;
   `ruff format --check .` clean; `mypy` no issues (206 files).
 
+- T5 done (commit bbb45e1; route: delegated, one writer). RED
+  observed: with `correction_stream.py` moved away (it was drafted
+  first) the new/changed modules failed at collection
+  (`ModuleNotFoundError: agora.orchestration.correction_stream`,
+  `ImportError: InterventionCorrectionOut`); against the pre-T5 source
+  7 tests failed behaviourally (natural-corrections streaming/word
+  limit/cancel, `apply_correction`, v15 migration, table list, round
+  fact-check first reply). One pre-existing test hardcoded the latest
+  migration (`== (14,)`) and was relaxed. GREEN: `pytest -q tests` 840
+  passed, 2 skipped; `ruff check .` clean; `ruff format --check .`
+  clean; `mypy` no issues (209 files). Diff ≈ 1200 lines (≈ 470 src,
+  rest tests): one work unit (filter, resolution and table share one
+  path).
+
 ## Next step
 
-T5 (natural-language corrections).
+T6 (document metadata in speaker context).
