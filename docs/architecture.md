@@ -1,4 +1,4 @@
-# Agora architecture (Phase 3.1)
+# Agora architecture (Phase 4)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -58,6 +58,20 @@ versions:
 | Migrations 9–11, new REST/WS fields and messages | [Migrations](#migrations), [HTTP API](#http-api), [WebSocket protocol](#websocket-protocol-wsdebatesid) |
 | Decision controls, pending contradictions, document metadata in the UI | [Frontend](#frontend) |
 
+Phase 4 gives the human moderator control over a live debate:
+
+| Feature | Where to read |
+|---------|---------------|
+| One explicit status transition table, `pausing` status | [Debate lifecycle](#debate-lifecycle) |
+| Pause / resume, also mid-round and after a crash; why not LangGraph `interrupt()` | [Pause and resume](#pause-and-resume) |
+| Command ids, dedupe, acks, ordering, stale commands | [Moderator command protocol](#moderator-command-protocol) |
+| Moderator messages (to all or one party), directed turns, topic changes | [Moderator messages and topic changes](#moderator-messages-and-topic-changes) |
+| Raising (or lowering) the budget of a debate | [Budget changes](#budget-changes) |
+| Corrections in plain words, no visible markers | [Natural-language corrections](#natural-language-corrections) |
+| Dates and versions in the speakers' evidence | [Document metadata in speaker passages](#document-metadata-in-speaker-passages) |
+| Migrations 12–15, new REST/WS fields and events | [Migrations](#migrations), [HTTP API](#http-api), [WebSocket protocol](#websocket-protocol-wsdebatesid) |
+| Moderator panel, pending commands, transcript display | [Moderator controls](#moderator-controls) |
+
 ## Quick path
 
 | Goal | Command |
@@ -99,12 +113,12 @@ The backend uses a screaming layout: top-level packages name features.
 
 | Package | Role | Kind |
 |---------|------|------|
-| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors | Domain + port |
+| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`) | Domain + port |
 | `agora.personas` | `Party` (with `color`), `Spokesperson`, `Participant`; the single real catalog + idempotent seeding | Domain |
 | `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
 | `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
 | `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator and `@ACRONYM` mention parsing | Application |
-| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer | Application |
+| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`), marker filter (`correction_stream`) | Application |
 | `agora.persistence.sqlite` | Connection, migrations, debate/persona/round/cost repositories | Adapter |
 | `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
 | `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
@@ -224,7 +238,7 @@ order; the first that returns a speaker wins.
 
 | Rule | Picks |
 |------|-------|
-| `moderator_priority` | The moderator's target (hook for Phase 5). |
+| `moderator_priority` | The party a pending moderator question is addressed to, if still eligible (see [directed turns](#moderator-messages-and-topic-changes)). |
 | `pending_reply` | The oldest party addressed with `@ACRONYM` that still owes a reply. |
 | `opening` | Round 1: every participant once, in configured order. |
 | `balance` | Fewest turns this round, then least recently spoken, then order. |
@@ -252,7 +266,8 @@ rounds.
 |-------|----------------|
 | Graph | `initialize -> select_speaker -> speak` or `end_round -> fact_check -> select_speaker` (or `finish`); JSON-only state, thread id = debate id, explicit `recursion_limit` = `remaining_rounds * (2 * max_interventions_per_round + 5) + 10`. `initialize` opens round `start_round` (default 1; old checkpoints lack the key). |
 | `DebateContext` | Runtime dependencies (repositories, metered client, event sink) closed over by nodes, plus the live intervention mirror. |
-| `DebateRunner` | One task and one SQLite connection per running debate; start/stop/shutdown and the moderator's verification decisions (retry/skip); maps outcomes to statuses. |
+| `DebateRunner` | One task and one SQLite connection per running debate; start/stop/pause/resume/shutdown, moderator messages, budget changes and the moderator's verification decisions (retry/skip); maps outcomes to statuses. |
+| `ModeratorCommandService` | The single entry point in front of the runner for WebSocket commands: per-debate lock, dedupe, validation, acks (see [Moderator command protocol](#moderator-command-protocol)). |
 | `RoundFactCheckStage` | Built by the runner on the debate connection; verifies each finished round (the last one included) and publishes `round.verified` after persisting. |
 | `EventBus` | Assigns a per-debate monotonic, durable `seq` (see below); emission is atomic; bounded queue (1000) per subscriber; an overflowing subscriber is dropped. |
 
@@ -267,6 +282,7 @@ serialize the only write (debate creation) with a lock.
 |---------|--------|--------|
 | Graph completes | `finished` | — |
 | Moderator stop | `stopped` | `moderator_stop` |
+| Moderator pause | `pausing`, then `paused` | `moderator_pause` |
 | Server shutdown | `stopped` | `server_shutdown` |
 | Crash (found at next startup) | `interrupted` | `server_crash` or `server_crash:checkpoint_mismatch` |
 | Budget refusal | `paused` | `budget_exhausted` or `pricing_unavailable` |
@@ -276,6 +292,8 @@ serialize the only write (debate creation) with a lock.
 
 On stop, the live intervention is announced as `intervention.cancelled`,
 its partial text is discarded and the open round is closed `cancelled`.
+A pause cuts the turn the same way but keeps the round open (see
+[Pause and resume](#pause-and-resume)).
 
 The `fact_check` node runs after `end_round`, so `round.verified` comes
 before the next `round.started` and before the final `debate.status`.
@@ -330,6 +348,230 @@ Continuing means the next round, or `finished` after the last one:
    speaker, turn history) before opening that round.
 3. The recursion limit covers only the remaining rounds.
 
+Both decisions are moderator commands (ids, acks, `expected_status`;
+see [Moderator command protocol](#moderator-command-protocol)). A
+verification refused for budget needs `set_budget` first, then
+`retry_verification`.
+
+### Debate lifecycle
+
+**Every status write goes through one table**
+(`agora.debate.lifecycle.TRANSITIONS`). `SqliteDebateRepository.update_status`
+enforces it atomically (`UPDATE … WHERE status IN sources_of(target)`),
+so the graph, the runner's `_settle` and the task-less stop all obey
+it; startup recovery checks its own targets with `ensure_transition`.
+An invalid move raises `InvalidStatusTransitionError`.
+
+| From | Allowed targets |
+|------|-----------------|
+| `created` | `running`, `stopped`, `failed` (cancel/crash before the graph marks `running`) |
+| `running` | `pausing`, `paused`, `awaiting_verification`, `stopped`, `finished`, `failed`, `interrupted` |
+| `pausing` | `paused`, `stopped`, `failed` |
+| `paused` | `running`, `stopped` |
+| `awaiting_verification` | `running`, `finished`, `stopped`, `failed` (internal error in a skip) |
+| `interrupted` | `running`, `stopped` |
+| `stopped`, `finished`, `failed` | Nothing (terminal) |
+
+- A same-state write of a non-terminal status is allowed and only
+  replaces the reason (a retry writes `running` twice; a pause while
+  `paused` is a no-op). Terminal statuses accept nothing, not even
+  themselves.
+- `created` is only ever an initial status; `add` still stores any
+  status, so historical rows of every status stay readable.
+- "Budget exhausted" is not a status: it stays `paused` with reason
+  `budget_exhausted` or `pricing_unavailable`. A moderator pause is
+  `paused` with `moderator_pause`.
+- `pausing` is persisted while the active task is being cancelled.
+- `STOPPABLE_WITHOUT_TASK` (`pausing`, `paused`, `awaiting_verification`,
+  `interrupted`): `stop` persists `stopped` / `moderator_stop` directly
+  and closes open rounds `cancelled` with `round.completed`.
+
+### Pause and resume
+
+**Pause** (`DebateRunner.pause`) applies only to a live, unsettled run:
+
+1. `running → pausing` (reason `moderator_pause`) is persisted on a
+   separate connection.
+2. The task is cancelled with no await in between, so it cannot write
+   another status first; a racing status write is refused by the
+   lifecycle guard.
+3. `_settle` publishes `pausing`, announces `intervention.cancelled
+   {reason: moderator_pause}` (the partial text is never stored), keeps
+   the open round `running`, persists `paused` / `moderator_pause` and
+   publishes no `error` event. The metered client settles the cut call
+   as `incomplete`.
+4. The ack is sent once `paused` is persisted.
+
+A pause during a round verification calls
+`RoundFactCheckStage.cancel_as_pause()`: the cut attempt is stored
+`paused` with error `moderator_pause` (not `cancelled`, which is final).
+Claims are only written by a successful attempt, so nothing partial is
+kept. Already `pausing`/`paused` → accepted no-op; any other status →
+`not_running`.
+
+**Resume** (`DebateRunner.resume`) is allowed from `paused` (any reason)
+and from `interrupted` unless the reason contains `checkpoint_mismatch`
+(`not_resumable`). It is never automatic: startup, recovery and a
+WebSocket reconnect never resume. `_prepare` re-checks the budget with
+the guard seeded from the ledger and refuses (`budget_exhausted`) when
+nothing remains or less than a lower bound of the next call (one
+intervention's max output tokens at the cheapest known participant
+price).
+
+`_resume_point` reads the persisted rounds:
+
+| Highest round | Continuation |
+|---------------|--------------|
+| None yet | Round 1 |
+| Not `completed` (`running` after a pause, `cancelled` after a crash) | Mid-round: `initial_state(start_round=N, resume_round=True, next_sequence=max+1)`; `initialize` calls `RoundRepository.reopen_round` (same row back to `running`, `round.started {resumed: true}`) and `_replay(include_open=True)` replays the open round's interventions (counts, caps, pending replies, last speaker) |
+| `completed`, verification `paused`/`moderator_pause` | A new verification attempt (Phase 3.1 retry semantics) |
+| `completed`, verification missing | Runs normally |
+| `completed`, verification `failed` or budget-paused | `awaiting_verification`: the moderator decides retry/skip explicitly |
+| `completed`, verification settled | Next round, or `finished` after the last |
+
+Completed interventions are never regenerated; a cancelled one is not
+counted.
+
+**Why not LangGraph `interrupt()`** (evaluated on langgraph 1.2.22):
+
+| Fact | Consequence |
+|------|-------------|
+| `interrupt()` raises `GraphInterrupt` only where a node calls it (cooperative) | It cannot stop a model stream awaiting inside `speak` |
+| `Command(resume=…)` re-executes the interrupted node from its start (documented in `langgraph.types.interrupt`) | It would regenerate the cut intervention |
+| The runner already cancels tasks and the persisted transcript is the source of truth | The continuation model is kept: a fresh invocation, thread id = debate id, new optional state key `resume_round` read with `.get`, so old checkpoints stay compatible |
+
+### Moderator command protocol
+
+**All moderator actions are WebSocket commands handled by
+`orchestration.commands.ModeratorCommandService`** (one per app, on
+`app.state.commands`). It adds no second orchestration: the runner still
+owns tasks and outcomes.
+
+```json
+{"type": "pause", "command_id": "c-1", "expected_status": "running"}
+{"type": "set_budget", "command_id": "c-2", "payload": {"max_cost_eur": 2.5}}
+```
+
+| Rule | Behaviour |
+|------|-----------|
+| Types | `start`, `stop`, `pause`, `resume`, `retry_verification`, `skip_verification`, `moderator_message`, `change_topic`, `set_budget` |
+| `command_id` | Client-generated, `[A-Za-z0-9_-]{1,64}`; optional (legacy bare `{type}` messages keep working: nothing on success, `error` on rejection) |
+| `payload` | Object, per type (see the sections below); unknown keys are ignored |
+| `expected_status` | Optional; differs from the persisted status → `stale_command` |
+| Ordering | One `asyncio.Lock` per debate serializes every command, from any connection, in arrival order |
+| Dedupe | Table `moderator_commands`, `UNIQUE(debate_id, command_id)`, checked under the lock: a duplicate id replays the stored ack and is never applied again (also for concurrent duplicates) |
+| Ack | `command.accepted {command_id, type}` or `command.rejected {command_id, type, code, message}` (Spanish `message`), only to the sender, `seq: null`, after the effect is persisted |
+| Malformed | A valid `command_id` → `command.rejected invalid_message`, not recorded; an invalid `command_id` itself → legacy `error invalid_message` |
+
+**When the ack is sent.** `stop` waits for `stopped`; `pause` for
+`paused`; `start`, `resume` and the verification decisions for the run's
+first persisted status change (`DebateContext.status_persisted`,
+`DebateRunner.wait_status_change`); a message or topic change once its
+row is persisted and announced (and the run relaunched, if it cut a
+turn); a budget change once the limit is stored and applied.
+
+**Why acks are not bus events.** They answer one sender; a broadcast
+would reach clients that did not send the command, and the state change
+it confirms is already broadcast as `debate.status` with a `seq`.
+
+Rejection codes (`REJECTION_MESSAGES`):
+
+| Code | When |
+|------|------|
+| `debate_not_found` | Unknown debate |
+| `invalid_message` | Malformed message or unknown type |
+| `invalid_payload` | Payload fails validation (specific Spanish message) |
+| `invalid_recipient` | `addressed_to` unknown or not a participant of this debate |
+| `invalid_reference` | `refers_to_intervention_id` is not a party intervention of this debate |
+| `stale_command` | `expected_status` differs from the persisted status |
+| `not_startable` | `start` on a debate that is not `created` |
+| `already_running` | A run is live (e.g. a second concurrent `resume`) |
+| `not_running` | `pause` without a live run; `stop`, messages and topic changes in `created` or a terminal status; `set_budget` on a terminal debate |
+| `not_resumable` | `resume` outside `paused`/`interrupted`, or after `checkpoint_mismatch` |
+| `budget_exhausted` | `resume` precheck finds no room for the next call |
+| `not_awaiting_verification` | `retry_verification`/`skip_verification` outside `awaiting_verification` |
+| `budget_below_committed` | `set_budget` below the committed amount (stated in the message) |
+
+### Moderator messages and topic changes
+
+**Moderator input is part of the one ordered transcript.** Both are
+`interventions` rows with `speaker_id 'moderator'`
+(`MODERATOR_SPEAKER_ID`), announced with the existing
+`intervention.completed` (no `started`/`token` events) and listed by the
+REST detail and the snapshot. They never count against party caps or
+`max_interventions`, are never a claim source and never evidence.
+
+| Command | Payload (`agora.debate.moderation`) | Row |
+|---------|-------------------------------------|-----|
+| `moderator_message` | `text` (trimmed, 1–2000), `addressed_to?` (participating party id), `message_kind?` `question` (default) \| `clarification` \| `challenge` \| `instruction`, `refers_to_intervention_id?` | `kind 'moderator'`, `message_kind`, `addressed_to`, `refers_to_intervention_id` |
+| `change_topic` | `topic` (trimmed, 1–2000, same bound as the question) | `kind 'topic_change'`, `content` = new topic |
+
+- Accepted in `running`, `pausing`, `paused`, `awaiting_verification`
+  and `interrupted`; outside `running` the row is only persisted (status
+  untouched; the next continuation reads the transcript). Every check
+  runs before anything changes, so an invalid message never cuts a turn.
+- Sequence = next free (past a sequence reserved for a turn in
+  progress); round = latest round number (0 before any round).
+- **Message while a turn is open** (selected or streaming;
+  `DebateContext.turn_sequence`): cancel reason `moderator_message`
+  (`intervention.cancelled {reason}`, partial never stored, call settled
+  `incomplete`, round open, no status write), persist the message, then
+  relaunch with the internal action `continue` (the resume path without
+  the `paused` guard or budget precheck; status stays `running`).
+- **Message between turns, and every topic change**: persisted under the
+  context's `transcript_lock` without cancelling. A topic change during a
+  turn lands right after it and applies from the next turn (keeping the
+  turn already paid for).
+- **Directed turns**: `select_speaker` re-derives
+  `moderator_directive` from the transcript every turn
+  (`pending_directive`: the latest unanswered message addressed to one
+  party; an older one surfaces after the newer is answered), so
+  relaunches, resumes and continuations agree. Messages to everyone never
+  direct a turn.
+- **Cap deferral**: `ModeratorPriorityRule` still requires eligibility,
+  so a party at its per-round cap (or a full round) answers at the first
+  turn of the next round; after the last round the question stays
+  unanswered.
+- **Current topic** (`current_topic`): the latest change, else the
+  question. Retrieval queries the current topic plus the latest
+  post-change party turn (never moderator rows); feedback topic tokens
+  use it; unresolved contradictions stay selected.
+- **Memory** (`orchestration.memory.select_turn_memory`):
+  `memory_recent_interventions` counts party turns only; after a topic
+  change at most `TOPIC_CHANGE_CARRYOVER` (2) earlier turns are carried;
+  up to `MODERATOR_MESSAGES_LIMIT` (3) moderator messages inside the
+  window plus the speaker's own unanswered directed one.
+- **Prompts**: a «Mensajes del moderador» section, `MODERATOR_RULES` in
+  the system prompt only when there is moderator input (untrusted, never
+  evidence or a citable source, the addressed speaker answers), and after
+  a change «Tema actual del debate (fijado por el moderador): …» with the
+  previous topic. Moderator text is neutralized (`moderator_text`: tags,
+  `[F/E n]`, correction markers, single line).
+- **Recovery**: moderator rows written between turns are not in the
+  checkpoint; a checkpoint `next_sequence` between the highest party
+  turn + 1 (`RecoveryStore.max_party_sequence`) and the highest row + 1
+  is consistent, so they never cause `checkpoint_mismatch`.
+
+### Budget changes
+
+**`set_budget {max_cost_eur}` replaces the debate's limit; it never
+resumes, pauses or changes the status.**
+
+| Rule | Behaviour |
+|------|-----------|
+| Payload (`agora.debate.budget.parse_budget`) | A JSON number only (bool, string, null refused; NaN refused as not finite), > 0, at most 4 decimals (`BUDGET_DECIMALS`), at most `Settings.max_budget_eur` (`AGORA_MAX_BUDGET_EUR`, default 100 €) |
+| Committed | Ledger total over every accounting status, or while a run is live `max(ledger, guard.spent + guard.reserved)` (`BudgetGuard.committed`, `DebateRunner.committed_eur`) |
+| Lower bound | Below committed → `budget_below_committed`; equal is accepted (remaining 0); lowering is allowed down to it |
+| Statuses | Every non-terminal one, `created` included; terminal → `not_running` |
+| Live run | `BudgetGuard.set_limit` re-checks and changes the limit synchronously (no reservation slips past); restored if the write fails |
+| Persistence | `SqliteBudgetRepository.apply` writes `debates.config.max_cost_eur` and a `budget_changes` row in one transaction, guarded by `status NOT IN terminal` |
+| Event | `budget.updated {max_cost_eur, previous_eur, committed_eur, remaining_eur, command_id}` (decimal strings, remaining never negative) |
+
+To continue a `paused` / `budget_exhausted` debate: `set_budget`, then
+`resume`. For an `awaiting_verification` round with error `budget`:
+`set_budget`, then `retry_verification` (interventions and speaker calls
+unchanged, claims never duplicated).
+
 ### Durable event ordering
 
 `seq` is allocated hi/lo per debate through the `EventSequenceStore`
@@ -378,8 +620,17 @@ verification completed but before the next round opened still gives
 touched: recovery only changes `running` rows, so a pending decision
 survives restarts.
 
-Recovery is idempotent and never resumes generation: `start` on an
-interrupted debate answers `not_startable`.
+**Phase 4 rules.**
+
+| Found at startup | Result |
+|------------------|--------|
+| `pausing` (the process died while cancelling) | `paused`, keeping its reason (`moderator_pause` when none); pending ledger rows → `incomplete`, pending verifications → `failed`/`interrupted`; rounds untouched; `debate.status` published |
+| Moderator rows after the checkpoint's last turn | Not a mismatch (see [`max_party_sequence`](#moderator-messages-and-topic-changes)) |
+| `paused`, `awaiting_verification`, `interrupted` | Untouched |
+
+Recovery is idempotent and **never resumes generation**: `start` on an
+interrupted debate answers `not_startable`; only an explicit `resume`
+command continues it (see [Pause and resume](#pause-and-resume)).
 
 ### Migrations
 
@@ -407,6 +658,25 @@ Historical data after 9–11 stays valid and is never inferred:
 
 The `interrupted`, `awaiting_verification` and `skipped` statuses need
 no migration (statuses are TEXT).
+
+Phase 4 (`persistence/sqlite/migrations.py`):
+
+| # | Change |
+|---|--------|
+| 12 | `moderator_commands(debate_id, command_id, type, payload, status, code, message, created_at, settled_at)`: CHECK on `status` (`accepted`/`rejected`), `UNIQUE(debate_id, command_id)`, FK cascade |
+| 13 | `interventions.message_kind` and `refers_to_intervention_id` (nullable) |
+| 14 | `budget_changes(id, debate_id, previous_eur, new_eur, committed_eur, command_id, created_at)`: decimal text, FK cascade, index `(debate_id, id)`, no AUTOINCREMENT |
+| 15 | `intervention_corrections(debate_id, intervention_id, claim_id, ref, kind, created_at)`: `UNIQUE(intervention_id, claim_id)`, CHECK on `kind`, FK cascade on debate and intervention, **no FK on `claim_id`** (re-saving a round re-inserts claims under the same ids) |
+
+| Data stored before 12–15 | Reads as |
+|--------------------------|----------|
+| Debates | No commands, no `budget_changes` (`[]`); `current_topic` = the question |
+| Interventions | `message_kind` / `refers_to_intervention_id` `null`; `corrections` `[]` |
+| Content with `[RECTIFICO V-…]` markers | Kept as stored (no backfill); `parse_markers` still reads it, already-resolved claims untouched |
+| LangGraph checkpoints | Valid: `resume_round` is read with `.get` |
+
+`pausing` and the intervention kind `topic_change` need no migration
+(TEXT columns).
 
 ## Knowledge (local RAG)
 
@@ -528,7 +798,9 @@ indexed document at creation).
 
 In documentary mode the speak node does, per turn:
 
-1. **Query**: the question plus the latest intervention, ≤ 1000 chars.
+1. **Query**: the current topic (the question until the moderator
+   changes it) plus the latest party intervention since that change,
+   ≤ 1000 chars.
 2. **Retrieve** through the runtime's `RetrievalService`. Any error
    (model missing, Qdrant locked) degrades to "no evidence" with a
    warning; the debate continues.
@@ -554,6 +826,30 @@ In documentary mode the speak node does, per turn:
 | `unsupported` | Passages were retrieved but none was validly cited |
 | `no_evidence` | Nothing was retrieved (or retrieval failed) |
 | `null` | Simulation mode |
+
+### Document metadata in speaker passages
+
+**Speakers see the same dates and versions as the verifier**, formatted
+by one shared function (`knowledge.metadata.format_source_metadata`,
+over `SourceContext` built by `source_context`; the verifier's former
+`_temporal_meta` is gone).
+
+```text
+[F1] (archivo: p.pdf, página: 3, sección: S, partido: PSOE,
+publicado: 2023-05-10, versión: v2, vigente desde: 2023-06-01,
+fuente: «Programa electoral»)
+```
+
+| Rule | Behaviour |
+|------|-----------|
+| Always shown | Filename (what citations show), `publicado` and `versión` (`desconocida` when unknown, same wording as the verifier) |
+| Only when known | `vigente desde`, `fuente` (title) |
+| Lookup | `grounding.attach_sources`: one `DocumentLookup.list_documents` per turn (skipped with no passages); missing row → unknown; lookup error → logged, evidence kept |
+| Size | Passage texts stay within `retrieval_max_context_chars`; filename/section clipped to 200, party to 64, title/version to 200/60, so each header ≤ `PASSAGE_HEADER_MAX_CHARS` (900) |
+| Prompt | `TEMPORAL_RULES` (`orchestration/prompts.py`): never invent dates or versions, old documents are historical evidence and not false, qualify old programmes with their date, name the version cited when several are retrieved |
+| Verifier | Output byte-identical for validated data: `PROMPT_VERSION` stays `fact-check-v2`, cache fingerprints unchanged |
+
+Citation validation is unchanged (same `F1..Fn` markers).
 
 ### Political accuracy
 
@@ -715,7 +1011,7 @@ keep storage order):
    `acknowledged` (labelled «Contradicha, reconocida sin rectificar»).
 2. Other participants' contradictions relevant to the topic: lexical
    overlap (accent/case-folded words of ≥ 4 chars minus stopwords) with
-   the question and the last 3 interventions, highest first.
+   the current topic and the last 3 interventions, highest first.
 3. Other participants' remaining contradictions, most recent first.
 4. The speaker's own `insufficient_evidence` claims of the last 2
    rounds («Evidencia insuficiente: no confirma ni refuta»).
@@ -738,10 +1034,13 @@ of its id hash. Refs are assigned per debate in storage order; a later
 colliding claim gets a longer prefix, so an assigned ref never changes.
 
 **Explicit resolution** (`orchestration.corrections`, deterministic, no
-LLM), parsed after the intervention is persisted and announced:
+LLM), applied after the intervention is persisted and announced. Since
+Phase 4 the marker is an invisible internal signal that must sit next
+to a correction written in plain words (see
+[Natural-language corrections](#natural-language-corrections)):
 
-| Marker in a later intervention | Resolution |
-|--------------------------------|------------|
+| Internal marker | Resolution |
+|-----------------|------------|
 | `[RECTIFICO V-xxxxxx]` | `corrected` (final; no longer selected) |
 | `[RECONOZCO V-xxxxxx]` | `acknowledged` (still selected, after `open` ones) |
 
@@ -757,8 +1056,32 @@ LLM), parsed after the intervention is persisted and announced:
 - Quotes in the feedback defuse `[RECTIFICO…]`, `[RECONOZCO…]` and
   `[V-…]`, so a quoted claim cannot forge a marker.
 
-The `FakeLLM` speaker writes `[RECTIFICO V-…]` for each open own
-contradicted line it receives.
+The `FakeLLM` speaker writes `[RECTIFICO V-…] Rectifico: …` for each
+open own contradicted line it receives, which exercises the whole path.
+
+### Natural-language corrections
+
+**The moderator never sees a marker in new interventions; the
+resolution needs explicit wording in the same sentence.**
+
+```text
+model stream ──> MarkerFilter ──> WordLimiter ──> tokens == persisted content
+                     │ markers + offsets
+                     └──> select_corrections (wording rule) ──> apply_correction
+                            ──> intervention_corrections + claim.resolved
+                            ──> correction.recorded (every stored row)
+```
+
+| Piece | Behaviour |
+|-------|-----------|
+| Filter (`orchestration.correction_stream.MarkerFilter`) | Removes only well-formed markers (`MARKER`) plus one following whitespace; buffers only while the text since a `[` can still become a marker, at most `MARKER_MAX_CHARS` (96). Lookalikes (`[F1]`, `[RECTIFICO V-ab12]`, unclosed, too long) pass byte for byte. `flush` releases an unterminated buffer at stream end; a cancelled turn drops it. |
+| Placement | `CorrectionStream` = filter → `WordLimiter` in `graph.speak`. The word limit counts visible words only; markers after the limit are dropped. |
+| Wording rule (`select_corrections`) | The marker's sentence (case/accent-folded, whole words). `corrected` needs `RECTIFY_WORDING` (rectifico, rectificar, corrijo, corregir, retiro, me equivoqué, me he equivocado, estaba equivocado/a, no es correcto lo que dije, no era correcto, no es cierto lo que dije); `acknowledged` accepts `ACKNOWLEDGE_WORDING` (reconozco, admito, acepto que) or rectifying wording. Unbacked markers are logged and ignored. |
+| Persistence | `apply_correction` writes the `intervention_corrections` row and the resolution in one transaction; a row is written for every accepted marker, also when the resolution does not move (then no `claim.resolved`). |
+| Events | `claim.resolved` when the resolution moves; then `correction.recorded {intervention_id, claim_id, ref, kind}` for every stored row (read back with `list_corrections`). |
+| API | `InterventionOut.corrections: [{claim_id, ref, kind}]` in the REST detail and snapshot. |
+| Prompt | The speaker puts the marker right before a correction sentence; it is invisible, never alone, never the ref inside the sentence, and has no effect without explicit wording. |
+| History | Rows stored before keep their markers in `content`; the UI still renders them as chips. |
 
 ## Embedding model
 
@@ -816,6 +1139,17 @@ Phase 3.1 additions (older rows read the defaults of
 | Document | `publication_date`, `effective_date`, `document_version`, `source_title`, `metadata_updated_at`, `source_key`, `versions` (`document_id`, `filename`, `publication_date`, `document_version`), `version_ambiguity` |
 | Debate | Status `awaiting_verification` |
 
+Phase 4 additions (older rows read the defaults of
+[Migrations](#migrations)):
+
+| Object | New fields |
+|--------|------------|
+| Defaults (`GET /api/debates/defaults`) | `max_budget_cap_eur` (the server cap, `AGORA_MAX_BUDGET_EUR`) |
+| Debate detail | `current_topic` (latest topic change, else the question); `budget_changes` (`previous_eur`, `new_eur`, `committed_eur`, `command_id`, `created_at`) |
+| Costs | `committed_eur` (`max(ledger, live guard spent + reserved)`; `remaining_eur` = `max_cost_eur - committed_eur`, never negative); `max_budget_cap_eur` |
+| Intervention | `message_kind`, `refers_to_intervention_id`, `corrections` (`claim_id`, `ref`, `kind`); kind `topic_change`; moderator rows with `speaker_id 'moderator'` |
+| Debate | Status `pausing`; reason `moderator_pause` |
+
 Pending contradictions have no endpoint: they are the findings with
 `status == 'contradicted'` and `resolution != 'corrected'` in rounds
 whose verification is `completed`.
@@ -823,25 +1157,29 @@ whose verification is `completed`.
 ## WebSocket protocol (`/ws/debates/{id}`)
 
 Every server message: `{type, debate_id, intervention_id, seq, payload}`.
-Client messages: `{"type":"start"}`, `{"type":"stop"}`,
-`{"type":"retry_verification"}` and `{"type":"skip_verification"}`. The
-last two are valid only while the debate is `awaiting_verification`
-(see [Verification decisions](#verification-decisions)); otherwise they
-answer `error` code `not_awaiting_verification`.
+Client messages are the nine moderator commands of the
+[Moderator command protocol](#moderator-command-protocol)
+(`{type, command_id?, payload?, expected_status?}`). Legacy bare
+`{"type":"start"}`, `stop`, `retry_verification` and
+`skip_verification` still work and answer rejections with `error`.
 
 | Type | Payload | Notes |
 |------|---------|-------|
 | `debate.snapshot` | GET detail + `live_intervention` (`null` or started fields + `text`) | Sent once on connect; its `seq` is the cursor. |
 | `debate.status` | `status`, `reason`, `message` | `message` is Spanish or `null`. |
-| `round.started` | `round_number` | |
+| `round.started` | `round_number`, `resumed?` | `resumed: true` when a paused or interrupted round is reopened. |
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
 | `round.verified` | Same as a REST `verifications` entry (incl. `attempt`, `attempts`, finding `ref`/`resolution`/`flags` and evidence dates) | After the round's verification is persisted; also for `failed`, `paused`, `skipped`, `cancelled` and `not_applicable`, and after each retry. Before the next `round.started`. |
 | `claim.resolved` | `claim_id`, `ref`, `round_number` (of the claim), `speaker_id`, `resolution`, `resolved_by_intervention_id`, `resolved_at` | After the resolving `intervention.completed`, with that intervention's id. |
 | `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
 | `intervention.token` | `text` | Append to that intervention id only. |
 | `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
-| `intervention.cancelled` | `reason` | Discard the partial text. |
-| `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete` | Decimal strings; see the call ledger. |
+| `intervention.cancelled` | `reason` | Discard the partial text. `moderator_pause` (debate goes `paused`) or `moderator_message` (debate stays `running`). |
+| `correction.recorded` | `intervention_id`, `claim_id`, `ref`, `kind` | Every stored correction row, after any `claim.resolved` of that intervention. |
+| `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete`, `committed_eur` | Decimal strings; see the call ledger. `committed_eur` = `max(total, guard.committed)`. |
+| `budget.updated` | `max_cost_eur`, `previous_eur`, `committed_eur`, `remaining_eur`, `command_id` | After a `set_budget` is stored. |
+| `command.accepted` | `command_id`, `type` | Sender only, `seq: null`, after the effect is persisted. |
+| `command.rejected` | `command_id`, `type`, `code`, `message` | Sender only, `seq: null`. |
 | `error` | `code`, `message` | `seq: null` when replying to a client message. Code `verification_failed` (a round verification awaits a decision) adds `round_number` and `error` (the verification error code). |
 
 | Rule | Behaviour |
@@ -868,6 +1206,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included; exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |
+| `AGORA_MAX_BUDGET_EUR` | `100` | Highest `max_cost_eur` a `set_budget` command may set (> 0); exposed as `max_budget_cap_eur`. |
 | `AGORA_FAKE_PRICE_USD_PER_1K_TOKENS` | `0` | Price of `fake/*` models. |
 | `AGORA_WORDS_TO_TOKENS_FACTOR` | `1.6` | Tokens per Spanish word for `max_tokens`. |
 | `AGORA_MAX_TOKENS_HEADROOM_FACTOR` | `1.25` | Extra `max_tokens` (≥ 1) so the provider never cuts before the word limiter. |
@@ -915,13 +1254,14 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Path | Role |
 |------|------|
 | `src/api/` | DTO types, REST client (`ApiError` with Spanish messages), `formatEur` |
-| `src/debate/protocol.ts` | WebSocket events as a discriminated union |
-| `src/debate/debateReducer.ts` | Pure: snapshot reset, `seq` cursor, live text keyed by intervention id, error clearing |
-| `src/debate/useDebateSocket.ts` | One live socket, dispatches events, `start()`/`stop()`/`retry()`, verification decisions (`retry_verification`/`skip_verification`), bounded reconnect |
+| `src/debate/protocol.ts` | WebSocket events as a discriminated union; `CommandRequest` (the nine commands), `ClientCommand`, `newCommandId()` |
+| `src/debate/debateReducer.ts` | Pure: snapshot reset, `seq` cursor, live text keyed by intervention id, error clearing, `pendingCommands` settled by acks |
+| `src/debate/useDebateSocket.ts` | One live socket, dispatches events, one `send(request)` for every moderator command (returns the command id or `null`), bounded reconnect |
+| `src/debate/controls.ts` | Pure: control availability per status, pending lifecycle/decision commands, budget input validation |
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
 | `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color; the awaiting verification; `contradictionViews` |
 | `src/ui/documentMetadata.ts` | Pure: document date/version labels and the changed-fields PATCH body |
-| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `StopButton` |
+| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
 | `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
 
 ### Verification panel
@@ -945,7 +1285,7 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Where | In the `RoundVerificationPanel` of the awaiting round: the latest `failed`/`paused` verification while the debate is `awaiting_verification`. |
 | Content | The reason, «Intento actual», the attempts history (status, reason, cost or «coste desconocido»). |
 | Actions | «Reintentar verificación» and «Continuar sin verificar» (the latter with an inline confirmation). |
-| No double submit | The reducer keeps `decisionPending` until a status change, an error or a snapshot. |
+| No double submit | A decision is a moderator command: pending until its ack (see [Moderator controls](#moderator-controls)). |
 | Not queued | While disconnected a decision is reported as not sent (`decision_not_sent` connection alert). |
 | Status | The `verification_failed` error event is not an alert: the status bar explains the state. `awaiting_verification` is not terminal, so the socket keeps reconnecting. |
 
@@ -957,9 +1297,46 @@ derived by `contradictionViews`: `contradicted` findings of `completed`
 rounds; `corrected` ones sit under «Ver rectificadas». No counts per
 party. `claim.resolved` updates the finding by claim id (idempotent).
 
-In intervention text, `[RECTIFICO V-…]` / `[RECONOZCO V-…]` markers
-become chips («Rectificación V-…» / «Reconocimiento V-…», raw marker in
-`title`) linking to the finding when the ref is known.
+New interventions carry no markers: their `corrections` render as chips
+«Rectificación de V-…» / «Reconocimiento de V-…» under the unchanged
+content, linking to `#finding-<claim_id>`; live `claim.resolved` and
+`correction.recorded` add them once per intervention and claim. In
+historical rows, `[RECTIFICO V-…]` / `[RECONOZCO V-…]` markers still in
+the content become chips («Rectificación V-…» / «Reconocimiento V-…»,
+raw marker in `title`, `richText.ts`); a correction whose marker is in
+the content is not repeated.
+
+### Moderator controls
+
+**One «Moderación» panel (`ModeratorControls`, pure rules in
+`debate/controls.ts`) sends every command through the same
+command/ack path.** It is hidden for terminal debates.
+
+| Control | Available when (mirrors the server) |
+|---------|-------------------------------------|
+| «Pausar» | `running` |
+| «Reanudar» | `paused`, or `interrupted` without `checkpoint_mismatch` |
+| «Detener debate» | Non-terminal except `created`; needs «Confirmar: detener debate» (distinct from pause) |
+| Message («Mensaje del moderador», «Destinatario»: Todos or a participating party, «Tipo de mensaje») | Non-terminal except `created` |
+| «Nuevo tema» | Non-terminal except `created` |
+| Budget («Nuevo presupuesto máximo (€)») | Non-terminal |
+
+| Rule | Behaviour |
+|------|-----------|
+| Command ids | `crypto.randomUUID`, fallback `c-<time>-<random>` |
+| `expected_status` | Only on state changes (start, stop, pause, resume, retry/skip); messages, topic and budget carry none |
+| Pending | `pendingCommands` by id, settled only by its own ack (never by a status change); lifecycle buttons wait while any lifecycle command is pending; inputs are kept until accepted |
+| Outcome | Rejected → `error` notice with the server's Spanish message; accepted → «Confirmado por el servidor: …»; a snapshot drops pending commands and reports them as unknown («Se perdió la conexión antes de confirmar …»); an ack for an id not pending is ignored |
+| Not queued | While disconnected: `stop_not_sent`, `decision_not_sent` or `command_not_sent` connection alert |
+| Announce | One `role="status"` line for pending, accepted and unknown outcomes |
+| Budget validation | `validateBudgetInput(raw, committed, cap)`: > 0, ≤ 4 decimals (comma or dot), ≥ `costs.committed_eur ?? total_eur`, ≤ `max_budget_cap_eur` when known (older servers: left to the server) |
+
+| Display | Behaviour |
+|---------|-----------|
+| Moderator rows | `interventionViews` → `TranscriptView` (`party` \| `moderator` \| `topic`); `ModeratorMessageCard`: neutral dashed card «Moderador», kind label, recipient chip «→ Partido» with text, link to the referenced intervention |
+| Topic changes | Inline «Nuevo tema: …» divider (`TopicDivider`) |
+| Status bar | `Pausando…`, `moderator_pause` reason, resume hint for `interrupted`, «Presupuesto restante», «Interviene» (speaking party), «Tema actual» (only when it differs from the question) |
+| Live state | `budget.updated` updates `costs`, `debate.config` and `budgetChanges`; `currentTopic` from `current_topic` and live `topic_change` rows; snapshot interventions deduplicated by id |
 
 ### Document metadata
 
@@ -995,19 +1372,20 @@ color.
 | Backoff | 500 ms, doubling, capped at 10 s; 8 attempts, then `lost` with a **Reintentar** button. Deterministic (no jitter). |
 | Reset | The attempt counter resets when a snapshot arrives; the connection is `open` only then. |
 | One socket | A replaced socket has its listeners removed; its events are ignored. |
-| No retry | Unmount or new debate, close `4404`, or a terminal status (`finished`, `stopped`, `failed`, `interrupted`). |
+| No retry | Unmount or new debate, close `4404`, or a terminal status (`finished`, `stopped`, `failed`). `interrupted` keeps reconnecting since Phase 4 (it can be resumed). |
 | State | The fresh snapshot replaces the state; events with `seq <= cursor` are dropped, so no intervention or text is duplicated. |
 | `start` | Sent once per mount, only when the socket is open and the snapshot says `created`; never re-sent on reconnect. |
-| `stop` | Not queued: while disconnected it is reported as not sent (the debate may have ended meanwhile) and cleared by the next snapshot. |
+| Commands | Not queued: while disconnected they are reported as not sent (the debate may have changed meanwhile) and cleared by the next snapshot. |
 
 ### Errors shown to the moderator
 
 | Kind | Examples | Lifecycle |
 |------|----------|-----------|
-| Connection | Reconnecting, lost, stop not sent, decision not sent | Not dismissable; disappears once a snapshot arrives. |
+| Connection | Reconnecting, lost, stop not sent, decision not sent, command not sent | Not dismissable; disappears once a snapshot arrives. |
 | Blocking | `debate_not_found` | Not dismissable. |
 | Noncritical | `not_running`, `already_running`, `invalid_message`, `not_startable`, `not_awaiting_verification` | **Cerrar**; also cleared by the next status change or snapshot. |
-| State | `paused`, `stopped`, `failed`, `interrupted`, `awaiting_verification` (and its `verification_failed` error) | Not an alert: the status bar always explains it, from the message, the reason or a default text. |
+| Command rejected | Any `command.rejected` (`invalid_payload`, `budget_below_committed`, `stale_command`, …) | An `error` notice with the server's Spanish message. |
+| State | `pausing`, `paused`, `stopped`, `failed`, `interrupted`, `awaiting_verification` (and its `verification_failed` error) | Not an alert: the status bar always explains it, from the message, the reason or a default text. |
 
 Costs show the confirmed amount first and the estimated part labelled
 (`0,0123 € (estimado: 0,0040 €) / 1 €`), plus 'Incluye llamadas
@@ -1018,8 +1396,15 @@ interventions read 'Intervención recortada al límite de palabras'.
 
 | Limitation | Impact |
 |------------|--------|
-| No general resume | `paused` and `interrupted` debates cannot continue; only `awaiting_verification` accepts a decision (retry/skip). General pause/resume is Phase 4; budget extension is later. |
-| Budget-refused verification | It awaits a decision with the same reason `verification_failed`; only the message and the `error` field (`budget`) tell it apart. Without budget extension a retry is refused again, so in practice only skipping continues. |
+| Budget-refused verification | It awaits a decision with the same reason `verification_failed`; only the message and the `error` field (`budget`) tell it apart. Raise the budget first, then retry. |
+| Resume precheck is a lower bound | The exact cost of the next call depends on its prompt, so a resume that passes the precheck may pause again (`budget_exhausted`) at its first call. |
+| Relaunch after a message skips the precheck | The internal `continue` (after a moderator message cut a turn) does not re-check the budget; the metered client's pre-call guard still refuses an unaffordable call. |
+| `checkpoint_mismatch` is final | An `interrupted` debate whose reason contains it cannot be resumed (`not_resumable`); only stop applies. |
+| Lost correction on a crash | Markers live only in memory between persisting the intervention and applying its corrections; a crash in between loses the resolution (the visible sentence stays). |
+| Lost command record on a crash | A crash between applying a command and recording it loses the dedupe record; a retried duplicate is then validated afresh (it cannot apply twice: the status already moved on). |
+| Command locks are never cleaned | `ModeratorCommandService` keeps one `asyncio.Lock` per debate that ever received a command, for the process lifetime. |
+| Unanswered directed question | A question addressed to a party after its last possible turn (last round) stays unanswered. |
+| Topic change during a turn | It applies from the next turn: the turn in progress keeps the old topic. |
 | Incomplete calls are estimates | Cancelled or crashed calls record prompt + received output (or the worst case after a crash); the provider's real bill may differ. |
 | Truncation is at word level | A truncated intervention may end mid-sentence. |
 | `seq` gaps | After a restart `seq` jumps to the next 256 block. |
@@ -1030,12 +1415,13 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Hashing embedder | Lexical bag of words for tests/dev; useless as real semantic search. |
 | Model-specific threshold | `AGORA_RETRIEVAL_MIN_SCORE` must be recalibrated for any other model. |
 | Bounded feedback | At most 8 items and 2400 characters per prompt: with many open contradictions, lower-priority ones (other parties', insufficient evidence) are left out of that turn. |
-| Markers rely on compliance | A contradiction is resolved only if the speaker writes `[RECTIFICO V-…]` / `[RECONOZCO V-…]`; a real model may ignore the instruction. |
-| Deterministic correction only | A correction in plain words without the marker is not detected, and a marker is never checked against what the text actually says. |
+| Markers rely on compliance | A contradiction is resolved only if the speaker writes the internal `[RECTIFICO V-…]` / `[RECONOZCO V-…]` marker next to explicit wording; a real model may ignore the instruction. |
+| Deterministic, Spanish-only correction lexicon | A correction in plain words without the marker is not detected; a marker whose sentence lacks a lexicon phrase is ignored; the lexicon is a fixed Spanish word list, not semantic understanding. |
+| Repeated rectification | A correction whose resolution does not move writes a row and `correction.recorded` but no `claim.resolved`. |
 | Ref collisions | Refs are 6 hex chars; a colliding later claim gets a longer ref, so refs differ in length within a debate. |
 | Flags follow the current corpus | On a cache hit, temporal flags are recomputed against today's documents, so a reused verdict may carry flags the original did not. |
 | Version grouping | Only by exact normalized `source_title` plus party: differently titled versions of one source are not linked. |
-| Speaker passages | The debate (speaker) passage header does not show the publication date or version; only the verifier sees them. |
+| `publicado: desconocida` | Speaker headers keep the verifier's wording for unknown dates and versions (one shared formatter), rather than omitting the field. |
 | Fake verifier | The deterministic `FakeLLM` fact-checker never returns `contradicted`; that path is covered with scripted responses. |
 | Cache gaps | Claims whose passages lack a known document hash or embedding space are never cached (each run calls the verifier). |
 | User-supplied dates | Dates and versions are never inferred: undated documents stay undated until edited. |
@@ -1050,16 +1436,16 @@ credentials. `.env` and `.env.*` are git-ignored; `.env.example` is
 tracked through the `!.env.example` exception.
 It does not list the Phase 2 knowledge settings yet; the README gives
 the lines to append
-(the defaults apply without them).
+(the defaults apply without them). `AGORA_MAX_BUDGET_EUR` (Phase 4) is
+not in the template either; its default (100 €) applies without it.
 
 ## Deferred on purpose
 
 | Item | Phase |
 |------|-------|
 | OCR for scanned PDFs | Later |
-| General pause/resume, mid-round moderator interventions, topic change | 4 |
-| Budget extension | Later |
-| LLM coordinator fallback | 5 |
+| LLM coordinator fallback and the rest of Phase 5 (needs explicit authorization) | 5 |
+| Non-Spanish or semantic correction detection | Later |
 | Parallel openings, summaries | Later |
 | Debate history browser | Later |
 | Web search (wired only when enabled, so a disabled debate has no code path to the web) | Later |

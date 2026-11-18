@@ -62,9 +62,13 @@ inference is always local on the CPU.
 
 **From the UI:** open `http://localhost:5173`, write a question, select at
 least two parties, adjust the limits if needed and press **Crear debate**.
-The debate starts automatically; **Detener debate** stops it. If the
-backend restarts, the page reconnects on its own (press **Reintentar** if
-it gives up); a debate cut by a crash shows as **Interrumpido**.
+The debate starts automatically. The **Moderación** panel pauses and
+resumes it (**Pausar** / **Reanudar**), stops it for good (**Detener
+debate**, then confirm), sends a message to every party or a question to
+one, changes the topic and raises the budget. Every action waits for the
+server's confirmation. If the backend restarts, the page reconnects on
+its own (press **Reintentar** if it gives up); a debate cut by a crash
+shows as **Interrumpido** and can be resumed explicitly.
 
 **Without the UI:**
 
@@ -86,7 +90,23 @@ websocat ws://localhost:8000/ws/debates/<debate-id>
 The socket first sends a `debate.snapshot`, then `round.*`,
 `intervention.*`, `cost.updated` and `debate.status` events until the
 status is `finished`. Send `{"type": "stop"}` to stop it. Debates left
-`running` by a crash become `interrupted` at the next startup.
+`running` by a crash become `interrupted` at the next startup; they are
+never resumed automatically.
+
+Moderator commands (one JSON object per line) may carry a `command_id`
+and get a `command.accepted` / `command.rejected` reply (see
+`docs/architecture.md`, "Moderator command protocol"):
+
+```json
+{"type": "pause", "command_id": "c-1"}
+{"type": "resume", "command_id": "c-2"}
+{"type": "moderator_message", "command_id": "c-3", "payload": {"text": "¿Cómo se financia?", "addressed_to": "<party-id>"}}
+{"type": "change_topic", "command_id": "c-4", "payload": {"topic": "Vivienda"}}
+{"type": "set_budget", "command_id": "c-5", "payload": {"max_cost_eur": 2.5}}
+```
+
+The highest budget a command may set is `AGORA_MAX_BUDGET_EUR`
+(default `100`).
 
 ## Run a documentary debate
 
