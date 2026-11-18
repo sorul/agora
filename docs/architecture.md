@@ -1,6 +1,6 @@
-# Agora architecture (Phase 2)
+# Agora architecture (Phase 2.1)
 
-Agora is a local, multi-agent platform where fictional spokespeople of
+Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
 debate: 2+ fictional participants, deterministic dynamic turns, token
 streaming over WebSocket, SQLite persistence, a stop control and a
@@ -24,6 +24,14 @@ Phase 2 grounds debates in a local document corpus:
 | Retrieval and the score threshold | [Retrieval](#retrieval) |
 | Documentary speak node and citation validation | [Grounded debates](#grounded-debates) |
 | Embedding model choice and resources | [Embedding model](#embedding-model) |
+
+Phase 2.1 switches to seven real Spanish parties:
+
+| Feature | Where to read |
+|---------|---------------|
+| Catalog, colors, migration 7, handles | [Personas catalog](#personas-catalog) |
+| Political-accuracy prompt rules | [Political accuracy](#political-accuracy) |
+| Colors and contrast in the UI | [Party identity in the UI](#party-identity-in-the-ui) |
 
 ## Quick path
 
@@ -65,7 +73,7 @@ The backend uses a screaming layout: top-level packages name features.
 | Package | Role | Kind |
 |---------|------|------|
 | `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors | Domain + port |
-| `agora.personas` | `Party`, `Spokesperson`, `Participant`; fictional fixtures + idempotent seeding | Domain |
+| `agora.personas` | `Party` (with `color`), `Spokesperson`, `Participant`; real and fictional catalogs + idempotent seeding | Domain |
 | `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
 | `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
 | `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator and `@ACRONYM` mention parsing | Application |
@@ -141,6 +149,29 @@ twice.
 
 Streamed text always equals persisted text. `FakeLLM(chunk_chars=n)`
 emits fixed-size deltas that split words, for tests.
+
+## Personas catalog
+
+Two catalogs ship in `agora/personas/fixtures/`: `real_parties.json`
+(production) and `fictional_parties.json` (test data).
+`AGORA_PERSONA_CATALOG` (`real` default) picks the one seeded at startup
+and listed by `GET /api/parties`, in file order (`catalog_order`).
+
+| Rule | Behaviour |
+|------|-----------|
+| Validation | Unique party ids, handles and spokesperson ids; `color` required as `#RRGGBB`. |
+| Seeding | Upsert only. Parties of the other catalog are never deleted, so historical debates keep their participants. |
+| Active catalog | New debates and document uploads accept only active-catalog parties: `Partido no disponible en el catálogo activo: <id>` (stored, other catalog) or `Partido desconocido: <id>` (422). |
+| Spokesperson | `portavoz-<party_id>`, `display_name` = party name, a form-only communication style (structure, tone), optional `model`. |
+| Description | Neutral; the catalog never carries ideology or positions. |
+| Color | Application-defined, not official branding. Legacy rows without one get the neutral `#6B7280` in the API. |
+
+Mention handles are the party `acronym`, `^[A-Z][A-Z0-9]{1,9}$`:
+`PSOE`, `PP`, `PODEMOS`, `FA`, `VOX`, `SALF`, `D21`. Mentions match
+`(?<![\w@])@HANDLE(?!\w)`: case-sensitive whole tokens, so `@PP` never
+matches inside `@PPX` or `correo@PP`.
+
+Adding a party is adding one JSON entry; nothing else names a party.
 
 ## Turn coordinator
 
@@ -243,6 +274,7 @@ generation: `start` on an interrupted debate answers `not_startable`.
 | 4 | `interventions.truncated` (default 0) |
 | 5 | `debate_event_sequences` table and `interventions.event_seq` (nullable) |
 | 6 | `documents`, `intervention_citations`, `retrieval_logs` tables; `interventions.evidence_status` and `invalid_citation_markers` |
+| 7 | `parties.color` (nullable: legacy rows fall back to `#6B7280`) and `parties.catalog_order` (default 0) |
 
 The `interrupted` status needs no migration (status is TEXT).
 
@@ -361,6 +393,23 @@ In documentary mode the speak node does, per turn:
 | `no_evidence` | Nothing was retrieved (or retrieval failed) |
 | `null` | Simulation mode |
 
+### Political accuracy
+
+Both modes tell the model it is a **simulated** spokesperson, never a
+real politician or an official representative, and forbid inventing
+party positions.
+
+| Mode | Prompt rules |
+|------|--------------|
+| `simulation` | No documented positions exist: every policy stance is a `[hipotético]` argument, never asserted as the party's official position. |
+| `documentary` | Passages show their party (or «sin partido»). A party's position may be stated only with a citation to a passage of *that* party; other parties' passages may be cited as theirs. When no passage of the speaker's party was retrieved, the turn adds «No consta documentación de <partido> sobre este punto». Absence of evidence ≠ having no position; `[hipotético]` arguments stay apart from documented positions. |
+
+Only the explicit `party_id` upload field associates a document with a
+party; filenames are never used. `FakeLLM` follows the same rules: its
+bodies are `[hipotético]`, it never claims an official programme, and it
+says «No consta documentación de mi partido sobre este punto» when no
+passage of its party is listed.
+
 ## Embedding model
 
 **`intfloat/multilingual-e5-small`**, chosen because it is:
@@ -384,7 +433,7 @@ In documentary mode the speak node does, per turn:
 | Method | Path | Result |
 |--------|------|--------|
 | `GET` | `/api/health` | `{"status":"ok"}` |
-| `GET` | `/api/parties` | Parties with their fictional spokesperson |
+| `GET` | `/api/parties` | Active-catalog parties in order, with `color` and their simulated spokesperson |
 | `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes` |
 | `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, web search enabled, or documentary mode without an indexed document |
 | `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
@@ -428,6 +477,7 @@ All settings are environment variables (or `.env`, never committed).
 |----------|---------|---------|
 | `AGORA_DATA_DIR` | `data` | Holds `agora.db` (app) and `checkpoints.db` (LangGraph). |
 | `AGORA_LOG_LEVEL` | `INFO` | Logging level. |
+| `AGORA_PERSONA_CATALOG` | `real` | Catalog seeded and offered: `real` or `fictional` (test data). |
 | `AGORA_LLM_BACKEND` | `fake` | `fake` (no keys, no network) or `litellm`. |
 | `AGORA_DEFAULT_MODEL` | `fake/debate` | Model when a spokesperson has no override. |
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
@@ -464,8 +514,9 @@ Debate limits (`DebateConfig`, per debate): `rounds` 3,
 
 | Rule | Behaviour |
 |------|-----------|
-| Participants | Fictional parties and spokespeople only (`is_fictional`); no real names or real positions. |
-| Simulation | `grounding_mode = simulation`: no documents, no citations; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
+| Participants | Real parties with simulated spokespeople named after the party; never a real politician. Historical debates may show fictional parties (`is_fictional`). |
+| Positions | Never invented: only documents associated with the party back its position (see [Political accuracy](#political-accuracy)). |
+| Simulation | `grounding_mode = simulation`: no documents, no citations, stances labelled `[hipotético]`; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
 | Documentary | Only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status instead of "Declaración simulada". |
 | No fact-check | Party programs show declared positions, not proven effects; nothing is independently verified (Phase 3). |
 | Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
@@ -484,6 +535,22 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
 | `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios), `DebateStatusBar`, `InterventionList`, `InterventionCard` (evidence badge, `[sin verificar]` marks), `CitationList` (on-demand passages), `DocumentUploadForm`, `DocumentList`, `StopButton` |
 | `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
+
+### Party identity in the UI
+
+Colors come only from `Party.color`; no component names a party or a
+color.
+
+| Piece | Behaviour |
+|-------|-----------|
+| `src/ui/partyColor.ts` | Validates `#RRGGBB` (else `#6B7280`), computes WCAG relative luminance and picks black or white text, whichever contrasts more. Every catalog color reaches ≥ 4.5:1 (lowest: PSOE 4.88, neutral 4.83). |
+| CSS custom properties | `partyColorVars` sets `--party-color` / `--party-text`; `.party-badge`, `.mention`, `.party-swatch`, `.party-option` and the card accent read them. |
+| Never color alone | Every color sits next to the party name or `@HANDLE`; selection uses a checkbox plus a «Turno N» text. |
+| Selector | All active parties in catalog order: swatch, name, `@HANDLE`; the spokesperson name only when it differs from the party (fictional). |
+| Card | Party name as heading, `@HANDLE` badge, colored accent border; a differing (fictional) spokesperson name appears muted. Streaming cards too. |
+| Text | `src/ui/richText.ts` tokenizes content: participant `@HANDLE`s become colored `<abbr title="party">` badges (unknown handles stay text), `[sin verificar]` and `[hipotético]` get distinct `<mark>` styles. |
+| Elsewhere | Participant badges in the status bar, party badge in the document list, swatch next to the upload party select (options cannot be styled reliably). |
+| Layout | Flex-wrap everywhere, no horizontal scroll at 360 px; focus outlines kept. |
 
 ### Reconnection
 
@@ -533,8 +600,9 @@ interventions read 'Intervención recortada al límite de palabras'.
 Template for local settings (`cp .env.example .env`). It holds no
 credentials. `.env` and `.env.*` are git-ignored; `.env.example` is
 tracked through the `!.env.example` exception.
-It does not list the Phase 2 knowledge settings yet; the README gives
-the lines to append (the defaults apply without them).
+It does not list the Phase 2 knowledge settings or
+`AGORA_PERSONA_CATALOG=real` yet; the README gives the lines to append
+(the defaults apply without them).
 
 ## Deferred on purpose
 

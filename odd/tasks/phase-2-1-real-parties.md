@@ -85,9 +85,9 @@ frontend colors/badges/mentions/accessibility, tests, docs.
 - [x] **T2 Political-accuracy prompts + FakeLLM** — prompt rules for both
   modes, FakeLLM hypothetical phrasing, document association tests.
   Route: delegated (same writer as T1).
-- [ ] **T3 Frontend identity** — colors, contrast, badges, mentions,
+- [x] **T3 Frontend identity** — colors, contrast, badges, mentions,
   selector, card header. Route: delegated.
-- [ ] **T4 E2E + docs** — documentary FakeLLM debate with real parties,
+- [x] **T4 E2E + docs** — documentary FakeLLM debate with real parties,
   historical compatibility e2e, README/architecture. Route: delegated
   (with T3 writer or separate).
 
@@ -139,6 +139,69 @@ npx tsc -b && npx oxlint`.
   `test_shutdown_after_finish_keeps_the_debate_finished`, then GREEN.
   Checks: pytest 480 passed / 2 skipped, ruff, format, mypy clean.
 
+- T3 done (dc93be3): `src/ui/partyColor.ts` (validation, `#6B7280`
+  fallback, WCAG luminance/contrast, black/white text, CSS custom
+  properties) and `src/ui/richText.ts` (participant `@HANDLE` mentions
+  mirroring the backend regex, `[sin verificar]`, `[hipotético]`);
+  `PartyBadge`; selector with swatch, name, `@HANDLE`, «Turno N»;
+  card with party heading, handle badge, accent border, fictional
+  spokesperson muted, colored mentions; participant badges in the
+  status bar; party badge in the document list; swatch next to the
+  upload select. Simulation notice no longer says "partidos ficticios"
+  (now: simulated spokespeople, hypothetical stances). Contrast:
+  PSOE 4.88 (white), PP 7.29 (white), Podemos 8.63 (white), FA 5.98
+  (black), Vox 8.92 (black), SALF 6.55 (white), D21 12.79 (black),
+  fallback 4.83 (white). RED observed for the utility tests (modules
+  missing), then GREEN; component tests written with the components.
+  Checks: vitest 158 passed, tsc clean, oxlint clean, vite build ok,
+  pytest 480 passed / 2 skipped, ruff, format, mypy clean.
+- T4 done: `tests/api/test_real_party_debates.py` (df98e9d) —
+  documentary debate PSOE/Vox/Democracia 21 with one program each for
+  PSOE and Vox plus a reference doc, characterization tests (behavior
+  already implemented, no RED). Docs: README party catalog section,
+  architecture personas catalog, migration 7, handles, political
+  accuracy, UI identity. Suggested `.env.example` line (user-owned
+  file, not edited): `AGORA_PERSONA_CATALOG=real`. Checks: pytest 482
+  passed / 2 skipped, ruff, format, mypy clean; vitest 158 passed, tsc,
+  oxlint clean, vite build ok.
+
+## Definition of done (Phase 2.1 brief)
+
+1. [x] Seven parties in the interface —
+   `test_parties_list_the_real_catalog_in_order`; vitest «lists the
+   seven parties in catalog order with their handles».
+2. [x] Each party has an assigned color — same API test (colors);
+   `partyColor.test.ts` «%s text reaches at least 4.5:1 on its color»;
+   vitest «shows the party name and a handle badge in the party color»,
+   «shows the party of a document as a badge».
+3. [x] Public spokesperson names match party names —
+   `test_parties_list_the_real_catalog_in_order`,
+   `test_documentary_real_party_debate_end_to_end` (started
+   `display_name`); vitest «hides the spokesperson name when it equals
+   the party name».
+4. [x] Participant count configurable —
+   `test_any_subset_of_real_parties_creates_a_debate`,
+   `test_debate_needs_two_active_catalog_parties`; vitest «selects any
+   subset and shows the speaking turn as text».
+5. [x] Dynamic interpellations working —
+   `test_documentary_real_party_debate_end_to_end` (`addressed_to`),
+   `test_real_handles_route_replies_within_the_debate`,
+   `test_similar_real_handles_do_not_collide`; vitest «renders
+   participant mentions only as colored badges», `richText.test.ts`.
+6. [x] Documentary citations functional —
+   `test_documentary_real_party_debate_end_to_end` (chunks resolve,
+   restart), `test_citations_survive_a_restart`.
+7. [x] Existing debates accessible —
+   `test_historical_fictional_debates_survive_the_real_catalog`,
+   `test_shutdown_after_finish_keeps_the_debate_finished`; vitest «keeps
+   a fictional spokesperson of a historical debate, muted».
+8. [x] FakeLLM debates without API credentials —
+   `test_real_debate_runs_with_the_fake_llm`,
+   `test_simulation_real_party_debate_is_hypothetical`,
+   `test_documentary_real_party_debate_end_to_end`.
+9. [x] Backend and frontend tests pass — pytest 482 passed / 2 skipped;
+   vitest 158 passed; ruff, format, mypy, tsc, oxlint clean.
+
 ## Next step
 
-T3.
+Stop: Phase 2.1 complete; Phase 3 requires explicit authorization.

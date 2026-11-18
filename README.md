@@ -1,20 +1,25 @@
 # Ágora
 
-Local platform where fictional spokespeople of Spanish political parties
+Local platform where simulated spokespeople of Spanish political parties
 debate a question in real time. Phase 1 runs a full multi-agent debate
 with dynamic turns, token streaming, a stop control and a budget guard.
 Phase 2 adds a **documentary mode**: spokespeople ground their turns in
 documents you upload (PDF, TXT, Markdown, DOCX), indexed and searched
 entirely on your machine, and every intervention shows validated
-citations. A fake LLM is the default: no API keys, no network, no cost.
+citations. Phase 2.1 replaces the fictional catalog with seven real
+Spanish parties, each with an application-defined color. A fake LLM is
+the default: no API keys, no network, no cost.
 
 | Mode | What speakers use | What the UI shows |
 |------|-------------------|-------------------|
 | `simulation` (default) | Their persona only | "Modo simulación", every statement labelled "Declaración simulada" |
 | `documentary` | Passages retrieved from your local documents | Evidence status per intervention, citations with file/page/section, `[sin verificar]` highlighted |
 
-> Parties and spokespeople are fictional. Documentary mode shows what the
-> documents *declare*; Ágora does not fact-check them (that is Phase 3).
+> Parties are real; their spokespeople are **simulated**, never real
+> politicians or official representatives. A party's position is only
+> stated when a local document associated with that party supports it.
+> Documentary mode shows what the documents *declare*; Ágora does not
+> fact-check them (that is Phase 3).
 
 ## Prerequisites
 
@@ -136,6 +141,42 @@ AGORA_RUN_MODEL_TESTS=1 AGORA_TEST_MODELS_DIR=<cache-dir> \
   AGORA_EMBEDDING_LOCAL_FILES_ONLY=true poetry run pytest -q -k real
 ```
 
+## Party catalog (Phase 2.1)
+
+| Party | Handle | Color |
+|-------|--------|-------|
+| PSOE | `@PSOE` | `#E30613` |
+| PP | `@PP` | `#0056A6` |
+| Podemos | `@PODEMOS` | `#6E2C91` |
+| Frente Amplio | `@FA` | `#E75480` |
+| Vox | `@VOX` | `#63BE21` |
+| SALF | `@SALF` | `#795548` |
+| Democracia 21 | `@D21` | `#F4C430` |
+
+- **Colors are defined by the application**, not official party
+  branding. The UI pairs every color with the party name or handle and
+  picks black or white text by WCAG contrast (≥ 4.5:1).
+- **Spokespeople are simulated.** Each is named after its party and only
+  differs in communication style (structure and tone, no ideology).
+- **Any subset of two or more parties** can debate; speakers interpellate
+  each other with the handle (`@FA`, case-sensitive).
+- **Political accuracy rules:**
+
+  | Mode | Rule |
+  |------|------|
+  | Simulation | No documented positions exist: every stance is a labelled `[hipotético]` argument, never the party's official position. |
+  | Documentary | A party's position needs a citation to a document associated with *that* party (`party_id` at upload; filenames never count). Other parties' documents may be cited as such. Missing documentation is said explicitly («No consta documentación de … sobre este punto»), and absence of evidence is not absence of a position. Hypothetical arguments stay labelled `[hipotético]`. |
+
+- `AGORA_PERSONA_CATALOG` selects the catalog: `real` (default) or
+  `fictional` (test data). Parties of the other catalog stay stored, so
+  older debates with fictional parties still open.
+- **Extend the catalog** by adding an entry to
+  `src/agora/personas/fixtures/real_parties.json` (party `id`, `name`,
+  unique `acronym` matching `^[A-Z][A-Z0-9]{1,9}$`, `#RRGGBB` `color`,
+  and a spokesperson `portavoz-<id>` whose `display_name` is the party
+  name). Order in the file is the order in the UI; the next start seeds
+  it. Ids, handles and spokesperson ids must be unique.
+
 ## Configuration
 
 Settings come from `AGORA_*` environment variables or a local `.env`
@@ -144,10 +185,11 @@ Settings come from `AGORA_*` environment variables or a local `.env`
 is budget-guarded per debate. Start from the template:
 `cp .env.example .env`.
 
-Phase 2 settings (all optional):
+Phase 2 and 2.1 settings (all optional):
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
+| `AGORA_PERSONA_CATALOG` | `real` | Parties offered for new debates: `real` or `fictional` (test data) |
 | `AGORA_EMBEDDING_BACKEND` | `sentence_transformers` | `hashing` is a deterministic dev/test backend with poor semantics |
 | `AGORA_EMBEDDING_MODEL` | `intfloat/multilingual-e5-small` | Local sentence-transformers model |
 | `AGORA_EMBEDDING_LOCAL_FILES_ONLY` | `false` | `true` forbids hub downloads (use after the first fetch) |
@@ -165,6 +207,8 @@ Phase 2 settings (all optional):
 implemented. Lines to append to `.env.example`:
 
 ```dotenv
+# Phase 2.1: party catalog (real | fictional)
+AGORA_PERSONA_CATALOG=real
 # Phase 2: local documents and embeddings (inference is always local)
 AGORA_EMBEDDING_BACKEND=sentence_transformers
 AGORA_EMBEDDING_MODEL=intfloat/multilingual-e5-small
