@@ -58,7 +58,7 @@ describe('DebateSetupContainer', () => {
     await renderLoaded()
 
     expect(screen.getByLabelText(/Bruno Beta/)).toBeDefined()
-    expect(screen.getByText('PGA')).toBeDefined()
+    expect(screen.getByText('@PGA')).toBeDefined()
     expect(screen.getByLabelText<HTMLInputElement>('Rondas').value).toBe('3')
     expect(
       screen.getByLabelText<HTMLInputElement>(

@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from 'react'
 import type { Party, SourceType, UploadOptions } from '../api/types.ts'
 import { SOURCE_TYPE_LABELS } from '../debate/labels.ts'
+import { partyColorVars } from '../ui/partyColor.ts'
 
 interface DocumentUploadFormProps {
   parties: Party[]
@@ -21,6 +22,7 @@ export function DocumentUploadForm({
   const [partyId, setPartyId] = useState('')
   const [sourceType, setSourceType] = useState<SourceType>('reference')
   const [error, setError] = useState<string | null>(null)
+  const chosen = parties.find((p) => p.id === partyId)
   // Remounts the file input, the only way to clear it.
   const [inputKey, setInputKey] = useState(0)
 
@@ -64,18 +66,29 @@ export function DocumentUploadForm({
       <div className="upload-options">
         <div className="field">
           <label htmlFor="document-party">Partido</label>
-          <select
-            id="document-party"
-            value={partyId}
-            onChange={(e) => changeParty(e.target.value)}
-          >
-            <option value="">Sin partido</option>
-            {parties.map((party) => (
-              <option key={party.id} value={party.id}>
-                {`${party.acronym} · ${party.name}`}
-              </option>
-            ))}
-          </select>
+          {/* Options cannot be styled reliably; the swatch shows the color. */}
+          <div className="party-select">
+            {chosen && (
+              <span
+                className="party-swatch"
+                aria-hidden="true"
+                data-testid="party-swatch"
+                style={partyColorVars(chosen.color)}
+              />
+            )}
+            <select
+              id="document-party"
+              value={partyId}
+              onChange={(e) => changeParty(e.target.value)}
+            >
+              <option value="">Sin partido</option>
+              {parties.map((party) => (
+                <option key={party.id} value={party.id}>
+                  {`${party.name} (@${party.acronym})`}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         <div className="field">
           <label htmlFor="document-source">Tipo de documento</label>

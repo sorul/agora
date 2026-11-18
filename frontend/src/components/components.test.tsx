@@ -39,8 +39,9 @@ describe('SimulationNotice', () => {
 
     expect(
       screen.getByText(
-        'Modo simulación: partidos y portavoces ficticios. Las ' +
-          'intervenciones no han sido verificadas con documentos.',
+        'Modo simulación: portavoces simulados. Las posturas son ' +
+          'argumentos hipotéticos, no posiciones oficiales de los ' +
+          'partidos, y no han sido verificadas con documentos.',
       ),
     ).toBeDefined()
   })
@@ -210,7 +211,8 @@ describe('InterventionCard', () => {
     render(
       <InterventionCard
         acronym="PAL"
-        displayName="Ana Alfa"
+        spokespersonName="Ana Alfa"
+        color="#2F6FB0"
         partyName="Partido Alfa"
         roundNumber={1}
         kind="reply"
@@ -220,7 +222,10 @@ describe('InterventionCard', () => {
       />,
     )
 
-    expect(screen.getByText('PAL')).toBeDefined()
+    expect(screen.getByText('@PAL')).toBeDefined()
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Partido Alfa' }),
+    ).toBeDefined()
     expect(screen.getByText('Ana Alfa')).toBeDefined()
     expect(screen.getByText('Declaración simulada')).toBeDefined()
     expect(screen.getByText('Ronda 1 · Réplica')).toBeDefined()
@@ -233,7 +238,8 @@ describe('InterventionCard', () => {
     render(
       <InterventionCard
         acronym="PAL"
-        displayName="Ana Alfa"
+        spokespersonName="Ana Alfa"
+        color="#2F6FB0"
         partyName="Partido Alfa"
         roundNumber={1}
         kind="opening"
@@ -256,7 +262,8 @@ describe('InterventionCard documentary mode', () => {
     return render(
       <InterventionCard
         acronym="PAL"
-        displayName="Ana Alfa"
+        spokespersonName="Ana Alfa"
+        color="#2F6FB0"
         partyName="Partido Alfa"
         roundNumber={1}
         kind="opening"
@@ -340,7 +347,8 @@ describe('InterventionCard documentary mode', () => {
     rerender(
       <InterventionCard
         acronym="PAL"
-        displayName="Ana Alfa"
+        spokespersonName="Ana Alfa"
+        color="#2F6FB0"
         partyName="Partido Alfa"
         roundNumber={1}
         kind="opening"

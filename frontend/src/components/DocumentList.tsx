@@ -4,6 +4,7 @@ import {
   FORMAT_LABELS,
   SOURCE_TYPE_LABELS,
 } from '../debate/labels.ts'
+import { PartyBadge } from './PartyBadge.tsx'
 
 export type RowActivity = 'reindexing' | 'deleting'
 
@@ -46,8 +47,16 @@ export function DocumentList({
   if (documents.length === 0) {
     return <p className="hint">Todavía no hay documentos.</p>
   }
-  const partyName = (id: string | null) =>
-    parties.find((p) => p.id === id)?.name ?? (id === null ? 'Sin partido' : id)
+  // A party missing from the active catalog still shows its id.
+  const partyLabel = (id: string | null) => {
+    const party = parties.find((p) => p.id === id)
+    if (party === undefined) {
+      return <span>{id ?? 'Sin partido'}</span>
+    }
+    return (
+      <PartyBadge name={party.name} acronym={party.acronym} color={party.color} />
+    )
+  }
   return (
     <ul className="document-list" aria-label="Documentos locales">
       {documents.map((document) => {
@@ -62,7 +71,7 @@ export function DocumentList({
               </span>
             </div>
             <p className="meta document-meta">
-              <span>{partyName(document.party_id)}</span>
+              {partyLabel(document.party_id)}
               <span>{FORMAT_LABELS[document.format]}</span>
               <span>{SOURCE_TYPE_LABELS[document.source_type]}</span>
               <span>{countsText(document)}</span>

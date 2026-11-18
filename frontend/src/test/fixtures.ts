@@ -30,15 +30,23 @@ export const debateDefaults: DebateDefaults = {
   grounding_modes: ['simulation', 'documentary'],
 }
 
-function party(id: string, acronym: string, name: string, spokesperson: string) {
+function party(
+  id: string,
+  acronym: string,
+  name: string,
+  spokesperson: string,
+  color: string,
+  isFictional = true,
+) {
   return {
     id,
     name,
     acronym,
-    description: `Descripción de ${name}`,
-    is_fictional: true,
+    color,
+    description: isFictional ? `Descripción de ${name}` : '',
+    is_fictional: isFictional,
     spokesperson: {
-      id: `sp-${id}`,
+      id: isFictional ? `sp-${id}` : `portavoz-${id}`,
       display_name: spokesperson,
       communication_style: 'sereno',
       rhetorical_traits: [],
@@ -46,10 +54,26 @@ function party(id: string, acronym: string, name: string, spokesperson: string) 
   } satisfies Party
 }
 
+// Fictional parties of historical debates: personal spokesperson names.
 export const parties: Party[] = [
-  party('p-alfa', 'PAL', 'Partido Alfa', 'Ana Alfa'),
-  party('p-beta', 'PBE', 'Partido Beta', 'Bruno Beta'),
-  party('p-gamma', 'PGA', 'Partido Gamma', 'Gema Gamma'),
+  party('p-alfa', 'PAL', 'Partido Alfa', 'Ana Alfa', '#2F6FB0'),
+  party('p-beta', 'PBE', 'Partido Beta', 'Bruno Beta', '#B3261E'),
+  party('p-gamma', 'PGA', 'Partido Gamma', 'Gema Gamma', '#1E7A3C'),
+]
+
+function real(id: string, acronym: string, name: string, color: string) {
+  return party(id, acronym, name, name, color, false)
+}
+
+// The real catalog as `GET /api/parties` lists it, in catalog order.
+export const realParties: Party[] = [
+  real('psoe', 'PSOE', 'PSOE', '#E30613'),
+  real('pp', 'PP', 'PP', '#0056A6'),
+  real('podemos', 'PODEMOS', 'Podemos', '#6E2C91'),
+  real('frente_amplio', 'FA', 'Frente Amplio', '#E75480'),
+  real('vox', 'VOX', 'Vox', '#63BE21'),
+  real('salf', 'SALF', 'SALF', '#795548'),
+  real('democracia21', 'D21', 'Democracia 21', '#F4C430'),
 ]
 
 export function detail(overrides: Partial<DebateDetail> = {}): DebateDetail {

@@ -1,10 +1,11 @@
 import { formatEur } from '../api/format.ts'
-import type { Costs, DebateStatus } from '../api/types.ts'
+import type { Costs, DebateStatus, Party } from '../api/types.ts'
 import {
   STATUS_EXPLANATIONS,
   STATUS_LABELS,
   reasonLabel,
 } from '../debate/labels.ts'
+import { PartyBadge } from './PartyBadge.tsx'
 
 interface DebateStatusBarProps {
   status: DebateStatus
@@ -13,6 +14,7 @@ interface DebateStatusBarProps {
   currentRound: number | null
   totalRounds: number
   costs: Costs | null
+  participants?: Party[]
 }
 
 // Statuses whose outcome is always explained to the moderator.
@@ -34,6 +36,7 @@ export function DebateStatusBar({
   currentRound,
   totalRounds,
   costs,
+  participants = [],
 }: DebateStatusBarProps) {
   const explanation = EXPLAINED.includes(status)
     ? (message ?? reasonLabel(reason) ?? STATUS_EXPLANATIONS[status] ?? null)
@@ -55,6 +58,24 @@ export function DebateStatusBar({
           <dt>Coste acumulado / presupuesto</dt>
           <dd>{costs === null ? '—' : costText(costs)}</dd>
         </div>
+        {participants.length > 0 && (
+          <div>
+            <dt>Participantes</dt>
+            <dd>
+              <ul className="party-badges" aria-label="Partidos participantes">
+                {participants.map((party) => (
+                  <li key={party.id}>
+                    <PartyBadge
+                      name={party.name}
+                      acronym={party.acronym}
+                      color={party.color}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        )}
       </dl>
       {costs?.has_incomplete && (
         <p className="cost-note">

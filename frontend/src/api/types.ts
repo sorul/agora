@@ -40,7 +40,10 @@ export interface Spokesperson {
 export interface Party {
   id: string
   name: string
+  // Mention handle, e.g. `FA` for `@FA`.
   acronym: string
+  // Application-defined `#RRGGBB`, never official branding.
+  color: string
   description: string
   is_fictional: boolean
   spokesperson: Spokesperson

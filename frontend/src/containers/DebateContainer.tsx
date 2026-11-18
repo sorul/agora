@@ -82,6 +82,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             currentRound={state.currentRound}
             totalRounds={state.debate.config.rounds}
             costs={state.costs}
+            participants={state.participants}
           />
           <StopButton status={state.debate.status} onStop={stop} />
           <InterventionList

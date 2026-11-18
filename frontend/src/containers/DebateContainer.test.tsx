@@ -89,7 +89,13 @@ describe('DebateContainer', () => {
       addressed_to: ['p-beta'],
     })))
 
-    expect(screen.getByText('Buenos días, @PBE.')).toBeDefined()
+    const content = screen.getByText(
+      (_, element) =>
+        element?.classList.contains('content') === true &&
+        element.textContent === 'Buenos días, @PBE.',
+    )
+    expect(content.querySelector('abbr.mention')?.getAttribute('title'))
+      .toBe('Partido Beta')
     expect(screen.queryByText('Hablando…')).toBeNull()
     expect(screen.getByText('Se dirige a: PBE')).toBeDefined()
   })
