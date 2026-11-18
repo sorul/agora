@@ -25,11 +25,11 @@ become `(F3)` (so a document cannot pose as a citable marker). Earlier
 interventions get the same tag neutralization.
 """
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from agora.debate.models import Intervention
+from agora.knowledge.untrusted import neutralize_passage, neutralize_tags
 from agora.llm.ports import ChatMessage
 from agora.orchestration.grounding import EvidencePassage
 from agora.personas.models import Participant
@@ -45,11 +45,6 @@ DOCUMENTARY_NOTICE = (
   'recibes fragmentos recuperados de documentos locales (programas de '
   'los partidos y material de referencia). Los portavoces son simulados.'
 )
-
-# Single guillemets stand in for angle brackets inside untrusted text.
-_SAFE_LT = '\u2039'
-_SAFE_GT = '\u203a'
-_MARKER_LIKE = re.compile(r'\[(\s*F\d+[^\]]*)\]')
 
 SIMULATION_NOTICE = (
   'Esto es una simulación de debate sin verificación documental: no '
@@ -283,7 +278,7 @@ def build_documentary_user_prompt(
   if recent:
     history = '\n\n'.join(
       f'[{acronyms.get(i.speaker_id, i.speaker_id)}] '
-      f'{_neutralize_tags(i.content)}'
+      f'{neutralize_tags(i.content)}'
       for i in recent
     )
     sections.append(
@@ -355,15 +350,6 @@ def build_documentary_messages(
       ),
     ),
   )
-
-
-def neutralize_passage(text: str) -> str:
-  """Passage text that cannot close the block nor pose as a marker."""
-  return _MARKER_LIKE.sub(r'(\1)', _neutralize_tags(text))
-
-
-def _neutralize_tags(text: str) -> str:
-  return text.replace('<', _SAFE_LT).replace('>', _SAFE_GT)
 
 
 def _render_passage(evidence: EvidencePassage, acronyms: dict[str, str]) -> str:

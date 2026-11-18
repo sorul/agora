@@ -1,0 +1,739 @@
+"""Evidence-based fact-checking of one debate round.
+
+Pipeline (`FactChecker.verify_round`):
+
+1. One batched extraction call for the round's party interventions
+   (none when the round has no intervention). Claims whose `quote` is not
+   an exact substring of their intervention are dropped, identical
+   normalized claims of one intervention are deduplicated and at most
+   `max_claims_per_intervention` / `max_claims_per_round` are kept.
+2. Predictions, opinions and rhetoric get `not_verifiable`
+   deterministically.
+3. Local retrieval per verifiable claim (party positions query the
+   target party's documents first, then the whole corpus), bounded in
+   passages and characters. A retrieval failure means no evidence.
+4. Claims without usable evidence get `insufficient_evidence`
+   deterministically (no call); the others are looked up in the cache.
+5. One batched verification call for the cache misses, with passages
+   numbered `E1..En` per claim.
+6. Deterministic post-validation: unknown markers are dropped, a
+   party-position verdict only counts evidence from the target party's
+   documents, `supported`/`contradicted` without matching evidence become
+   `insufficient_evidence`, and conflicting evidence is never resolved in
+   favor of either side (`insufficient_evidence`, high uncertainty).
+
+A claim the verifier left out keeps no verdict; when the verifier
+returned none of the requested verdicts the round fails. Invalid JSON,
+schema violations and LLM errors record the round as `failed` and raise
+`VerificationFailedError`; `BudgetExceededError` records it as `paused`
+and propagates. Only the local corpus is ever consulted.
+"""
+
+import hashlib
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+
+from agora.billing.budget import BudgetExceededError
+from agora.debate.models import Intervention, InterventionKind
+from agora.knowledge.errors import ExternalSourceDisabledError
+from agora.knowledge.models import (
+  RetrievalFilters,
+  RetrievedPassage,
+  citation_excerpt,
+)
+from agora.knowledge.retrieval import RetrievalService
+from agora.llm.ports import ChatMessage, LLMClient, LLMRequest
+from agora.personas.models import Participant
+from agora.shared.types import utc_now
+from agora.verification.errors import VerificationFailedError
+from agora.verification.models import (
+  CachedVerdict,
+  Claim,
+  ClaimKind,
+  ClaimVerdict,
+  EvidenceRef,
+  EvidenceRelation,
+  RoundVerification,
+  RoundVerificationStatus,
+  Uncertainty,
+  VerificationStatus,
+  VerifiedClaim,
+)
+from agora.verification.ports import DocumentLookup, VerificationRepository
+from agora.verification.prompts import (
+  EXTRACTION_PURPOSE,
+  FACT_CHECKER_AGENT_ID,
+  PROMPT_VERSION,
+  VERIFICATION_PURPOSE,
+  ClaimView,
+  InterventionView,
+  NumberedPassage,
+  build_extraction_messages,
+  build_verification_messages,
+  neutralize,
+)
+from agora.verification.schemas import (
+  ExtractedClaim,
+  ExtractionOutput,
+  VerificationOutput,
+  VerifierVerdict,
+  parse_output,
+)
+
+logger = logging.getLogger(__name__)
+
+RetrievalProvider = Callable[[], Awaitable[RetrievalService]]
+"""Returns the local retrieval service; may raise when unavailable."""
+
+_NOT_VERIFIABLE_TEXT = (
+  'Predicción, opinión o retórica: no se puede comprobar con documentos.'
+)
+_NO_EVIDENCE_TEXT = (
+  'No se han recuperado fragmentos del corpus local sobre esta afirmación.'
+)
+_NO_PARTY_EVIDENCE_TEXT = (
+  'No se han recuperado fragmentos de documentos del partido al que se '
+  'atribuye la posición.'
+)
+_CONFLICT_TEXT = (
+  'Los fragmentos recuperados apuntan en direcciones opuestas; no se '
+  'puede concluir.'
+)
+_DOWNGRADED_TEXT = (
+  'Ningún fragmento válido respalda ni contradice la afirmación.'
+)
+_SPACE = re.compile(r'\s+')
+_TRAILING = re.compile(r'[\s.,;:!?¡¿]+$')
+
+
+@dataclass(frozen=True)
+class RoundFactCheck:
+  """Outcome of `verify_round`; `llm_calls` counts this run's calls."""
+
+  verification: RoundVerification
+  claims: tuple[VerifiedClaim, ...]
+  llm_calls: int = 0
+
+
+@dataclass(frozen=True)
+class _Pending:
+  """A verifiable claim with its evidence and cache key."""
+
+  claim: Claim
+  passages: tuple[NumberedPassage, ...]
+  cache_key: str | None
+
+
+def normalize_claim_text(text: str) -> str:
+  """Case-folded text with collapsed whitespace and no final punctuation."""
+  return _TRAILING.sub('', _SPACE.sub(' ', text).strip()).casefold()
+
+
+class FactChecker:
+  """Independent, neutral fact-checker over the local corpus.
+
+  `llm` must be the metered client (every call carries `debate_id`,
+  `agent_id='fact_checker'`, `purpose` and `round_number`).
+  """
+
+  def __init__(
+    self,
+    llm: LLMClient,
+    repository: VerificationRepository,
+    documents: DocumentLookup,
+    *,
+    retrieval: RetrievalProvider | None,
+    model: str,
+    web_search_enabled: bool = False,
+    max_claims_per_intervention: int = 3,
+    max_claims_per_round: int = 12,
+    max_passages_per_claim: int = 4,
+    max_passage_chars: int = 3000,
+    extraction_max_tokens: int = 1500,
+    verification_max_tokens: int = 2000,
+  ) -> None:
+    if web_search_enabled:
+      raise ExternalSourceDisabledError(
+        'the fact-checker only consults the local corpus'
+      )
+    if min(max_claims_per_intervention, max_claims_per_round) < 1:
+      raise ValueError('claim limits must be positive')
+    if min(max_passages_per_claim, max_passage_chars) < 1:
+      raise ValueError('passage limits must be positive')
+    self._llm = llm
+    self._repo = repository
+    self._documents = documents
+    self._retrieval = retrieval
+    self._model = model
+    self._max_per_intervention = max_claims_per_intervention
+    self._max_per_round = max_claims_per_round
+    self._max_passages = max_passages_per_claim
+    self._max_chars = max_passage_chars
+    self._extraction_tokens = extraction_max_tokens
+    self._verification_tokens = verification_max_tokens
+
+  @property
+  def model(self) -> str:
+    return self._model
+
+  async def verify_round(
+    self,
+    *,
+    debate_id: str,
+    round_number: int,
+    question: str,
+    interventions: Sequence[Intervention],
+    participants: Sequence[Participant],
+    web_search_enabled: bool = False,
+  ) -> RoundFactCheck:
+    """Verify the round and persist it; a `completed` round is returned
+    from storage without any call."""
+    if web_search_enabled:
+      raise ExternalSourceDisabledError(
+        'the fact-checker only consults the local corpus'
+      )
+    existing = await self._repo.get_round(debate_id, round_number)
+    if existing is not None and (
+      existing.status is RoundVerificationStatus.COMPLETED
+    ):
+      stored = await self._repo.list_claims(
+        debate_id, round_number=round_number
+      )
+      return RoundFactCheck(verification=existing, claims=tuple(stored))
+    started = RoundVerification(
+      debate_id=debate_id, round_number=round_number, model=self._model
+    )
+    await self._repo.upsert_round(started)
+    run = _Run(self, debate_id, round_number, question, participants)
+    try:
+      claims, verdicts = await run.execute(interventions)
+    except BudgetExceededError:
+      await self._finish(started, RoundVerificationStatus.PAUSED, 'budget')
+      raise
+    except VerificationFailedError as error:
+      await self._finish(started, RoundVerificationStatus.FAILED, str(error))
+      raise
+    verification = started.model_copy(
+      update={
+        'status': RoundVerificationStatus.COMPLETED,
+        'claim_count': len(claims),
+        'completed_at': utc_now(),
+      }
+    )
+    await self._repo.save_round(verification, claims, verdicts)
+    by_claim = {v.claim_id: v for v in verdicts}
+    return RoundFactCheck(
+      verification=verification,
+      claims=tuple(
+        VerifiedClaim(claim=c, verdict=by_claim.get(c.id)) for c in claims
+      ),
+      llm_calls=run.llm_calls,
+    )
+
+  async def _finish(
+    self,
+    started: RoundVerification,
+    status: RoundVerificationStatus,
+    error: str,
+  ) -> None:
+    await self._repo.upsert_round(
+      started.model_copy(
+        update={'status': status, 'error': error, 'completed_at': utc_now()}
+      )
+    )
+
+
+class _Run:
+  """State of one `verify_round` execution."""
+
+  def __init__(
+    self,
+    checker: FactChecker,
+    debate_id: str,
+    round_number: int,
+    question: str,
+    participants: Sequence[Participant],
+  ) -> None:
+    self._c = checker
+    self._debate_id = debate_id
+    self._round = round_number
+    self._question = question
+    self._acronyms = {p.party.id: p.party.acronym for p in participants}
+    self._by_acronym = {
+      p.party.acronym.casefold(): p.party.id for p in participants
+    }
+    self.llm_calls = 0
+
+  async def execute(
+    self, interventions: Sequence[Intervention]
+  ) -> tuple[list[Claim], list[ClaimVerdict]]:
+    spoken = [
+      i
+      for i in interventions
+      if i.kind is not InterventionKind.MODERATOR and i.content.strip()
+    ]
+    if not spoken:
+      return [], []
+    claims = await self._extract(spoken)
+    verdicts: list[ClaimVerdict] = []
+    pending: list[_Pending] = []
+    for claim in claims:
+      if not claim.verifiable:
+        verdicts.append(
+          _deterministic(claim, VerificationStatus.NOT_VERIFIABLE)
+        )
+        continue
+      item = await self._prepare(claim)
+      early = await self._early_verdict(item)
+      if early is not None:
+        verdicts.append(early)
+      else:
+        pending.append(item)
+    verdicts.extend(await self._verify(pending))
+    order = {c.id: n for n, c in enumerate(claims)}
+    verdicts.sort(key=lambda v: order[v.claim_id])
+    return claims, verdicts
+
+  async def _complete(
+    self, messages: tuple[ChatMessage, ChatMessage], purpose: str, tokens: int
+  ) -> str:
+    request = LLMRequest(
+      messages=messages,
+      model=self._c._model,
+      max_tokens=tokens,
+      temperature=0.0,
+      metadata={
+        'debate_id': self._debate_id,
+        'agent_id': FACT_CHECKER_AGENT_ID,
+        'purpose': purpose,
+        'round_number': str(self._round),
+      },
+    )
+    self.llm_calls += 1
+    try:
+      response = await self._c._llm.complete(request)
+    except BudgetExceededError:
+      raise
+    except Exception as error:
+      raise VerificationFailedError(
+        f'llm_error: {purpose} ({type(error).__name__})'
+      ) from error
+    return response.content
+
+  async def _extract(self, spoken: Sequence[Intervention]) -> list[Claim]:
+    views = [
+      InterventionView(
+        intervention_id=i.id,
+        party_id=i.speaker_id if i.speaker_id in self._acronyms else None,
+        party_label=f'@{self._acronyms.get(i.speaker_id, i.speaker_id)}',
+        content=i.content,
+      )
+      for i in spoken
+    ]
+    messages = build_extraction_messages(
+      question=self._question,
+      round_number=self._round,
+      interventions=views,
+      parties=list(self._acronyms.items()),
+      max_claims_per_intervention=self._c._max_per_intervention,
+    )
+    content = await self._complete(
+      messages, EXTRACTION_PURPOSE, self._c._extraction_tokens
+    )
+    output = parse_output(content, ExtractionOutput, EXTRACTION_PURPOSE)
+    return self._accept(output.claims, {i.id: i for i in spoken})
+
+  def _accept(
+    self,
+    extracted: Sequence[ExtractedClaim],
+    by_id: dict[str, Intervention],
+  ) -> list[Claim]:
+    claims: list[Claim] = []
+    per_intervention: dict[str, int] = {}
+    seen: set[tuple[str, str, str, str | None]] = set()
+    for item in extracted:
+      if len(claims) >= self._c._max_per_round:
+        break
+      intervention = by_id.get(item.intervention_id)
+      if intervention is None:
+        continue
+      quote = _exact_quote(intervention.content, item.quote)
+      if quote is None:
+        continue
+      target = self._target(item)
+      if item.kind is ClaimKind.PARTY_POSITION and target is None:
+        continue  # a position must be attributable to a participant
+      key = (
+        intervention.id,
+        normalize_claim_text(item.text),
+        item.kind.value,
+        target,
+      )
+      count = per_intervention.get(intervention.id, 0)
+      if key in seen or count >= self._c._max_per_intervention:
+        continue
+      seen.add(key)
+      per_intervention[intervention.id] = count + 1
+      claims.append(
+        Claim(
+          id=_claim_id(self._debate_id, self._round, len(claims)),
+          debate_id=self._debate_id,
+          round_number=self._round,
+          intervention_id=intervention.id,
+          speaker_id=intervention.speaker_id,
+          party_id=intervention.speaker_id
+          if intervention.speaker_id in self._acronyms
+          else None,
+          target_party_id=target,
+          kind=item.kind,
+          quote=quote,
+          text=' '.join(item.text.split()),
+        )
+      )
+    return claims
+
+  def _target(self, item: ExtractedClaim) -> str | None:
+    if item.kind is not ClaimKind.PARTY_POSITION:
+      return None
+    raw = (item.target_party_id or '').strip().lstrip('@')
+    if raw in self._acronyms:
+      return raw
+    return self._by_acronym.get(raw.casefold())
+
+  def _target_label(self, claim: Claim) -> str | None:
+    target = claim.target_party_id
+    if target is None:
+      return None
+    return f'{target} (@{self._acronyms[target]})'
+
+  async def _prepare(self, claim: Claim) -> _Pending:
+    passages = await self._passages(claim)
+    numbered = tuple(
+      NumberedPassage(marker=f'E{n}', passage=p)
+      for n, p in enumerate(passages, start=1)
+    )
+    return _Pending(claim, numbered, await self._cache_key(claim, passages))
+
+  async def _passages(self, claim: Claim) -> tuple[RetrievedPassage, ...]:
+    service = await self._service()
+    if service is None:
+      return ()
+    found: list[RetrievedPassage] = []
+    if claim.target_party_id is not None:
+      found += await self._search(
+        service,
+        claim.text,
+        RetrievalFilters(party_ids=(claim.target_party_id,)),
+      )
+    found += await self._search(service, claim.text, None)
+    selected: list[RetrievedPassage] = []
+    seen: set[str] = set()
+    used = 0
+    for passage in found:
+      size = len(passage.chunk.text)
+      if passage.chunk.chunk_id in seen or used + size > self._c._max_chars:
+        continue
+      seen.add(passage.chunk.chunk_id)
+      used += size
+      selected.append(passage)
+      if len(selected) >= self._c._max_passages:
+        break
+    return tuple(selected)
+
+  async def _service(self) -> RetrievalService | None:
+    if self._c._retrieval is None:
+      return None
+    try:
+      service = await self._c._retrieval()
+    except Exception as error:
+      logger.warning(
+        'Debate %s: fact-check retrieval unavailable (%s)',
+        self._debate_id,
+        type(error).__name__,
+      )
+      return None
+    if not isinstance(service, RetrievalService):
+      raise ExternalSourceDisabledError(
+        'the fact-checker only consults the local retrieval service'
+      )
+    return service
+
+  async def _search(
+    self,
+    service: RetrievalService,
+    query: str,
+    filters: RetrievalFilters | None,
+  ) -> list[RetrievedPassage]:
+    try:
+      report = await service.search(
+        query, filters=filters, limit=self._c._max_passages
+      )
+    except Exception as error:
+      logger.warning(
+        'Debate %s: fact-check search failed (%s); no evidence',
+        self._debate_id,
+        type(error).__name__,
+      )
+      return []
+    return list(report.result.passages)
+
+  async def _cache_key(
+    self, claim: Claim, passages: Sequence[RetrievedPassage]
+  ) -> str | None:
+    fingerprints: list[str] = []
+    for passage in passages:
+      document = await self._c._documents.get(passage.chunk.document_id)
+      if document is None or document.embedding_space is None:
+        return None  # unknown provenance: never cached
+      fingerprints.append(
+        f'{passage.chunk.chunk_id}@{document.content_hash}'
+        f'@{document.embedding_space}'
+      )
+    payload = json.dumps(
+      [
+        normalize_claim_text(claim.text),
+        claim.kind.value,
+        claim.target_party_id or '',
+        self._c._model,
+        PROMPT_VERSION,
+        sorted(fingerprints),
+      ],
+      ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+  async def _early_verdict(self, item: _Pending) -> ClaimVerdict | None:
+    """Deterministic or cached verdict, or `None` when a call is needed."""
+    claim = item.claim
+    if not item.passages:
+      return _deterministic(
+        claim, VerificationStatus.INSUFFICIENT_EVIDENCE, _NO_EVIDENCE_TEXT
+      )
+    if claim.target_party_id is not None and not any(
+      p.passage.party_id == claim.target_party_id for p in item.passages
+    ):
+      return _deterministic(
+        claim,
+        VerificationStatus.INSUFFICIENT_EVIDENCE,
+        _NO_PARTY_EVIDENCE_TEXT,
+      )
+    if item.cache_key is None:
+      return None
+    cached = await self._c._repo.get_cached(item.cache_key)
+    if cached is None:
+      return None
+    markers = {p.passage.chunk.chunk_id: p.marker for p in item.passages}
+    evidence = tuple(
+      e.model_copy(update={'marker': markers[e.chunk_id]})
+      for e in cached.evidence
+      if e.chunk_id in markers
+    )
+    return _settle(
+      claim,
+      cached.status,
+      cached.explanation,
+      cached.uncertainty,
+      evidence,
+      model=cached.model,
+      cache_key=cached.cache_key,
+      from_cache=True,
+    )
+
+  async def _verify(self, pending: Sequence[_Pending]) -> list[ClaimVerdict]:
+    """Verdicts of one batched call; identical claims share one entry."""
+    if not pending:
+      return []
+    groups: dict[tuple[str, str, str], list[_Pending]] = {}
+    for item in pending:
+      key = (
+        normalize_claim_text(item.claim.text),
+        item.claim.kind.value,
+        item.claim.target_party_id or '',
+      )
+      groups.setdefault(key, []).append(item)
+    views: dict[str, list[_Pending]] = {}
+    for n, members in enumerate(groups.values(), start=1):
+      views[f'A{n}'] = members
+    messages = build_verification_messages(
+      [
+        ClaimView(
+          ref=ref,
+          claim=members[0].claim,
+          target_label=self._target_label(members[0].claim),
+          passages=members[0].passages,
+        )
+        for ref, members in views.items()
+      ]
+    )
+    content = await self._complete(
+      messages, VERIFICATION_PURPOSE, self._c._verification_tokens
+    )
+    output = parse_output(content, VerificationOutput, VERIFICATION_PURPOSE)
+    returned: dict[str, VerifierVerdict] = {}
+    for raw_verdict in output.verdicts:
+      returned.setdefault(raw_verdict.claim_ref.strip(), raw_verdict)
+    if not any(ref in returned for ref in views):
+      raise VerificationFailedError('invalid_output: no verdicts returned')
+    verdicts: list[ClaimVerdict] = []
+    written: set[str] = set()
+    for ref, members in views.items():
+      raw = returned.get(ref)
+      if raw is None:
+        logger.warning(
+          'Debate %s: verifier omitted claim %s', self._debate_id, ref
+        )
+        continue
+      for item in members:
+        verdict = _from_verifier(item, raw, self._c._model)
+        verdicts.append(verdict)
+        if item.cache_key is not None and item.cache_key not in written:
+          written.add(item.cache_key)
+          await self._c._repo.put_cached(
+            CachedVerdict(
+              cache_key=item.cache_key,
+              status=verdict.status,
+              explanation=verdict.explanation,
+              uncertainty=verdict.uncertainty,
+              evidence=verdict.evidence,
+              model=self._c._model,
+            )
+          )
+    return verdicts
+
+
+def _exact_quote(content: str, quote: str) -> str | None:
+  """The quote as written in `content`, or `None` when it is not there.
+
+  The extractor saw the neutralized text, whose characters map one to
+  one onto the original, so a quote is located in either form.
+  """
+  if not quote.strip():
+    return None
+  start = content.find(quote)
+  if start < 0:
+    start = neutralize(content).find(quote)
+  if start < 0:
+    return None
+  return content[start : start + len(quote)]
+
+
+def _claim_id(debate_id: str, round_number: int, position: int) -> str:
+  digest = hashlib.sha256(f'{debate_id}|{round_number}|{position}'.encode())
+  return 'clm-' + digest.hexdigest()[:16]
+
+
+def _deterministic(
+  claim: Claim,
+  status: VerificationStatus,
+  explanation: str = _NOT_VERIFIABLE_TEXT,
+) -> ClaimVerdict:
+  uncertainty = (
+    Uncertainty.LOW
+    if status is VerificationStatus.NOT_VERIFIABLE
+    else Uncertainty.HIGH
+  )
+  return ClaimVerdict(
+    claim_id=claim.id,
+    status=status,
+    explanation=explanation,
+    uncertainty=uncertainty,
+  )
+
+
+def _from_verifier(
+  item: _Pending, raw: VerifierVerdict, model: str
+) -> ClaimVerdict:
+  by_marker = {p.marker: p.passage for p in item.passages}
+  evidence: list[EvidenceRef] = []
+  used: set[str] = set()
+  for ref in raw.evidence:
+    marker = ref.marker.strip().strip('[]')
+    passage = by_marker.get(marker)
+    if passage is None or marker in used:
+      continue  # unknown markers are dropped, never fabricated
+    used.add(marker)
+    evidence.append(
+      EvidenceRef(
+        marker=marker,
+        document_id=passage.chunk.document_id,
+        chunk_id=passage.chunk.chunk_id,
+        filename=passage.filename,
+        party_id=passage.party_id,
+        excerpt=citation_excerpt(passage.chunk.text),
+        relation=ref.relation,
+      )
+    )
+  return _settle(
+    item.claim,
+    raw.status,
+    raw.explanation,
+    raw.uncertainty,
+    tuple(evidence),
+    model=model,
+    cache_key=item.cache_key,
+    from_cache=False,
+  )
+
+
+def _settle(
+  claim: Claim,
+  status: VerificationStatus,
+  explanation: str,
+  uncertainty: Uncertainty,
+  evidence: tuple[EvidenceRef, ...],
+  *,
+  model: str | None,
+  cache_key: str | None,
+  from_cache: bool,
+) -> ClaimVerdict:
+  """Apply the deterministic rules to a verifier (or cached) outcome."""
+  if not claim.verifiable:
+    return _deterministic(claim, VerificationStatus.NOT_VERIFIABLE)
+  if claim.target_party_id is not None:
+    # Only the target party's own documents prove or refute its position.
+    evidence = tuple(
+      e
+      if e.party_id == claim.target_party_id
+      or e.relation is EvidenceRelation.CONTEXT
+      else e.model_copy(update={'relation': EvidenceRelation.CONTEXT})
+      for e in evidence
+    )
+  relations = {e.relation for e in evidence}
+  conflicting = {
+    EvidenceRelation.SUPPORTS,
+    EvidenceRelation.CONTRADICTS,
+  } <= relations
+  if status is VerificationStatus.NOT_VERIFIABLE:
+    evidence = ()
+  elif conflicting and status in (
+    VerificationStatus.SUPPORTED,
+    VerificationStatus.CONTRADICTED,
+  ):
+    status = VerificationStatus.INSUFFICIENT_EVIDENCE
+    explanation = _CONFLICT_TEXT
+    uncertainty = Uncertainty.HIGH
+  elif (
+    status is VerificationStatus.SUPPORTED
+    and EvidenceRelation.SUPPORTS not in relations
+  ) or (
+    status is VerificationStatus.CONTRADICTED
+    and EvidenceRelation.CONTRADICTS not in relations
+  ):
+    status = VerificationStatus.INSUFFICIENT_EVIDENCE
+    explanation = _DOWNGRADED_TEXT
+    uncertainty = Uncertainty.HIGH
+  if conflicting and uncertainty is Uncertainty.LOW:
+    uncertainty = Uncertainty.MEDIUM
+  return ClaimVerdict(
+    claim_id=claim.id,
+    status=status,
+    explanation=explanation,
+    uncertainty=uncertainty,
+    evidence=evidence,
+    model=model,
+    cache_key=cache_key,
+    from_cache=from_cache,
+  )
