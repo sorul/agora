@@ -107,9 +107,8 @@ panel, tests, docs.
   LLM cost, orchestration outcomes, recovery, migration 8, new
   "Fact-checking" section, REST/WS, settings, factual integrity,
   frontend panel, limitations, deferred), this document. Route: delegated
-  (one bounded docs writer; reading to prepare the write). Commit:
-  `docs: document phase 3 fact-checking` (hash in the follow-up
-  `docs: record phase 3 close evidence` commit, see Progress).
+  (one bounded docs writer; reading to prepare the write). Commits `4954982`
+  (docs) and the `docs: record phase 3 close evidence` follow-up.
 
 ## Acceptance criteria
 
@@ -238,7 +237,8 @@ Frontend: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 | `7593355` | docs: record phase 3 round verification progress |
 | `d6d1f3b` | feat(frontend): display round fact-check results |
 | `4702004` | docs: record phase 3 frontend task evidence |
-| T5 | docs: document phase 3 fact-checking (+ close-evidence follow-up) |
+| `4954982` | docs: document phase 3 fact-checking |
+| (this commit) | docs: record phase 3 close evidence |
 
 ## Verification evidence (T5, full checks)
 
