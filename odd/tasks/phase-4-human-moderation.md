@@ -480,7 +480,7 @@ kept from previous phases; work-unit commits per task on the branch.
   unit: messages and topic changes share the transcript/lock/memory
   machinery).
 
-- T4 done (commit COMMIT_T4; route: delegated, one writer). RED
+- T4 done (commit 045576b; route: delegated, one writer). RED
   observed retroactively: the tests were written after the
   implementation, then run against the pre-T4 source (src reverted,
   new modules moved away): collection failed (`ModuleNotFoundError:
