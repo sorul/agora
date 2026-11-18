@@ -1,8 +1,10 @@
 import json
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
 import aiosqlite
+import pytest
 
 from agora.debate.models import DebateStatus
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
@@ -317,3 +319,57 @@ async def test_v11_keeps_historical_documents_and_claims_unknown(
   assert columns['claim_evidence']['publication_date'][3] == 0
   assert 'document_version' in columns['claim_evidence']
   assert 'flags' in columns['verification_cache']
+
+
+async def test_v12_adds_moderator_commands_to_v11_database(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:11], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'paused', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute(
+      'SELECT name FROM pragma_table_info(?)', ('moderator_commands',)
+    ) as cursor:
+      columns = {row[0] for row in await cursor.fetchall()}
+    async with conn.execute(
+      "SELECT status FROM debates WHERE id = 'd1'"
+    ) as cursor:
+      status = await cursor.fetchone()
+    insert = (
+      'INSERT INTO moderator_commands (debate_id, command_id, type,'
+      ' payload, status, created_at, settled_at)'
+      " VALUES ('d1', 'c1', 'stop', '{}', ?, 't', 't')"
+    )
+    await conn.execute(insert, ('accepted',))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(insert, ('accepted',))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(insert.replace("'c1'", "'c2'"), ('maybe',))
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),) == (12,)
+  assert columns == {
+    'debate_id',
+    'command_id',
+    'type',
+    'payload',
+    'status',
+    'code',
+    'message',
+    'created_at',
+    'settled_at',
+  }
+  assert status == ('paused',)

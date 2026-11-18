@@ -24,11 +24,17 @@ instead, and the moderator can retry or skip the verification after the
 restart. A crash after a verification completed but before the next
 round opened still yields `interrupted`.
 
+A debate left `pausing` (the crash hit while a moderator pause was
+cancelling its task) becomes `paused`, keeping its reason
+(`moderator_pause` when it had none); its pending ledger rows and
+verifications are settled as above and its rounds are left as they are,
+for the moderator's resume. It is never resumed automatically.
+
 Completed interventions and costs are kept and generation is never
 resumed. The LangGraph checkpoint (thread id = debate id) is compared with
 the persisted interventions: a disagreement is logged and noted in the
-reason as `server_crash:checkpoint_mismatch`. Only `running` debates are
-touched, so running it again changes nothing.
+reason as `server_crash:checkpoint_mismatch`. Only `running` and
+`pausing` debates are touched, so running it again changes nothing.
 """
 
 import logging
@@ -51,6 +57,11 @@ AWAITING_REASON = 'verification_failed'
 INTERRUPTED_MESSAGE = (
   'El debate se interrumpió por un cierre inesperado del servidor.'
 )
+PAUSE_REASON = 'moderator_pause'
+PAUSED_MESSAGE = (
+  'El debate quedó en pausa por un cierre inesperado del servidor mientras'
+  ' se pausaba. El moderador puede reanudarlo o detenerlo.'
+)
 AWAITING_MESSAGE = (
   'Un cierre inesperado del servidor interrumpió la verificación de la '
   'ronda {round}. El debate espera a que el moderador la reintente o '
@@ -62,6 +73,18 @@ class RecoveryStore(Protocol):
   """Persistence operations needed to reconcile crashed debates."""
 
   async def running_debate_ids(self) -> list[str]: ...
+
+  async def pausing_debate_ids(self) -> list[str]: ...
+
+  async def mark_paused(
+    self, debate_id: str, *, default_reason: str, ended_at: datetime
+  ) -> str | None:
+    """In one transaction, if the debate is still `pausing`: set it
+    `paused` (keeping its reason, `default_reason` when it had none) and
+    settle its pending ledger rows and verifications like
+    `mark_interrupted`. The stored reason, or `None` when it was no longer
+    pausing."""
+    ...
 
   async def max_sequence(self, debate_id: str) -> int:
     """Highest persisted intervention sequence, 0 when none."""
@@ -102,8 +125,33 @@ async def reconcile_interrupted_debates(
   checkpointer: BaseCheckpointSaver[Any],
   sink: EventSink,
 ) -> list[RecoveredDebate]:
-  """Reconcile every `running` debate; see the module docstring."""
+  """Reconcile every `running` and `pausing` debate; see the module
+  docstring."""
   recovered: list[RecoveredDebate] = []
+  for debate_id in await store.pausing_debate_ids():
+    reason = await store.mark_paused(
+      debate_id, default_reason=PAUSE_REASON, ended_at=utc_now()
+    )
+    if reason is None:
+      continue
+    logger.warning('Debate %s was cut off while pausing', debate_id)
+    await sink.publish(
+      'debate.status',
+      debate_id,
+      {
+        'status': DebateStatus.PAUSED.value,
+        'reason': reason,
+        'message': PAUSED_MESSAGE,
+      },
+    )
+    recovered.append(
+      RecoveredDebate(
+        debate_id,
+        reason,
+        await store.max_sequence(debate_id),
+        await _checkpoint_next_sequence(checkpointer, debate_id),
+      )
+    )
   for debate_id in await store.running_debate_ids():
     persisted = await store.max_sequence(debate_id)
     next_sequence = await _checkpoint_next_sequence(checkpointer, debate_id)

@@ -4,6 +4,7 @@ from datetime import datetime
 
 import aiosqlite
 
+from agora.debate.lifecycle import ensure_transition
 from agora.debate.models import DebateStatus, RoundStatus
 from agora.verification.models import RoundVerificationStatus
 
@@ -28,6 +29,42 @@ class SqliteRecoveryRepository:
       (DebateStatus.RUNNING.value,),
     ) as cursor:
       return [row[0] for row in await cursor.fetchall()]
+
+  async def pausing_debate_ids(self) -> list[str]:
+    async with self._conn.execute(
+      'SELECT id FROM debates WHERE status = ? ORDER BY created_at, id',
+      (DebateStatus.PAUSING.value,),
+    ) as cursor:
+      return [row[0] for row in await cursor.fetchall()]
+
+  async def mark_paused(
+    self, debate_id: str, *, default_reason: str, ended_at: datetime
+  ) -> str | None:
+    ensure_transition(
+      DebateStatus.PAUSING, DebateStatus.PAUSED, debate_id=debate_id
+    )
+    try:
+      async with self._conn.execute(
+        'UPDATE debates SET status = ?,'
+        ' status_reason = COALESCE(status_reason, ?)'
+        ' WHERE id = ? AND status = ? RETURNING status_reason',
+        (
+          DebateStatus.PAUSED.value,
+          default_reason,
+          debate_id,
+          DebateStatus.PAUSING.value,
+        ),
+      ) as cursor:
+        row = await cursor.fetchone()
+      if row is None:
+        await self._conn.rollback()
+        return None
+      await self._settle_cut_off_work(debate_id, ended_at)
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+    return str(row[0])
 
   async def max_sequence(self, debate_id: str) -> int:
     async with self._conn.execute(
@@ -68,6 +105,7 @@ class SqliteRecoveryRepository:
     ended_at: datetime,
     status: DebateStatus = DebateStatus.INTERRUPTED,
   ) -> bool:
+    ensure_transition(DebateStatus.RUNNING, status, debate_id=debate_id)
     # sqlite3 opens one implicit transaction before the first UPDATE; the
     # updates commit (or roll back) together.
     try:
@@ -94,26 +132,33 @@ class SqliteRecoveryRepository:
           RoundStatus.RUNNING.value,
         ),
       )
-      await self._conn.execute(
-        "UPDATE cost_records SET accounting_status = 'incomplete',"
-        " estimated = 1 WHERE debate_id = ? AND accounting_status = 'pending'",
-        (debate_id,),
-      )
-      # A verification cut off by the crash is never resumed.
-      await self._conn.execute(
-        "UPDATE round_verifications SET status = 'failed',"
-        " error = 'interrupted', completed_at = ?"
-        " WHERE debate_id = ? AND status = 'pending'",
-        (ended_at.isoformat(), debate_id),
-      )
-      await self._conn.execute(
-        "UPDATE verification_attempts SET status = 'failed',"
-        " error = 'interrupted', completed_at = ?"
-        " WHERE debate_id = ? AND status = 'pending'",
-        (ended_at.isoformat(), debate_id),
-      )
+      await self._settle_cut_off_work(debate_id, ended_at)
     except BaseException:
       await self._conn.rollback()
       raise
     await self._conn.commit()
     return True
+
+  async def _settle_cut_off_work(
+    self, debate_id: str, ended_at: datetime
+  ) -> None:
+    """Inside the caller's transaction: pending ledger rows become
+    incomplete and pending verifications fail as `interrupted`."""
+    await self._conn.execute(
+      "UPDATE cost_records SET accounting_status = 'incomplete',"
+      " estimated = 1 WHERE debate_id = ? AND accounting_status = 'pending'",
+      (debate_id,),
+    )
+    # A verification cut off by the crash is never resumed.
+    await self._conn.execute(
+      "UPDATE round_verifications SET status = 'failed',"
+      " error = 'interrupted', completed_at = ?"
+      " WHERE debate_id = ? AND status = 'pending'",
+      (ended_at.isoformat(), debate_id),
+    )
+    await self._conn.execute(
+      "UPDATE verification_attempts SET status = 'failed',"
+      " error = 'interrupted', completed_at = ?"
+      " WHERE debate_id = ? AND status = 'pending'",
+      (ended_at.isoformat(), debate_id),
+    )

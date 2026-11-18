@@ -499,3 +499,40 @@ async def test_interventions_store_the_seq_of_their_completed_event(
     'event_seq' not in e.payload['intervention']
     for e in env.bus.of_type('intervention.completed')
   )
+
+
+async def test_stop_of_a_paused_debate_persists_stopped(env: Env) -> None:
+  env.settings = env.settings.model_copy(
+    update={'fake_price_usd_per_1k_tokens': Decimal('1')}
+  )
+  await env.create(
+    rounds=3, max_cost_eur=Decimal('1.0'), max_words_per_intervention=30
+  )
+  runner = env.runner(fake_llm())
+  await runner.start('d1')
+  await runner.wait('d1')
+  assert (await env.debate()).status is DebateStatus.PAUSED
+
+  assert await runner.stop('d1') is True
+
+  debate = await env.debate()
+  assert debate.status is DebateStatus.STOPPED
+  assert debate.status_reason == 'moderator_stop'
+  rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
+  assert rounds[-1].status is RoundStatus.CANCELLED
+  completed = env.bus.of_type('round.completed')[-1]
+  assert completed.payload['status'] == 'cancelled'
+  last = env.bus.of_type('debate.status')[-1]
+  assert last.payload['status'] == 'stopped'
+  assert last.payload['reason'] == 'moderator_stop'
+  assert not runner.is_running('d1')
+
+
+async def test_stop_of_a_finished_debate_returns_false(env: Env) -> None:
+  await env.create(rounds=1, max_words_per_intervention=20)
+  runner = env.runner(fake_llm())
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  assert await runner.stop('d1') is False
+  assert (await env.debate()).status is DebateStatus.FINISHED

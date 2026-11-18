@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Protocol
 
+from agora.debate.commands import CommandRecord
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -30,7 +31,12 @@ class DebateRepository(Protocol):
     *,
     reason: str | None = None,
   ) -> None:
-    """Set the status and replace the reason (cleared when omitted)."""
+    """Set the status and replace the reason (cleared when omitted).
+
+    The move is checked atomically against the persisted status with
+    `agora.debate.lifecycle`: an invalid one raises
+    `InvalidStatusTransitionError` and changes nothing.
+    """
     ...
 
   async def append_intervention(self, intervention: Intervention) -> None: ...
@@ -73,3 +79,16 @@ class RoundRepository(Protocol):
     ...
 
   async def list_rounds(self, debate_id: str) -> list[Round]: ...
+
+
+class ModeratorCommandRepository(Protocol):
+  """Settled moderator commands, unique per debate and command id."""
+
+  async def get(
+    self, debate_id: str, command_id: str
+  ) -> CommandRecord | None: ...
+
+  async def add(self, record: CommandRecord) -> None:
+    """Store a settled command with an id; `DuplicateCommandError` when
+    the id was already recorded for that debate."""
+    ...

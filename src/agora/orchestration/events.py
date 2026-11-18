@@ -38,6 +38,17 @@ Event types and payload fields:
   `estimated_eur` (estimated, incomplete or pending calls) as decimal
   strings, plus `has_incomplete` (bool).
 - `error`: `code`, `message` (Spanish).
+
+Connection-only messages (`ConnectionMessageType`) are sent by the
+WebSocket to one client, never through the sink, and carry `seq: null`
+(except the snapshot, whose `seq` is its cursor):
+
+- `debate.snapshot`: the persisted state on connect.
+- `command.accepted`: `command_id`, `type`; sent to the sender after the
+  command's effect is persisted (its `debate.status` events, if any, are
+  published on the bus as usual).
+- `command.rejected`: `command_id`, `type`, `code`, `message` (Spanish).
+- `error` (with `seq: null`): a rejected message without `command_id`.
 """
 
 from typing import Any, Literal, Protocol
@@ -57,6 +68,14 @@ EventType = Literal[
   'intervention.completed',
   'intervention.cancelled',
   'cost.updated',
+  'error',
+]
+
+
+ConnectionMessageType = Literal[
+  'debate.snapshot',
+  'command.accepted',
+  'command.rejected',
   'error',
 ]
 

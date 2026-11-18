@@ -18,6 +18,7 @@ from agora.config import Settings, get_settings
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.llm.factory import build_inner_llm
 from agora.orchestration.checkpointing import open_checkpointer
+from agora.orchestration.commands import ModeratorCommandService
 from agora.orchestration.event_bus import EventBus
 from agora.orchestration.recovery import reconcile_interrupted_debates
 from agora.orchestration.runner import DebateRunner
@@ -84,12 +85,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         retrieval_provider=knowledge.retrieval,
       )
       stack.push_async_callback(runner.shutdown)
+      commands = ModeratorCommandService(
+        runner=runner,
+        connect=lambda: open_database(resolved.database_path),
+      )
       app.state.settings = resolved
       app.state.database = database
       app.state.database_write_lock = write_lock
       app.state.knowledge = knowledge
       app.state.event_bus = bus
       app.state.runner = runner
+      app.state.commands = commands
       yield
 
   app = FastAPI(title='Ágora', version='0.1.0', lifespan=lifespan)

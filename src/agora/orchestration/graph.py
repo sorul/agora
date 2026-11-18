@@ -41,6 +41,7 @@ persisted and announced, its explicit `[RECTIFICO V-…]` /
 claims (see `orchestration.corrections`).
 """
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -138,6 +139,8 @@ class DebateContext:
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
+  # Set once this run persisted its first status change.
+  status_persisted: asyncio.Event = field(default_factory=asyncio.Event)
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -154,9 +157,14 @@ class DebateContext:
     reason: str | None = None,
     message: str | None = None,
   ) -> None:
-    """Persist the status, then publish it."""
+    """Persist the status, then publish it.
+
+    The repository enforces the lifecycle table: an invalid move raises
+    `InvalidStatusTransitionError` before anything is published.
+    """
     await self.debates.update_status(self.debate_id, status, reason=reason)
     self.status = status
+    self.status_persisted.set()
     await self.sink.publish(
       'debate.status',
       self.debate_id,

@@ -18,8 +18,10 @@ from pydantic import TypeAdapter
 from agora.debate.errors import (
   DebateNotFoundError,
   DuplicateInterventionError,
+  InvalidStatusTransitionError,
   UnknownPartyError,
 )
+from agora.debate.lifecycle import sources_of
 from agora.debate.models import (
   Debate,
   DebateConfig,
@@ -44,7 +46,11 @@ _CITATION_COLUMNS = (
 
 
 class SqliteDebateRepository:
-  """Stores debates and interventions; JSON columns keep Decimal as text."""
+  """Stores debates and interventions; JSON columns keep Decimal as text.
+
+  `add` stores the debate with whatever status it carries (new debates
+  are `created`); every later change goes through `update_status`.
+  """
 
   def __init__(self, conn: aiosqlite.Connection) -> None:
     self._conn = conn
@@ -112,13 +118,25 @@ class SqliteDebateRepository:
     *,
     reason: str | None = None,
   ) -> None:
+    # The guard and the write are one statement: no concurrent writer can
+    # slip an incompatible status in between.
+    sources = sorted(s.value for s in sources_of(status))
+    placeholders = ', '.join('?' for _ in sources)
     cursor = await self._conn.execute(
-      'UPDATE debates SET status = ?, status_reason = ? WHERE id = ?',
-      (status.value, reason, debate_id),
+      'UPDATE debates SET status = ?, status_reason = ?'
+      f' WHERE id = ? AND status IN ({placeholders})',
+      (status.value, reason, debate_id, *sources),
     )
     await self._conn.commit()
-    if cursor.rowcount == 0:
+    if cursor.rowcount > 0:
+      return
+    async with self._conn.execute(
+      'SELECT status FROM debates WHERE id = ?', (debate_id,)
+    ) as found:
+      row = await found.fetchone()
+    if row is None:
       raise DebateNotFoundError(debate_id)
+    raise InvalidStatusTransitionError(debate_id, DebateStatus(row[0]), status)
 
   async def _unknown_parties(self, party_ids: tuple[str, ...]) -> list[str]:
     placeholders = ', '.join('?' for _ in party_ids)

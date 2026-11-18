@@ -48,6 +48,7 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'documents',
     'intervention_citations',
     'interventions',
+    'moderator_commands',
     'parties',
     'retrieval_logs',
     'round_verifications',

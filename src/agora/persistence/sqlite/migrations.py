@@ -320,4 +320,22 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE verification_cache
     ADD COLUMN flags TEXT NOT NULL DEFAULT '[]';
   """,
+  # 12: Phase 4 moderator command protocol. One row per settled command
+  # sent with a client `command_id`, unique per debate, so a duplicate id
+  # replays the stored ack instead of applying the command again. The new
+  # `pausing` debate status needs no migration (statuses are TEXT).
+  """
+  CREATE TABLE moderator_commands (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    command_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL CHECK (status IN ('accepted', 'rejected')),
+    code TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL,
+    settled_at TEXT NOT NULL,
+    UNIQUE (debate_id, command_id)
+  );
+  """,
 )

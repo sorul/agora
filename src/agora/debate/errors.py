@@ -1,5 +1,7 @@
 """Errors raised by debate ports, independent of any adapter."""
 
+from agora.debate.models import DebateStatus
+
 
 class DebateNotFoundError(LookupError):
   """The referenced debate does not exist."""
@@ -19,3 +21,21 @@ class DuplicateRoundError(ValueError):
 
 class RoundNotFoundError(LookupError):
   """The referenced round does not exist."""
+
+
+class InvalidStatusTransitionError(ValueError):
+  """The debate lifecycle does not allow moving `source` to `target`."""
+
+  def __init__(
+    self, debate_id: str, source: DebateStatus, target: DebateStatus
+  ) -> None:
+    super().__init__(
+      f'debate {debate_id} cannot go from {source.value} to {target.value}'
+    )
+    self.debate_id = debate_id
+    self.source = source
+    self.target = target
+
+
+class DuplicateCommandError(ValueError):
+  """A moderator command with the same id was already recorded."""

@@ -15,6 +15,9 @@ NonNegativeInt = Annotated[int, Field(ge=0)]
 class DebateStatus(StrEnum):
   CREATED = 'created'
   RUNNING = 'running'
+  # Persisted while the active task is being cancelled for a moderator
+  # pause; startup recovery turns a leftover `pausing` into `paused`.
+  PAUSING = 'pausing'
   PAUSED = 'paused'
   STOPPED = 'stopped'
   FINISHED = 'finished'

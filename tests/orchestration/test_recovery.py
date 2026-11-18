@@ -22,6 +22,7 @@ from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.event_bus import EventBus
 from agora.orchestration.recovery import (
   INTERRUPTED_MESSAGE,
+  PAUSED_MESSAGE,
   reconcile_interrupted_debates,
 )
 from agora.orchestration.runner import DebateNotStartableError, DebateRunner
@@ -82,10 +83,11 @@ async def add_debate(
       topic='Tema',
       party_ids=PARTY_IDS[:2],
       config=DebateConfig(rounds=1, max_words_per_intervention=20),
+      # Seeded directly: a crash may leave any status behind.
+      status=status,
+      status_reason=None if status is DebateStatus.CREATED else 'razón',
     )
   )
-  if status is not DebateStatus.CREATED:
-    await debates.update_status(debate_id, status, reason='razón')
 
 
 async def reconcile(settings: Settings, bus: EventBus) -> list[Any]:
@@ -306,3 +308,55 @@ async def test_pending_round_verifications_fail_as_interrupted(
   assert running[1].completed_at is not None
   # Only debates left running by the crash are reconciled.
   assert [r.status for r in paused] == [RoundVerificationStatus.PENDING]
+
+
+@pytest.mark.parametrize(
+  ('reason', 'expected'),
+  [('moderator_pause', 'moderator_pause'), (None, 'moderator_pause')],
+)
+async def test_a_pausing_debate_becomes_paused_and_is_never_resumed(
+  settings: Settings, reason: str | None, expected: str
+) -> None:
+  conn = await open_database(settings.database_path)
+  try:
+    await SqliteDebateRepository(conn).add(
+      Debate(
+        id='d1',
+        topic='Tema',
+        party_ids=PARTY_IDS[:2],
+        config=DebateConfig(rounds=1, max_words_per_intervention=20),
+        status=DebateStatus.PAUSING,
+        status_reason=reason,
+      )
+    )
+    await SqliteRoundRepository(conn).start_round('d1', 1)
+    await SqliteCostRepository(conn).save(pending_cost('d1'))
+  finally:
+    await conn.close()
+
+  bus = EventBus()
+  async with bus.subscribe('d1') as subscription:
+    recovered = await reconcile(settings, bus)
+    again = await reconcile(settings, bus)
+    event = await asyncio.wait_for(anext(subscription), 1)
+
+  conn = await open_database(settings.database_path)
+  try:
+    debate = await SqliteDebateRepository(conn).get('d1')
+    [cost] = await SqliteCostRepository(conn).list_for_debate('d1')
+  finally:
+    await conn.close()
+
+  assert [r.debate_id for r in recovered] == ['d1']
+  assert recovered[0].reason == expected
+  assert again == []
+  assert debate is not None
+  assert debate.status is DebateStatus.PAUSED
+  assert debate.status_reason == expected
+  # The cut-off call may have been billed: never under-count it.
+  assert cost.accounting_status == 'incomplete'
+  assert event.payload == {
+    'status': 'paused',
+    'reason': expected,
+    'message': PAUSED_MESSAGE,
+  }

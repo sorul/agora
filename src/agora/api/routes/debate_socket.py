@@ -15,27 +15,49 @@ Client messages are JSON objects whose `type` is `start`, `stop`,
 `retry_verification` or `skip_verification`. The last two are the
 moderator's decision on an `awaiting_verification` debate (retry the
 failed round verification, or continue without it); in any other status
-they answer `not_awaiting_verification`. Disconnecting only unsubscribes;
+they answer `not_awaiting_verification`. `stop` also ends a debate that
+waits for the moderator without a task (`paused`,
+`awaiting_verification`, `interrupted`). Disconnecting only unsubscribes;
 the debate keeps running.
+
+Command protocol (see `orchestration.commands`): a message may also carry
+`command_id` (1-64 characters of `[A-Za-z0-9_-]`), an optional `payload`
+object and an optional `expected_status`. A command with an id is
+answered to this connection only, after its effect is persisted, with
+`command.accepted {command_id, type}` or `command.rejected {command_id,
+type, code, message}` (`seq: null`); a duplicate id replays the stored
+answer without applying the command again. A malformed message with a
+valid id is rejected with `invalid_message` and not recorded. Messages
+without an id keep the legacy behavior: nothing on success, an `error`
+envelope on rejection. Acks are not bus events: they answer one sender,
+and every state change they confirm is already broadcast (with its
+`seq`) as a `debate.status` event.
 """
 
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, cast
 
 from fastapi import APIRouter, WebSocket
+from pydantic import ValidationError
 
 from agora.api.queries import load_debate_detail
-from agora.debate.errors import DebateNotFoundError
-from agora.orchestration.event_bus import EventBus, Subscription
-from agora.orchestration.runner import (
-  DebateAlreadyRunningError,
-  DebateNotAwaitingVerificationError,
-  DebateNotStartableError,
-  DebateRunner,
+from agora.debate.commands import (
+  COMMAND_ID_PATTERN,
+  COMMAND_TYPES,
+  CommandRecord,
+  ModeratorCommand,
 )
+from agora.orchestration.commands import (
+  REJECTION_MESSAGES,
+  ModeratorCommandService,
+)
+from agora.orchestration.event_bus import EventBus, Subscription
+from agora.orchestration.runner import DebateRunner
 
 router = APIRouter()
 
@@ -44,21 +66,6 @@ NOT_FOUND_CLOSE_CODE = 4404
 DROPPED_CLOSE_CODE = 1013
 
 Send = Callable[[dict[str, Any]], Awaitable[None]]
-
-_ERRORS = {
-  'debate_not_found': 'El debate no existe.',
-  'invalid_message': (
-    'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
-    ' "retry_verification" o "skip_verification".'
-  ),
-  'already_running': 'El debate ya está en marcha.',
-  'not_startable': 'Solo se puede iniciar un debate recién creado.',
-  'not_running': 'El debate no está en marcha.',
-  'not_awaiting_verification': (
-    'El debate no está esperando una decisión sobre la verificación.'
-  ),
-}
-_COMMANDS = ('start', 'stop', 'retry_verification', 'skip_verification')
 
 
 def _envelope(
@@ -80,7 +87,39 @@ def _envelope(
 
 def _error(debate_id: str, code: str) -> dict[str, Any]:
   return _envelope(
-    'error', debate_id, {'code': code, 'message': _ERRORS[code]}, seq=None
+    'error',
+    debate_id,
+    {'code': code, 'message': REJECTION_MESSAGES[code]},
+    seq=None,
+  )
+
+
+def _ack(record: CommandRecord) -> dict[str, Any]:
+  payload: dict[str, Any] = {
+    'command_id': record.command_id,
+    'type': record.type,
+  }
+  if record.status == 'rejected':
+    payload['code'] = record.code
+    payload['message'] = record.message
+  return _envelope(
+    f'command.{record.status}', record.debate_id, payload, seq=None
+  )
+
+
+def _invalid(debate_id: str, invalid: '_Invalid') -> dict[str, Any]:
+  if invalid.command_id is None:
+    return _error(debate_id, 'invalid_message')
+  return _envelope(
+    'command.rejected',
+    debate_id,
+    {
+      'command_id': invalid.command_id,
+      'type': invalid.type,
+      'code': 'invalid_message',
+      'message': REJECTION_MESSAGES['invalid_message'],
+    },
+    seq=None,
   )
 
 
@@ -89,6 +128,7 @@ async def debate_socket(websocket: WebSocket, debate_id: str) -> None:
   state = websocket.app.state
   bus = cast(EventBus, state.event_bus)
   runner = cast(DebateRunner, state.runner)
+  commands = cast(ModeratorCommandService, state.commands)
   await websocket.accept()
   lock = asyncio.Lock()
 
@@ -118,7 +158,9 @@ async def debate_socket(websocket: WebSocket, debate_id: str) -> None:
     await send(_envelope('debate.snapshot', debate_id, snapshot, seq=seq))
 
     forward = asyncio.create_task(_forward(subscription, send, known))
-    receive = asyncio.create_task(_receive(websocket, send, runner, debate_id))
+    receive = asyncio.create_task(
+      _receive(websocket, send, commands, debate_id)
+    )
     _, pending = await asyncio.wait(
       {forward, receive}, return_when=asyncio.FIRST_COMPLETED
     )
@@ -144,53 +186,55 @@ async def _forward(
 
 
 async def _receive(
-  websocket: WebSocket, send: Send, runner: DebateRunner, debate_id: str
+  websocket: WebSocket,
+  send: Send,
+  commands: ModeratorCommandService,
+  debate_id: str,
 ) -> None:
   while True:
     message = await websocket.receive()
     if message['type'] == 'websocket.disconnect':
       return
     command = _parse(message.get('text'))
-    if command in ('start', 'retry_verification', 'skip_verification'):
-      code = await _launch(runner, debate_id, command)
-    elif command == 'stop':
-      stopped = await runner.stop(debate_id)
-      code = None if stopped else 'not_running'
-    else:
-      code = 'invalid_message'
-    if code is not None:
-      await send(_error(debate_id, code))
+    if isinstance(command, _Invalid):
+      await send(_invalid(debate_id, command))
+      continue
+    record = await commands.handle(debate_id, command)
+    if command.command_id is not None:
+      await send(_ack(record))
+    elif record.code is not None:
+      await send(_error(debate_id, record.code))
 
 
-def _parse(text: str | None) -> str | None:
+@dataclass(frozen=True)
+class _Invalid:
+  """A message that is not a valid command; `command_id` is kept only
+  when it is itself valid, so the sender can match the rejection."""
+
+  command_id: str | None = None
+  type: Any = None
+
+
+def _parse(text: str | None) -> ModeratorCommand | _Invalid:
   if text is None:
-    return None
+    return _Invalid()
   try:
     data = json.loads(text)
   except ValueError:
-    return None
+    return _Invalid()
   if not isinstance(data, dict):
-    return None
-  command = data.get('type')
-  return command if command in _COMMANDS else None
-
-
-async def _launch(
-  runner: DebateRunner, debate_id: str, command: str
-) -> str | None:
-  actions = {
-    'start': runner.start,
-    'retry_verification': runner.retry_verification,
-    'skip_verification': runner.skip_verification,
-  }
+    return _Invalid()
+  raw_id = data.get('command_id')
+  command_id = (
+    raw_id
+    if isinstance(raw_id, str) and re.fullmatch(COMMAND_ID_PATTERN, raw_id)
+    else None
+  )
+  if 'command_id' in data and command_id is None:
+    return _Invalid()
+  if data.get('type') not in COMMAND_TYPES:
+    return _Invalid(command_id, data.get('type'))
   try:
-    await actions[command](debate_id)
-  except DebateAlreadyRunningError:
-    return 'already_running'
-  except DebateNotStartableError:
-    return 'not_startable'
-  except DebateNotAwaitingVerificationError:
-    return 'not_awaiting_verification'
-  except DebateNotFoundError:
-    return 'debate_not_found'
-  return None
+    return ModeratorCommand.model_validate(data)
+  except ValidationError:
+    return _Invalid(command_id, data.get('type'))

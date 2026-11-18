@@ -1,0 +1,153 @@
+"""Moderator commands: one serialized entry point in front of the runner.
+
+`ModeratorCommandService.handle` applies one `ModeratorCommand` and
+returns its settled `CommandRecord`. It adds no second orchestration:
+the `DebateRunner` still owns the tasks and the status outcomes; the
+service only orders, validates, deduplicates and records commands.
+
+- Ordering: one asyncio lock per debate serializes every command of that
+  debate, from any connection, in arrival order (no concurrent start or
+  resume of the same debate).
+- Dedupe: a command with a `command_id` already recorded for the debate
+  returns the stored record unchanged and is not applied again; this is
+  checked under the lock, so concurrent duplicates also apply once.
+- Validation: against the persisted debate (`debate_not_found`;
+  `stale_command` when `expected_status` differs from the persisted
+  status), then the runner's own guards (`not_startable`,
+  `already_running`, `not_awaiting_verification`, `not_running`).
+- Acceptance is returned only after the effect is persisted: `stop` waits
+  for the task to record `stopped` (or persists it itself for a debate
+  without a task); `start` and the verification decisions wait for the
+  run's first persisted status change.
+- Recording: only commands with an id are stored (`moderator_commands`),
+  after they settle; a debate that does not exist has nothing to attach
+  a record to. A crash between applying and recording loses the record,
+  and a retried duplicate is then validated afresh (it can no longer
+  apply twice: the status already moved on).
+"""
+
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable
+
+import aiosqlite
+
+from agora.debate.commands import CommandRecord, ModeratorCommand
+from agora.debate.errors import DebateNotFoundError, DuplicateCommandError
+from agora.orchestration.runner import (
+  DebateAlreadyRunningError,
+  DebateNotAwaitingVerificationError,
+  DebateNotStartableError,
+  DebateRunner,
+)
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
+from agora.persistence.sqlite.moderator_command_repository import (
+  SqliteModeratorCommandRepository,
+)
+from agora.shared.types import utc_now
+
+Connect = Callable[[], Awaitable[aiosqlite.Connection]]
+
+REJECTION_MESSAGES: dict[str, str] = {
+  'debate_not_found': 'El debate no existe.',
+  'invalid_message': (
+    'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
+    ' "retry_verification" o "skip_verification".'
+  ),
+  'already_running': 'El debate ya está en marcha.',
+  'not_startable': 'Solo se puede iniciar un debate recién creado.',
+  'not_running': 'El debate no está en marcha.',
+  'not_awaiting_verification': (
+    'El debate no está esperando una decisión sobre la verificación.'
+  ),
+  'stale_command': (
+    'La orden no se aplicó: el estado del debate ha cambiado desde que se'
+    ' envió.'
+  ),
+}
+
+
+class ModeratorCommandService:
+  """Serializes, validates, applies and records moderator commands."""
+
+  def __init__(self, *, runner: DebateRunner, connect: Connect) -> None:
+    self._runner = runner
+    self._connect = connect
+    self._locks: dict[str, asyncio.Lock] = {}
+
+  async def handle(
+    self, debate_id: str, command: ModeratorCommand
+  ) -> CommandRecord:
+    lock = self._locks.setdefault(debate_id, asyncio.Lock())
+    async with lock:
+      conn = await self._connect()
+      try:
+        return await self._handle(conn, debate_id, command)
+      finally:
+        await conn.close()
+
+  async def _handle(
+    self,
+    conn: aiosqlite.Connection,
+    debate_id: str,
+    command: ModeratorCommand,
+  ) -> CommandRecord:
+    commands = SqliteModeratorCommandRepository(conn)
+    if command.command_id is not None:
+      stored = await commands.get(debate_id, command.command_id)
+      if stored is not None:
+        return stored
+    received = utc_now()
+    debate = await SqliteDebateRepository(conn).get(debate_id)
+    if debate is None:
+      code: str | None = 'debate_not_found'
+    elif (
+      command.expected_status is not None
+      and command.expected_status is not debate.status
+    ):
+      code = 'stale_command'
+    else:
+      code = await self._apply(debate_id, command)
+    record = CommandRecord(
+      debate_id=debate_id,
+      command_id=command.command_id,
+      type=command.type,
+      payload=command.payload,
+      status='accepted' if code is None else 'rejected',
+      code=code,
+      message=None if code is None else REJECTION_MESSAGES[code],
+      created_at=received,
+      settled_at=utc_now(),
+    )
+    if debate is not None and command.command_id is not None:
+      # The lock rules out a concurrent duplicate of this service; a
+      # second process would lose the race here and keep its own ack.
+      with contextlib.suppress(DuplicateCommandError, DebateNotFoundError):
+        await commands.add(record)
+    return record
+
+  async def _apply(
+    self, debate_id: str, command: ModeratorCommand
+  ) -> str | None:
+    """Apply the command; the rejection code, or `None` when accepted."""
+    runner = self._runner
+    if command.type == 'stop':
+      stopped = await runner.stop(debate_id)
+      return None if stopped else 'not_running'
+    actions = {
+      'start': runner.start,
+      'retry_verification': runner.retry_verification,
+      'skip_verification': runner.skip_verification,
+    }
+    try:
+      await actions[command.type](debate_id)
+    except DebateAlreadyRunningError:
+      return 'already_running'
+    except DebateNotStartableError:
+      return 'not_startable'
+    except DebateNotAwaitingVerificationError:
+      return 'not_awaiting_verification'
+    except DebateNotFoundError:
+      return 'debate_not_found'
+    await runner.wait_status_change(debate_id)
+    return None

@@ -9,13 +9,17 @@ SQLite (WAL mode) serializes writes across connections.
 Outcomes:
 
 - finished normally: the graph sets status `finished`.
+- `stop` of a debate without a task that waits for the moderator
+  (`paused`, `awaiting_verification`, `interrupted`, a leftover
+  `pausing`): its still-open round is closed as `cancelled` and the
+  status becomes `stopped` with reason `moderator_stop`; no task runs.
 - cancelled (`stop` or `shutdown`): the live intervention is announced as
   `intervention.cancelled` and its partial text is discarded, the open
   round is closed as `cancelled`, and the status becomes `stopped` with
   reason `moderator_stop` or `server_shutdown`.
 - `BudgetExceededError`: status `paused` with reason `budget_exhausted` or
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
-  The open round stays `running`: resuming is a later phase.
+  The open round stays `running` until the moderator resumes or stops.
 - `LLMError`: status `failed` with a safe reason such as `llm_timeout`.
 - retrieval failures in documentary mode never end a debate: the turn
   just has no evidence (see `orchestration.grounding`).
@@ -59,7 +63,11 @@ from agora.billing.budget import BudgetExceededError, BudgetGuard
 from agora.billing.metered import CostUpdate
 from agora.billing.models import CostBreakdown, format_eur
 from agora.config import Settings
-from agora.debate.errors import DebateNotFoundError
+from agora.debate.errors import (
+  DebateNotFoundError,
+  InvalidStatusTransitionError,
+)
+from agora.debate.lifecycle import STOPPABLE_WITHOUT_TASK
 from agora.debate.models import DebateStatus, RoundStatus
 from agora.llm.errors import (
   LLMAuthenticationError,
@@ -227,18 +235,85 @@ class DebateRunner:
     # run either.
     await asyncio.sleep(0)
 
+  async def wait_status_change(self, debate_id: str) -> None:
+    """Wait until the current run persisted its first status change (or
+    ended): a command is acknowledged only after its effect is stored."""
+    run = self._runs.get(debate_id)
+    if run is None or run.task is None or run.context is None:
+      return
+    changed = asyncio.ensure_future(run.context.status_persisted.wait())
+    try:
+      await asyncio.wait(
+        {changed, run.task}, return_when=asyncio.FIRST_COMPLETED
+      )
+    finally:
+      changed.cancel()
+
   async def stop(
     self, debate_id: str, *, reason: StopReason = 'moderator_stop'
   ) -> bool:
-    """Cancel the debate and wait for it; False if it was not running."""
+    """Cancel the debate and wait for it.
+
+    A debate without a task that waits for the moderator (see
+    `STOPPABLE_WITHOUT_TASK`) is stopped by persisting `stopped`. False
+    when there was nothing to stop (unknown, `created`, terminal, or a
+    run still being prepared).
+    """
     run = self._runs.get(debate_id)
-    if run is None or run.task is None:
+    if run is None:
+      return await self._stop_without_task(debate_id, reason)
+    if run.task is None:
       return False
     if not run.task.cancelling():
       run.stop_reason = reason
       run.task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
       await asyncio.shield(run.task)
+    return True
+
+  async def _stop_without_task(
+    self, debate_id: str, reason: StopReason
+  ) -> bool:
+    conn = await self._connect()
+    try:
+      debates = SqliteDebateRepository(conn)
+      debate = await debates.get(debate_id)
+      if debate is None or debate.status not in STOPPABLE_WITHOUT_TASK:
+        return False
+      rounds = SqliteRoundRepository(conn)
+      # A budget pause leaves its round open: stopping closes it.
+      for round_ in await rounds.list_rounds(debate_id):
+        if round_.status is not RoundStatus.RUNNING:
+          continue
+        await rounds.complete_round(
+          debate_id, round_.number, status=RoundStatus.CANCELLED
+        )
+        await self._sink.publish(
+          'round.completed',
+          debate_id,
+          {
+            'round_number': round_.number,
+            'status': RoundStatus.CANCELLED.value,
+            'reason': reason,
+          },
+        )
+      try:
+        await debates.update_status(
+          debate_id, DebateStatus.STOPPED, reason=reason
+        )
+      except InvalidStatusTransitionError:
+        return False
+    finally:
+      await conn.close()
+    await self._sink.publish(
+      'debate.status',
+      debate_id,
+      {
+        'status': DebateStatus.STOPPED.value,
+        'reason': reason,
+        'message': _STOP_MESSAGES[reason],
+      },
+    )
     return True
 
   async def wait(self, debate_id: str) -> None:
