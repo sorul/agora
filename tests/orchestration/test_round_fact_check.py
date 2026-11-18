@@ -230,7 +230,7 @@ async def test_verification_costs_are_metered_and_counted(env: Env) -> None:
   )
 
 
-async def test_budget_refusal_during_verification_pauses_the_debate(
+async def test_budget_refusal_during_verification_awaits_a_decision(
   env: Env,
 ) -> None:
   settings = env.runner_args['settings']
@@ -251,18 +251,22 @@ async def test_budget_refusal_during_verification_pauses_the_debate(
 
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
-  assert debate.status is DebateStatus.PAUSED
-  assert debate.status_reason == 'budget_exhausted'
+  assert debate.status is DebateStatus.AWAITING_VERIFICATION
+  assert debate.status_reason == 'verification_failed'
   # Refused before the provider was called; round 2 never started.
   assert fact_check_requests(llm) == []
   assert speaker_requests(llm, 2) == []
   [verification] = await verifications(env).list_rounds('d1')
   assert verification.status is RoundVerificationStatus.PAUSED
+  assert verification.error == 'budget'
   assert verification.cost_eur == 0
   assert env.bus.of_type('round.verified')[-1].payload['status'] == 'paused'
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
-  assert [r.number for r in rounds] == [1]
-  assert env.bus.of_type('error')[-1].payload['code'] == 'budget_exhausted'
+  assert [(r.number, r.status) for r in rounds] == [(1, RoundStatus.COMPLETED)]
+  error = env.bus.of_type('error')[-1].payload
+  assert error['code'] == 'verification_failed'
+  assert (error['round_number'], error['error']) == (1, 'budget')
+  assert 'presupuesto' in error['message']
 
 
 async def test_cancel_during_verification_stops_the_debate(env: Env) -> None:
@@ -293,47 +297,67 @@ async def test_cancel_during_verification_stops_the_debate(env: Env) -> None:
   ] == ['incomplete']
 
 
-async def test_verifier_failure_fails_the_round_and_the_debate_goes_on(
+async def run_until_settled(env: Env, llm: FakeLLM) -> DebateStatus:
+  runner = env.runner(llm, env.provider)
+  await runner.start('d1')
+  await runner.wait('d1')
+  debate = await SqliteDebateRepository(env.conn).get('d1')
+  assert debate is not None
+  return debate.status
+
+
+async def test_verifier_failure_pauses_the_debate_before_the_next_round(
   env: Env,
 ) -> None:
   await env.create(rounds=2)
   llm = FailingVerifier(responder=SpanishDebateResponder())
 
-  await env.run(llm, env.provider)
+  status = await run_until_settled(env, llm)
 
-  rounds = await verifications(env).list_rounds('d1')
-  assert [r.status for r in rounds] == [RoundVerificationStatus.FAILED] * 2
-  assert all(
-    r.error == 'llm_error: claim_extraction (LLMProviderError)' for r in rounds
+  assert status is DebateStatus.AWAITING_VERIFICATION
+  [verification] = await verifications(env).list_rounds('d1')
+  assert verification.status is RoundVerificationStatus.FAILED
+  assert verification.error == (
+    'llm_error: claim_extraction (LLMProviderError)'
   )
   assert await verifications(env).list_claims('d1') == []
-  # A failed round gives no feedback.
-  for request in speaker_requests(llm, 2):
-    assert 'Verificación independiente' not in request.messages[-1].content
+  # Round 2 never started; interventions and costs are kept.
+  assert speaker_requests(llm, 2) == []
+  rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
+  assert [(r.number, r.status) for r in rounds] == [(1, RoundStatus.COMPLETED)]
+  assert await SqliteDebateRepository(env.conn).list_interventions('d1')
   payloads = [e.payload for e in env.bus.of_type('round.verified')]
-  assert [p['status'] for p in payloads] == ['failed', 'failed']
+  assert [p['status'] for p in payloads] == ['failed']
+  error = env.bus.of_type('error')[-1].payload
+  assert error['code'] == 'verification_failed'
+  assert error['round_number'] == 1
+  assert error['error'] == verification.error
+  last_status = env.bus.of_type('debate.status')[-1].payload
+  assert last_status['status'] == 'awaiting_verification'
 
 
-async def test_invalid_verifier_output_fails_only_the_round(env: Env) -> None:
+async def test_invalid_verifier_output_awaits_a_decision(env: Env) -> None:
   await env.create()
   llm = with_fact_check(lambda request: 'esto no es JSON')
 
-  await env.run(llm, env.provider)
+  status = await run_until_settled(env, llm)
 
+  # Even the last round never finishes the debate silently.
+  assert status is DebateStatus.AWAITING_VERIFICATION
   [verification] = await verifications(env).list_rounds('d1')
   assert verification.status is RoundVerificationStatus.FAILED
   assert verification.error == 'invalid_output: claim_extraction'
-  assert env.bus.of_type('error') == []
 
 
-async def test_a_source_policy_refusal_fails_the_round(env: Env) -> None:
+async def test_a_source_policy_refusal_awaits_a_decision(env: Env) -> None:
   # Web search is rejected by the API and settings; the stage still never
   # lets a debate configured with it reach a non-local source.
   await env.create(web_search_enabled=True)
   llm = documentary.fake_llm()
 
-  await env.run(llm, env.provider)
+  status = await run_until_settled(env, llm)
 
+  assert status is DebateStatus.AWAITING_VERIFICATION
   [verification] = await verifications(env).list_rounds('d1')
   assert verification.status is RoundVerificationStatus.FAILED
   assert verification.error == 'external_source_disabled'

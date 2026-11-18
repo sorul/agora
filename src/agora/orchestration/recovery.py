@@ -8,9 +8,21 @@ serves requests, each one is reconciled in its own transaction:
 - its open round becomes `cancelled`;
 - its `pending` ledger rows become `incomplete`, keeping their worst-case
   estimate (the partial output is unknown), so budgets never under-count;
-- its `pending` round verifications become `failed` with error
-  `interrupted` (never resumed, so never duplicated);
-- its status becomes `interrupted` with reason `server_crash`.
+- its `pending` round verifications (and their `pending` attempt rows)
+  become `failed` with error `interrupted` (never resumed, so never
+  duplicated);
+- its status becomes `interrupted` with reason `server_crash`, unless the
+  crash hit a round verification (see below).
+
+A crash during a round verification, the first attempt or a moderator
+retry, must never let the debate advance past that round. The rule is
+structural, so it holds whichever run was cut off: when the debate has no
+`running` round, its highest round is `completed` and that round's
+verification is not settled (`pending`, `failed` or `paused`), the
+debate becomes `awaiting_verification` with reason `verification_failed`
+instead, and the moderator can retry or skip the verification after the
+restart. A crash after a verification completed but before the next
+round opened still yields `interrupted`.
 
 Completed interventions and costs are kept and generation is never
 resumed. The LangGraph checkpoint (thread id = debate id) is compared with
@@ -35,8 +47,14 @@ logger = logging.getLogger(__name__)
 
 CRASH_REASON = 'server_crash'
 MISMATCH_REASON = f'{CRASH_REASON}:checkpoint_mismatch'
+AWAITING_REASON = 'verification_failed'
 INTERRUPTED_MESSAGE = (
   'El debate se interrumpió por un cierre inesperado del servidor.'
+)
+AWAITING_MESSAGE = (
+  'Un cierre inesperado del servidor interrumpió la verificación de la '
+  'ronda {round}. El debate espera a que el moderador la reintente o '
+  'continúe sin verificarla.'
 )
 
 
@@ -49,13 +67,25 @@ class RecoveryStore(Protocol):
     """Highest persisted intervention sequence, 0 when none."""
     ...
 
+  async def unsettled_verification_round(self, debate_id: str) -> int | None:
+    """The round whose verification a crash cut off: no `running` round,
+    the highest round `completed` and its verification `pending`,
+    `failed` or `paused`. `None` otherwise."""
+    ...
+
   async def mark_interrupted(
-    self, debate_id: str, *, reason: str, ended_at: datetime
+    self,
+    debate_id: str,
+    *,
+    reason: str,
+    ended_at: datetime,
+    status: DebateStatus = DebateStatus.INTERRUPTED,
   ) -> bool:
     """In one transaction, if the debate is still `running`: cancel its
     running rounds, turn its pending ledger rows into incomplete ones,
-    fail its pending round verifications (error `interrupted`) and set
-    status `interrupted`. False when it was no longer running."""
+    fail its pending round verifications and attempts (error
+    `interrupted`) and set `status`. False when it was no longer
+    running."""
     ...
 
 
@@ -83,6 +113,15 @@ async def reconcile_interrupted_debates(
       else next_sequence == persisted + 1
     )
     reason = CRASH_REASON if consistent else MISMATCH_REASON
+    awaiting = await store.unsettled_verification_round(debate_id)
+    status = DebateStatus.INTERRUPTED
+    message = INTERRUPTED_MESSAGE
+    if awaiting is not None:
+      # The continuation seeds its sequence from storage, not from the
+      # checkpoint, so a mismatch does not prevent the decision.
+      status = DebateStatus.AWAITING_VERIFICATION
+      reason = AWAITING_REASON
+      message = AWAITING_MESSAGE.format(round=awaiting)
     if not consistent:
       logger.warning(
         'Debate %s: checkpoint next_sequence=%s but %s interventions stored',
@@ -91,18 +130,14 @@ async def reconcile_interrupted_debates(
         persisted,
       )
     if not await store.mark_interrupted(
-      debate_id, reason=reason, ended_at=utc_now()
+      debate_id, reason=reason, ended_at=utc_now(), status=status
     ):
       continue
     logger.warning('Debate %s was interrupted by a crash', debate_id)
     await sink.publish(
       'debate.status',
       debate_id,
-      {
-        'status': DebateStatus.INTERRUPTED.value,
-        'reason': reason,
-        'message': INTERRUPTED_MESSAGE,
-      },
+      {'status': status.value, 'reason': reason, 'message': message},
     )
     recovered.append(
       RecoveredDebate(debate_id, reason, persisted, next_sequence)

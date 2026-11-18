@@ -60,7 +60,9 @@ class EvidenceRelation(StrEnum):
 
 class RoundVerificationStatus(StrEnum):
   """`not_applicable`: simulation mode or fact-checking disabled; such a
-  round was never checked and must not be shown as verified."""
+  round was never checked and must not be shown as verified. `skipped`:
+  the verification failed and the moderator continued without it; it is
+  never shown as verified either (its `error` keeps the last failure)."""
 
   PENDING = 'pending'
   COMPLETED = 'completed'
@@ -68,6 +70,7 @@ class RoundVerificationStatus(StrEnum):
   PAUSED = 'paused'
   CANCELLED = 'cancelled'
   NOT_APPLICABLE = 'not_applicable'
+  SKIPPED = 'skipped'
 
 
 class Claim(BaseModel):
@@ -188,7 +191,9 @@ class RoundVerification(BaseModel):
   """Fact-check state of one debate round.
 
   `cost_eur` is the spend of its LLM calls when known (the cost ledger
-  holds the detail under purposes `claim_extraction` and `fact_check`).
+  holds the detail under purposes `claim_extraction` and `fact_check`),
+  summed over every attempt. `attempt` is the number of the latest one
+  (1 for the first run, +1 per moderator retry).
   """
 
   model_config = ConfigDict(frozen=True)
@@ -196,9 +201,28 @@ class RoundVerification(BaseModel):
   debate_id: NonEmptyStr
   round_number: RoundNumber
   status: RoundVerificationStatus = RoundVerificationStatus.PENDING
+  attempt: Annotated[int, Field(ge=1)] = 1
   model: str | None = None
   error: str | None = None
   claim_count: Annotated[int, Field(ge=0)] = 0
+  cost_eur: Annotated[Decimal, Field(ge=0)] | None = None
+  started_at: UtcDatetime = Field(default_factory=utc_now)
+  completed_at: UtcDatetime | None = None
+
+
+class VerificationAttempt(BaseModel):
+  """One run of a round verification (the first one or a retry).
+
+  `cost_eur` is the spend of this attempt's calls alone; `None` while it
+  runs or when a crash cut it off (the ledger still holds those rows)."""
+
+  model_config = ConfigDict(frozen=True)
+
+  debate_id: NonEmptyStr
+  round_number: RoundNumber
+  attempt: Annotated[int, Field(ge=1)]
+  status: RoundVerificationStatus = RoundVerificationStatus.PENDING
+  error: str | None = None
   cost_eur: Annotated[Decimal, Field(ge=0)] | None = None
   started_at: UtcDatetime = Field(default_factory=utc_now)
   completed_at: UtcDatetime | None = None

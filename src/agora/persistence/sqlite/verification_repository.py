@@ -4,6 +4,8 @@ A round is saved in one transaction: its state row is upserted, its
 previous claims (and, by cascade, their evidence) are deleted and the new
 claims, verdict columns and evidence rows are inserted, so re-saving a
 round is idempotent and a failure leaves the earlier state intact.
+Attempts (`verification_attempts`) are written one row per attempt, so
+retries never duplicate claims: only the successful attempt saves them.
 """
 
 import sqlite3
@@ -26,6 +28,7 @@ from agora.verification.models import (
   RoundVerification,
   RoundVerificationStatus,
   Uncertainty,
+  VerificationAttempt,
   VerificationStatus,
   VerifiedClaim,
 )
@@ -34,7 +37,11 @@ _EVIDENCE = TypeAdapter(tuple[EvidenceRef, ...])
 
 _ROUND_COLUMNS = (
   'debate_id, round_number, status, model, error, claim_count, cost_eur, '
-  'started_at, completed_at'
+  'started_at, completed_at, attempt'
+)
+_ATTEMPT_COLUMNS = (
+  'debate_id, round_number, attempt, status, error, cost_eur, started_at, '
+  'completed_at'
 )
 _CLAIM_COLUMNS = (
   'id, debate_id, round_number, position, intervention_id, speaker_id, '
@@ -149,6 +156,58 @@ class SqliteVerificationRepository:
     evidence = await self._evidence([row[0] for row in rows])
     return [_to_verified(row, evidence.get(row[0], ())) for row in rows]
 
+  async def save_attempt(self, attempt: VerificationAttempt) -> None:
+    try:
+      await self._conn.execute(
+        f'INSERT OR REPLACE INTO verification_attempts ({_ATTEMPT_COLUMNS})'
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        (
+          attempt.debate_id,
+          attempt.round_number,
+          attempt.attempt,
+          attempt.status.value,
+          attempt.error,
+          None if attempt.cost_eur is None else str(attempt.cost_eur),
+          attempt.started_at.isoformat(),
+          _iso(attempt.completed_at),
+        ),
+      )
+    except sqlite3.IntegrityError as error:
+      await self._conn.rollback()
+      raise DebateNotFoundError(attempt.debate_id) from error
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+
+  async def list_attempts(
+    self, debate_id: str, *, round_number: int | None = None
+  ) -> list[VerificationAttempt]:
+    query = (
+      f'SELECT {_ATTEMPT_COLUMNS} FROM verification_attempts'
+      ' WHERE debate_id = ?'
+    )
+    params: list[Any] = [debate_id]
+    if round_number is not None:
+      query += ' AND round_number = ?'
+      params.append(round_number)
+    query += ' ORDER BY round_number, attempt'
+    async with self._conn.execute(query, params) as cursor:
+      rows = await cursor.fetchall()
+    return [
+      VerificationAttempt(
+        debate_id=row[0],
+        round_number=row[1],
+        attempt=row[2],
+        status=RoundVerificationStatus(row[3]),
+        error=row[4],
+        cost_eur=None if row[5] is None else Decimal(row[5]),
+        started_at=datetime.fromisoformat(row[6]),
+        completed_at=None if row[7] is None else datetime.fromisoformat(row[7]),
+      )
+      for row in rows
+    ]
+
   async def get_cached(self, cache_key: str) -> CachedVerdict | None:
     async with self._conn.execute(
       'SELECT cache_key, status, explanation, uncertainty, evidence, model,'
@@ -188,7 +247,7 @@ class SqliteVerificationRepository:
   async def _upsert_round(self, verification: RoundVerification) -> None:
     await self._conn.execute(
       f'INSERT OR REPLACE INTO round_verifications ({_ROUND_COLUMNS})'
-      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       (
         verification.debate_id,
         verification.round_number,
@@ -198,9 +257,8 @@ class SqliteVerificationRepository:
         verification.claim_count,
         None if verification.cost_eur is None else str(verification.cost_eur),
         verification.started_at.isoformat(),
-        None
-        if verification.completed_at is None
-        else verification.completed_at.isoformat(),
+        _iso(verification.completed_at),
+        verification.attempt,
       ),
     )
 
@@ -285,7 +343,12 @@ def _to_round(row: Any) -> RoundVerification:
     cost_eur=None if row[6] is None else Decimal(row[6]),
     started_at=datetime.fromisoformat(row[7]),
     completed_at=None if row[8] is None else datetime.fromisoformat(row[8]),
+    attempt=row[9],
   )
+
+
+def _iso(value: datetime | None) -> str | None:
+  return None if value is None else value.isoformat()
 
 
 def _to_verified(row: Any, evidence: tuple[EvidenceRef, ...]) -> VerifiedClaim:

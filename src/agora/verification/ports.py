@@ -9,6 +9,7 @@ from agora.verification.models import (
   Claim,
   ClaimVerdict,
   RoundVerification,
+  VerificationAttempt,
   VerifiedClaim,
 )
 
@@ -48,6 +49,16 @@ class VerificationRepository(Protocol):
     self, debate_id: str, *, round_number: int | None = None
   ) -> list[VerifiedClaim]:
     """Ordered by round, then extraction order."""
+    ...
+
+  async def save_attempt(self, attempt: VerificationAttempt) -> None:
+    """Insert or replace the history row of that attempt."""
+    ...
+
+  async def list_attempts(
+    self, debate_id: str, *, round_number: int | None = None
+  ) -> list[VerificationAttempt]:
+    """Ordered by round, then attempt."""
     ...
 
   async def get_cached(self, cache_key: str) -> CachedVerdict | None: ...

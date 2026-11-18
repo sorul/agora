@@ -36,6 +36,9 @@ class Settings(BaseSettings):
   fake_stream_delay_seconds: Annotated[float, Field(ge=0)] = 0.0
   # Model of the independent fact-checker; `None` uses `default_model`.
   fact_check_model: str | None = None
+  # Wall-clock limit of one round verification (every call included); a
+  # verification that exceeds it fails with error `timeout`.
+  fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0
 
   # Billing. The USD->EUR rate is an approximate, manually maintained value;
   # override it with AGORA_USD_TO_EUR_RATE.

@@ -21,6 +21,9 @@ class DebateStatus(StrEnum):
   FAILED = 'failed'
   # Cut off by an unexpected server termination; set at the next startup.
   INTERRUPTED = 'interrupted'
+  # Paused at a round boundary because that round's verification failed:
+  # the moderator decides to retry it or to continue without it.
+  AWAITING_VERIFICATION = 'awaiting_verification'
 
 
 class InterventionKind(StrEnum):

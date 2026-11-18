@@ -36,7 +36,11 @@ from agora.knowledge.models import (
   DocumentStatus,
 )
 from agora.personas.models import Participant
-from agora.verification.models import RoundVerification, VerifiedClaim
+from agora.verification.models import (
+  RoundVerification,
+  VerificationAttempt,
+  VerifiedClaim,
+)
 from agora.verification.report import round_report
 
 
@@ -164,6 +168,11 @@ class DebateCreateIn(BaseModel):
 
 
 class DebateOut(_Out):
+  """`status`: `created`, `running`, `paused`, `stopped`, `finished`,
+  `failed`, `interrupted` or `awaiting_verification` (a round's
+  verification failed; the moderator retries it or continues without
+  it, see the WebSocket controls)."""
+
   id: str
   question: str
   party_ids: list[str]
@@ -317,20 +326,37 @@ class VerificationFindingOut(_Out):
   evidence: list[VerificationEvidenceOut]
 
 
+class VerificationAttemptOut(_Out):
+  """One run of a round verification. `cost_eur` (decimal string) is that
+  attempt's spend alone; `None` while running or after a crash."""
+
+  attempt: int
+  status: str
+  error: str | None
+  cost_eur: str | None
+  started_at: datetime
+  completed_at: datetime | None
+
+
 class RoundVerificationOut(_Out):
   """Fact-check state of one round; same shape as the `round.verified`
   event payload.
 
-  `status`: `pending`, `completed`, `failed`, `paused`, `cancelled` or
+  `status`: `pending`, `completed`, `failed`, `paused`, `cancelled`,
   `not_applicable` (simulation mode or fact-checking disabled: never
-  checked). `error` is a code such as `invalid_output: fact_check`,
-  `llm_error: …`, `external_source_disabled`, `internal_error`, `budget`
-  or `interrupted`. `cost_eur` (decimal string) sums the ledger rows of
-  agent `fact_checker` with purposes `claim_extraction` and `fact_check`
-  for that round; `None` when not applicable."""
+  checked) or `skipped` (failed, then the moderator continued without
+  it: never verified). `error` is a code such as
+  `invalid_output: fact_check`, `llm_error: …`, `external_source_disabled`,
+  `internal_error`, `timeout`, `budget` or `interrupted`. `cost_eur`
+  (decimal string) sums the ledger rows of agent `fact_checker` with
+  purposes `claim_extraction` and `fact_check` for that round over every
+  attempt; `None` when not applicable. `attempt` is the latest attempt
+  number and `attempts` the history, oldest first (empty for rounds
+  verified before Phase 3.1 and for `not_applicable` rounds)."""
 
   round_number: int
   status: str
+  attempt: int = 1
   model: str | None
   error: str | None
   claim_count: int
@@ -338,12 +364,16 @@ class RoundVerificationOut(_Out):
   started_at: datetime
   completed_at: datetime | None
   findings: list[VerificationFindingOut]
+  attempts: list[VerificationAttemptOut] = Field(default_factory=list)
 
   @classmethod
   def of(
-    cls, verification: RoundVerification, claims: Sequence[VerifiedClaim]
+    cls,
+    verification: RoundVerification,
+    claims: Sequence[VerifiedClaim],
+    attempts: Sequence[VerificationAttempt] = (),
   ) -> 'RoundVerificationOut':
-    return cls.model_validate(round_report(verification, claims))
+    return cls.model_validate(round_report(verification, claims, attempts))
 
 
 class DebateDetailOut(_Out):

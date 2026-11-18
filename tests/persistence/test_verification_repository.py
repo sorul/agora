@@ -23,6 +23,7 @@ from agora.verification.models import (
   RoundVerification,
   RoundVerificationStatus,
   Uncertainty,
+  VerificationAttempt,
   VerificationStatus,
   VerifiedClaim,
 )
@@ -279,6 +280,63 @@ async def test_v8_upgrades_v7_database(tmp_path: Path) -> None:
   finally:
     await conn.close()
 
-  assert user_version == (8,)
+  assert user_version == (len(MIGRATIONS),)
   assert rounds == []
   assert claims == []
+
+
+async def test_v9_keeps_v8_round_verifications_readable(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:8], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.execute(
+    'INSERT INTO round_verifications (debate_id, round_number, status,'
+    " claim_count, cost_eur, started_at) VALUES ('d1', 1, 'failed', 0,"
+    " '0.5', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    repo = SqliteVerificationRepository(conn)
+    [verification] = await repo.list_rounds('d1')
+    attempts = await repo.list_attempts('d1')
+  finally:
+    await conn.close()
+
+  # The single historical attempt is the state row; no history rows.
+  assert verification.attempt == 1
+  assert verification.status is RoundVerificationStatus.FAILED
+  assert verification.cost_eur == Decimal('0.5')
+  assert attempts == []
+
+
+async def test_attempts_are_stored_once_per_attempt(
+  repo: SqliteVerificationRepository,
+) -> None:
+  first = VerificationAttempt(debate_id='debate-1', round_number=1, attempt=1)
+  await repo.save_attempt(first)
+  done = first.model_copy(
+    update={
+      'status': RoundVerificationStatus.FAILED,
+      'error': 'timeout',
+      'cost_eur': Decimal('0.25'),
+      'completed_at': first.started_at,
+    }
+  )
+  await repo.save_attempt(done)
+  second = VerificationAttempt(debate_id='debate-1', round_number=1, attempt=2)
+  await repo.save_attempt(second)
+
+  assert await repo.list_attempts('debate-1') == [done, second]
+  assert await repo.list_attempts('debate-1', round_number=2) == []
+  with pytest.raises(DebateNotFoundError):
+    await repo.save_attempt(first.model_copy(update={'debate_id': 'nope'}))

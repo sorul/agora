@@ -188,9 +188,10 @@ class FactChecker:
     interventions: Sequence[Intervention],
     participants: Sequence[Participant],
     web_search_enabled: bool = False,
+    attempt: int = 1,
   ) -> RoundFactCheck:
-    """Verify the round and persist it; a `completed` round is returned
-    from storage without any call."""
+    """Verify the round and persist it under `attempt`; a `completed`
+    round is returned from storage without any call."""
     if web_search_enabled:
       raise ExternalSourceDisabledError(
         'the fact-checker only consults the local corpus'
@@ -204,7 +205,10 @@ class FactChecker:
       )
       return RoundFactCheck(verification=existing, claims=tuple(stored))
     started = RoundVerification(
-      debate_id=debate_id, round_number=round_number, model=self._model
+      debate_id=debate_id,
+      round_number=round_number,
+      model=self._model,
+      attempt=attempt,
     )
     await self._repo.upsert_round(started)
     run = _Run(self, debate_id, round_number, question, participants)

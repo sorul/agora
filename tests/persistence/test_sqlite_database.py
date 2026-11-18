@@ -53,5 +53,6 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'round_verifications',
     'rounds',
     'spokespersons',
+    'verification_attempts',
     'verification_cache',
   ]

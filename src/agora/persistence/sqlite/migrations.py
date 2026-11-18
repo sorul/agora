@@ -271,4 +271,24 @@ MIGRATIONS: tuple[str, ...] = (
     created_at TEXT NOT NULL
   );
   """,
+  # 9: Phase 3.1 verification retries. `attempt` numbers the latest run of
+  # a round verification (rows stored before keep 1). One history row per
+  # attempt with its own outcome and cost; rows verified before this
+  # migration have no history (their single attempt is the state row).
+  """
+  ALTER TABLE round_verifications
+    ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+
+  CREATE TABLE verification_attempts (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    round_number INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT,
+    cost_eur TEXT,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE (debate_id, round_number, attempt)
+  );
+  """,
 )

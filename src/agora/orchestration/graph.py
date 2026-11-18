@@ -28,9 +28,13 @@ a failed debate.
 
 The `fact_check` node verifies every finished round, the last one
 included, before the next round starts or the debate finishes (see
-`orchestration.fact_check`). The next round's prompts carry that round's
-completed findings as independent feedback; a round whose verification
-failed or did not apply gives none.
+`orchestration.fact_check`). A failed verification raises
+`VerificationAwaitingDecision` out of the graph instead of advancing: the
+runner leaves the debate `awaiting_verification`, and once the moderator
+retries or skips it a new run starts at the next round (`start_round`).
+The next round's prompts carry that round's completed findings as
+independent feedback; a round whose verification failed, was skipped or
+did not apply gives none.
 """
 
 from collections.abc import AsyncIterator, Sequence
@@ -185,8 +189,9 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   config = ctx.debate.config
 
   async def initialize(state: DebateGraphState) -> dict[str, Any]:
+    number = state.get('start_round', 1)
     await ctx.set_status(DebateStatus.RUNNING)
-    await ctx.begin_round(1)
+    await ctx.begin_round(number)
     coordinator = CoordinatorState(
       participants=tuple(
         ParticipantRef(party_id=p.party.id, acronym=p.party.acronym)
@@ -195,6 +200,8 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       round_number=1,
       max_interventions_per_round=config.max_interventions_per_round,
     )
+    if number > 1:
+      coordinator = await _replay(ctx, coordinator, number)
     return {'coordinator': coordinator.model_dump(mode='json')}
 
   async def select_speaker(state: DebateGraphState) -> dict[str, Any]:
@@ -444,6 +451,25 @@ async def _close(events: AsyncIterator[StreamEvent]) -> None:
   aclose = getattr(events, 'aclose', None)
   if aclose is not None:
     await aclose()
+
+
+async def _replay(
+  ctx: DebateContext, coordinator: CoordinatorState, number: int
+) -> CoordinatorState:
+  """The coordinator positioned at the start of round `number`, with the
+  debate-wide history (last speaker, turn order) of the persisted
+  interventions of the earlier rounds."""
+  for intervention in await ctx.debates.list_interventions(ctx.debate_id):
+    if intervention.round_number >= number:
+      break
+    if intervention.speaker_id not in coordinator.party_ids:
+      continue
+    if intervention.round_number != coordinator.round_number:
+      coordinator = start_round(coordinator, intervention.round_number)
+    coordinator = record_turn(
+      coordinator, intervention.speaker_id, intervention.addressed_to
+    )
+  return start_round(coordinator, number)
 
 
 def _coordinator(state: DebateGraphState) -> CoordinatorState:

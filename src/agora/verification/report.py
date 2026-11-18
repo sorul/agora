@@ -13,7 +13,11 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from agora.billing.models import format_eur
-from agora.verification.models import RoundVerification, VerifiedClaim
+from agora.verification.models import (
+  RoundVerification,
+  VerificationAttempt,
+  VerifiedClaim,
+)
 
 _DATETIME: TypeAdapter[datetime | None] = TypeAdapter(datetime | None)
 
@@ -48,13 +52,32 @@ def finding_report(item: VerifiedClaim) -> dict[str, Any]:
   }
 
 
+def attempt_report(attempt: VerificationAttempt) -> dict[str, Any]:
+  """One attempt of a round verification."""
+  return {
+    'attempt': attempt.attempt,
+    'status': attempt.status.value,
+    'error': attempt.error,
+    'cost_eur': (
+      None if attempt.cost_eur is None else format_eur(attempt.cost_eur)
+    ),
+    'started_at': _iso(attempt.started_at),
+    'completed_at': _iso(attempt.completed_at),
+  }
+
+
 def round_report(
-  verification: RoundVerification, claims: Sequence[VerifiedClaim]
+  verification: RoundVerification,
+  claims: Sequence[VerifiedClaim],
+  attempts: Sequence[VerificationAttempt] = (),
 ) -> dict[str, Any]:
-  """The round state plus its findings in extraction order."""
+  """The round state plus its findings in extraction order and its
+  attempt history (empty for rounds verified before attempts existed and
+  for `not_applicable` rounds)."""
   return {
     'round_number': verification.round_number,
     'status': verification.status.value,
+    'attempt': verification.attempt,
     'model': verification.model,
     'error': verification.error,
     'claim_count': verification.claim_count,
@@ -66,4 +89,5 @@ def round_report(
     'started_at': _iso(verification.started_at),
     'completed_at': _iso(verification.completed_at),
     'findings': [finding_report(c) for c in claims],
+    'attempts': [attempt_report(a) for a in attempts],
   }

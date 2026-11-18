@@ -19,13 +19,29 @@ Outcomes:
 - `LLMError`: status `failed` with a safe reason such as `llm_timeout`.
 - retrieval failures in documentary mode never end a debate: the turn
   just has no evidence (see `orchestration.grounding`).
-- fact-check failures never end a debate either: the round verification
-  is `failed` and the debate goes on (see `orchestration.fact_check`). A
-  budget refusal or a cancellation during a verification follows the
-  paths above, after the round verification is recorded `paused` or
-  `cancelled`.
+- a round verification that fails (invalid output, LLM error, source
+  policy, timeout, unexpected error) or is refused by the budget:
+  status `awaiting_verification` with reason `verification_failed` and an
+  `error` event carrying the round number and the verification error.
+  The round is already closed; costs and interventions are kept and no
+  later round starts (the last round included: never `finished`). A
+  cancellation during a verification follows the path above, after the
+  round verification is recorded `cancelled`.
 - anything else: status `failed` with reason `internal_error`; only the
   exception type is logged (messages may carry request details).
+
+Moderator decisions on an `awaiting_verification` debate run as tasks
+like `start` (tracked, cancellable by `stop`, same outcomes):
+
+- `retry_verification`: the debate is `running` while a new attempt
+  verifies the persisted interventions of the awaiting round (nothing is
+  regenerated), with the budget seeded from the ledger;
+- `skip_verification`: the round becomes `skipped`.
+
+On success the debate continues from the next round (graph state
+`start_round`, `next_sequence` = highest stored sequence + 1) or, after
+the last round, becomes `finished`; a failed retry leaves it
+`awaiting_verification` again with the new error.
 """
 
 import asyncio
@@ -33,7 +49,7 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, assert_never
 
 import aiosqlite
 from langchain_core.runnables import RunnableConfig
@@ -54,7 +70,10 @@ from agora.llm.errors import (
 from agora.llm.factory import build_metered_llm
 from agora.llm.ports import LLMClient
 from agora.orchestration.events import EventSink
-from agora.orchestration.fact_check import RoundFactCheckStage
+from agora.orchestration.fact_check import (
+  RoundFactCheckStage,
+  VerificationAwaitingDecision,
+)
 from agora.orchestration.graph import (
   DebateContext,
   LiveIntervention,
@@ -82,15 +101,14 @@ from agora.persistence.sqlite.verification_repository import (
 logger = logging.getLogger(__name__)
 
 StopReason = Literal['moderator_stop', 'server_shutdown']
+Action = Literal['start', 'retry_verification', 'skip_verification']
+AWAITING_REASON = 'verification_failed'
 Connect = Callable[[], Awaitable[aiosqlite.Connection]]
 
 _STOP_MESSAGES: dict[StopReason, str] = {
   'moderator_stop': 'El moderador ha detenido el debate.',
   'server_shutdown': 'El servidor se ha detenido y el debate se interrumpió.',
 }
-
-
-_ACTIVE = (DebateStatus.CREATED, DebateStatus.RUNNING)
 
 
 class DebateAlreadyRunningError(RuntimeError):
@@ -105,11 +123,21 @@ class DebateNotStartableError(ValueError):
     self.status = status
 
 
+class DebateNotAwaitingVerificationError(ValueError):
+  """Only `awaiting_verification` debates accept a verification decision."""
+
+  def __init__(self, debate_id: str, status: DebateStatus) -> None:
+    super().__init__(f'debate {debate_id} is {status.value}')
+    self.status = status
+
+
 class _Run:
   def __init__(self) -> None:
     self.task: asyncio.Task[None] | None = None
     self.context: DebateContext | None = None
     self.stop_reason: StopReason = 'moderator_stop'
+    # Set once the outcome is recorded: the task is only winding down.
+    self.settled = False
 
 
 class DebateRunner:
@@ -149,19 +177,41 @@ class DebateRunner:
     Raises `DebateNotFoundError`, `DebateAlreadyRunningError` or
     `DebateNotStartableError`.
     """
+    await self._launch(debate_id, 'start')
+
+  async def retry_verification(self, debate_id: str) -> None:
+    """Retry the failed round verification in the background, then go on.
+
+    Raises `DebateNotFoundError`, `DebateAlreadyRunningError` or
+    `DebateNotAwaitingVerificationError`.
+    """
+    await self._launch(debate_id, 'retry_verification')
+
+  async def skip_verification(self, debate_id: str) -> None:
+    """Continue without the failed round verification, in the background.
+
+    Raises like `retry_verification`.
+    """
+    await self._launch(debate_id, 'skip_verification')
+
+  async def _launch(self, debate_id: str, action: Action) -> None:
     current = self._runs.get(debate_id)
     if current is not None:
       ctx = current.context
+      finished = ctx is not None and ctx.status is DebateStatus.FINISHED
+      if not (current.settled or finished):
+        raise DebateAlreadyRunningError(debate_id)
       # A run that already recorded its outcome is only winding down.
-      if ctx is not None and ctx.status not in _ACTIVE:
-        raise DebateNotStartableError(debate_id, ctx.status)
-      raise DebateAlreadyRunningError(debate_id)
+      await self.wait(debate_id)
+      if debate_id in self._runs:
+        raise DebateAlreadyRunningError(debate_id)
     run = _Run()
     self._runs[debate_id] = run
     conn: aiosqlite.Connection | None = None
     try:
       conn = await self._connect()
-      context = await self._prepare(conn, debate_id)
+      context = await self._prepare(conn, debate_id, action)
+      round_number = await _decision_round(context, action)
     except BaseException:
       del self._runs[debate_id]
       if conn is not None:
@@ -169,7 +219,8 @@ class DebateRunner:
       raise
     run.context = context
     run.task = asyncio.create_task(
-      self._run(run, context, conn), name=f'debate-{debate_id}'
+      self._run(run, context, conn, action, round_number),
+      name=f'debate-{debate_id}',
     )
     # Let the task take its first step: a task cancelled before it ever
     # runs skips its body, so its cleanup (and connection close) would not
@@ -207,14 +258,17 @@ class DebateRunner:
     )
 
   async def _prepare(
-    self, conn: aiosqlite.Connection, debate_id: str
+    self, conn: aiosqlite.Connection, debate_id: str, action: Action
   ) -> DebateContext:
     debates = SqliteDebateRepository(conn)
     debate = await debates.get(debate_id)
     if debate is None:
       raise DebateNotFoundError(debate_id)
-    if debate.status is not DebateStatus.CREATED:
-      raise DebateNotStartableError(debate_id, debate.status)
+    if action == 'start':
+      if debate.status is not DebateStatus.CREATED:
+        raise DebateNotStartableError(debate_id, debate.status)
+    elif debate.status is not DebateStatus.AWAITING_VERIFICATION:
+      raise DebateNotAwaitingVerificationError(debate_id, debate.status)
     participants = await SqlitePersonaRepository(conn).list_participants_for(
       debate.party_ids
     )
@@ -270,28 +324,29 @@ class DebateRunner:
         sink=self._sink,
         retrieval=self._retrieval,
         model=self._settings.resolved_fact_check_model,
+        timeout_seconds=self._settings.fact_check_timeout_seconds,
       ),
+      status=debate.status,
     )
 
   async def _run(
-    self, run: _Run, ctx: DebateContext, conn: aiosqlite.Connection
+    self,
+    run: _Run,
+    ctx: DebateContext,
+    conn: aiosqlite.Connection,
+    action: Action,
+    round_number: int,
   ) -> None:
-    config = ctx.debate.config
-    graph = build_debate_graph(ctx).compile(checkpointer=self._checkpointer)
-    graph_config: RunnableConfig = {
-      'configurable': {'thread_id': ctx.debate_id},
-      'recursion_limit': recursion_limit(
-        config.rounds, config.max_interventions_per_round
-      ),
-    }
     try:
-      await graph.ainvoke(initial_state(ctx.debate_id), graph_config)
+      await self._body(ctx, action, round_number)
+      run.settled = True
     except asyncio.CancelledError:
       # A cancel that lands after the finish node persisted FINISHED (e.g.
       # a shutdown while its status event is published) must not rewrite
       # a completed debate as stopped.
       if ctx.status is DebateStatus.FINISHED:
         raise
+      run.settled = True
       await self._settle(
         ctx,
         conn,
@@ -300,7 +355,19 @@ class DebateRunner:
         message=_STOP_MESSAGES[run.stop_reason],
       )
       raise
+    except VerificationAwaitingDecision as signal:
+      run.settled = True
+      await self._settle(
+        ctx,
+        conn,
+        status=DebateStatus.AWAITING_VERIFICATION,
+        reason=AWAITING_REASON,
+        message=_awaiting_message(signal),
+        close_round=False,
+        details={'round_number': signal.round_number, 'error': signal.error},
+      )
     except BudgetExceededError as error:
+      run.settled = True
       await self._settle(
         ctx,
         conn,
@@ -310,6 +377,7 @@ class DebateRunner:
         close_round=False,
       )
     except LLMError as error:
+      run.settled = True
       await self._settle(
         ctx,
         conn,
@@ -321,6 +389,7 @@ class DebateRunner:
       logger.error(
         'Debate %s failed with %s', ctx.debate_id, type(error).__name__
       )
+      run.settled = True
       await self._settle(
         ctx,
         conn,
@@ -332,6 +401,50 @@ class DebateRunner:
       self._runs.pop(ctx.debate_id, None)
       await conn.close()
 
+  async def _body(
+    self, ctx: DebateContext, action: Action, round_number: int
+  ) -> None:
+    """Apply the moderator decision on `round_number`, if any, then run
+    the graph from the next round (or finish after the last one)."""
+    config = ctx.debate.config
+    stage = ctx.fact_check
+    if action == 'start':
+      start = 1
+    elif stage is None:  # pragma: no cover - always built by `_prepare`
+      raise RuntimeError('the fact-check stage is missing')
+    else:
+      if action == 'retry_verification':
+        await ctx.set_status(DebateStatus.RUNNING)
+        await stage.retry(
+          debate=ctx.debate,
+          participants=ctx.participants,
+          round_number=round_number,
+          interventions=await ctx.debates.list_interventions(ctx.debate_id),
+        )
+      elif action == 'skip_verification':
+        await stage.skip(ctx.debate_id, round_number)
+      else:  # pragma: no cover
+        assert_never(action)
+      start = round_number + 1
+      if start > config.rounds:
+        await ctx.set_status(DebateStatus.FINISHED)
+        return
+    stored = await ctx.debates.list_interventions(ctx.debate_id)
+    next_sequence = max((i.sequence for i in stored), default=0) + 1
+    graph = build_debate_graph(ctx).compile(checkpointer=self._checkpointer)
+    graph_config: RunnableConfig = {
+      'configurable': {'thread_id': ctx.debate_id},
+      'recursion_limit': recursion_limit(
+        config.rounds - start + 1, config.max_interventions_per_round
+      ),
+    }
+    await graph.ainvoke(
+      initial_state(
+        ctx.debate_id, start_round=start, next_sequence=next_sequence
+      ),
+      graph_config,
+    )
+
   async def _settle(
     self,
     ctx: DebateContext,
@@ -341,8 +454,10 @@ class DebateRunner:
     reason: str,
     message: str,
     close_round: bool = True,
+    details: dict[str, Any] | None = None,
   ) -> None:
-    """Record a non-normal outcome; never raises."""
+    """Record a non-normal outcome; never raises. `details` extends the
+    `error` event payload."""
     try:
       # Discard a transaction an interrupted write may have left open.
       await conn.rollback()
@@ -366,7 +481,9 @@ class DebateRunner:
       await ctx.set_status(status, reason=reason, message=message)
       if status is not DebateStatus.STOPPED:
         await self._sink.publish(
-          'error', ctx.debate_id, {'code': reason, 'message': message}
+          'error',
+          ctx.debate_id,
+          {'code': reason, 'message': message, **(details or {})},
         )
     except Exception as error:
       logger.error(
@@ -391,6 +508,35 @@ class DebateRunner:
       {'reason': reason},
       intervention_id=live.intervention_id,
     )
+
+
+async def _decision_round(ctx: DebateContext, action: Action) -> int:
+  """The round awaiting the moderator's decision (0 for `start`)."""
+  if action == 'start':
+    return 0
+  awaiting = None
+  if ctx.fact_check is not None:
+    awaiting = await ctx.fact_check.awaiting_round(ctx.debate_id)
+  if awaiting is None:
+    raise DebateNotAwaitingVerificationError(ctx.debate_id, ctx.status)
+  return awaiting.round_number
+
+
+def _awaiting_message(signal: VerificationAwaitingDecision) -> str:
+  number = signal.round_number
+  if signal.budget is not None:
+    remaining = format_eur(max(signal.budget.remaining_eur, Decimal('0')))
+    cause = (
+      f'el presupuesto restante ({remaining} €) no cubre su coste estimado'
+    )
+  elif signal.error == 'timeout':
+    cause = 'ha superado el tiempo máximo'
+  else:
+    cause = 'ha fallado'
+  return (
+    f'La verificación de la ronda {number} {cause}. El debate espera a '
+    'que el moderador la reintente o continúe sin verificarla.'
+  )
 
 
 def _budget_message(error: BudgetExceededError) -> str:
