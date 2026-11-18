@@ -33,7 +33,10 @@ Each accepted marker is persisted as an `intervention_corrections` row
 (the intervention, the claim, its reference and the kind) together with
 the claim's resolution, then — when the resolution changed — published as
 `claim.resolved` (see `agora.orchestration.events`) with the
-intervention's id.
+intervention's id. Every row stored for the intervention is then
+announced as `correction.recorded`, also when the resolution did not
+move (a repeated rectification), so live clients show it without a
+reload.
 
 Interventions persisted before the markers were filtered still hold them
 in `content`; `parse_markers` reads that historical text (their claims
@@ -194,6 +197,7 @@ async def apply_corrections(
   )
   by_ref = {c.ref: c for c in candidates if c.contradicted}
   published: list[dict[str, Any]] = []
+  applied = False
   for marker in corrections:
     claim = by_ref.get(marker.ref)
     if claim is None or claim.claim.speaker_id != intervention.speaker_id:
@@ -204,6 +208,7 @@ async def apply_corrections(
         marker.ref,
       )
       continue
+    applied = True
     updated = await repo.apply_correction(
       claim.claim.id,
       marker.resolution,
@@ -221,4 +226,27 @@ async def apply_corrections(
       intervention_id=intervention.id,
     )
     published.append(payload)
+  if applied:
+    await _announce_recorded(repo, sink, intervention)
   return published
+
+
+async def _announce_recorded(
+  repo: VerificationRepository, sink: EventSink, intervention: Intervention
+) -> None:
+  """One `correction.recorded` per stored row of `intervention` (read
+  back, so only what was actually persisted is announced)."""
+  for row in await repo.list_corrections(intervention.debate_id):
+    if row.intervention_id != intervention.id:
+      continue
+    await sink.publish(
+      'correction.recorded',
+      intervention.debate_id,
+      {
+        'intervention_id': row.intervention_id,
+        'claim_id': row.claim_id,
+        'ref': row.ref,
+        'kind': row.kind.value,
+      },
+      intervention_id=intervention.id,
+    )

@@ -40,7 +40,9 @@ answer without applying the command again.
 most 4 decimals, at most `Settings.max_budget_eur`) replaces the cost
 limit in any non-terminal status, announced as `budget.updated` and
 reflected in later snapshots (`costs`, `budget_changes`); it never
-resumes the debate (see `DebateRunner.set_budget`). Rejections:
+resumes the debate (see `DebateRunner.set_budget`). Snapshot `costs`
+also carry `committed_eur` (the lower bound, live reservations included)
+and `max_budget_cap_eur` (the upper bound). Rejections:
 `invalid_payload`, `budget_below_committed` (the message states the
 committed amount), `not_running` (terminal debate).
 
@@ -163,7 +165,12 @@ async def debate_socket(websocket: WebSocket, debate_id: str) -> None:
     live_payload = (
       None if live is None else {**live.started_payload(), 'text': live.text}
     )
-    detail = await load_debate_detail(state.database, debate_id)
+    detail = await load_debate_detail(
+      state.database,
+      debate_id,
+      live_committed_eur=runner.committed_eur(debate_id),
+      max_budget_cap_eur=runner.max_budget_eur,
+    )
     if detail is None:
       await send(_error(debate_id, 'debate_not_found'))
       await websocket.close(code=NOT_FOUND_CLOSE_CODE)

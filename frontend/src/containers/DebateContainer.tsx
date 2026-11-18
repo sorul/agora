@@ -141,8 +141,10 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
                   ? null
                   : {
                       maxCostEur: state.costs.max_cost_eur,
-                      committedEur: state.costs.total_eur,
+                      committedEur:
+                        state.costs.committed_eur ?? state.costs.total_eur,
                       remainingEur: state.costs.remaining_eur,
+                      capEur: state.costs.max_budget_cap_eur ?? null,
                     }
               }
               lastCommand={state.lastCommand}

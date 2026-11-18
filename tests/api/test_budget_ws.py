@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from agora.billing.models import format_eur
 from agora.config import Settings
 from tests.api.helpers import create_debate, read_until
 from tests.api.test_moderator_commands import is_ack, read_ack, stored_commands
@@ -58,6 +59,10 @@ def test_set_budget_is_acknowledged_announced_and_in_the_snapshot(
   assert snapshot['debate']['config']['max_cost_eur'] == '4.25'
   assert snapshot['costs']['max_cost_eur'] == '4.25'
   assert snapshot['costs']['remaining_eur'] == '4.25'
+  assert snapshot['costs']['committed_eur'] == '0'
+  assert snapshot['costs']['max_budget_cap_eur'] == format_eur(
+    settings.max_budget_eur
+  )
   [change] = snapshot['budget_changes']
   assert change['previous_eur'] == '1'
   assert change['new_eur'] == '4.25'
@@ -100,4 +105,6 @@ def test_set_budget_rejections(client: TestClient, settings: Settings) -> None:
   assert legacy['payload']['code'] == 'invalid_payload'
   detail = client.get(f'/api/debates/{debate_id}').json()
   assert detail['debate']['config']['max_cost_eur'] == '1'
+  assert detail['costs']['committed_eur'] == '0.5'
+  assert detail['costs']['remaining_eur'] == '0.5'
   assert detail['budget_changes'] == []

@@ -94,6 +94,9 @@ export interface DebateConfig {
 // `GET /api/debates/defaults` also lists the selectable modes.
 export interface DebateDefaults extends DebateConfig {
   grounding_modes: GroundingMode[]
+  // Server cap on any budget (`AGORA_MAX_BUDGET_EUR`); absent on older
+  // servers.
+  max_budget_cap_eur?: string | null
 }
 
 export interface DebateConfigInput {
@@ -168,6 +171,13 @@ export interface Costs {
   estimated_eur: string
   // Some call was interrupted (cancelled, failed or cut by a crash).
   has_incomplete: boolean
+  // What the server counts against the limit: `total_eur`, or more while
+  // a run has calls in flight (reservations). The lower bound of a new
+  // budget; `remaining_eur` is computed from it. Absent on older servers.
+  committed_eur?: string
+  // Server cap on any budget (snapshot/REST only; kept across
+  // `cost.updated`).
+  max_budget_cap_eur?: string | null
 }
 
 export interface DebateDetail {

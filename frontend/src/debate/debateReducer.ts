@@ -24,12 +24,18 @@
 //   question) and follows live `topic_change` moderator rows.
 // - `claim.resolved` also records the correction on the resolving
 //   intervention (`corrections` arrive after `intervention.completed`).
+// - `correction.recorded` adds a correction row to its intervention (also
+//   when the resolution did not move); a correction already listed for the
+//   same intervention and claim is never added twice.
+// - `cost.updated` replaces the figures but keeps `max_budget_cap_eur`,
+//   which only snapshots carry.
 
 import type {
   BudgetChange,
   Costs,
   Debate,
   Intervention,
+  InterventionCorrection,
   Party,
   Round,
   RoundVerification,
@@ -322,7 +328,18 @@ function applyLive(
     }
     case 'claim.resolved': {
       const value = event.payload
-      const interventions = withCorrection(state.interventions, value)
+      const interventions =
+        value.resolution === 'open'
+          ? state.interventions
+          : withCorrection(
+              state.interventions,
+              value.resolved_by_intervention_id,
+              {
+                claim_id: value.claim_id,
+                ref: value.ref,
+                kind: value.resolution,
+              },
+            )
       const known = state.verifications.some((v) =>
         v.findings.some((f) => f.claim_id === value.claim_id),
       )
@@ -351,7 +368,26 @@ function applyLive(
       }
     }
     case 'cost.updated':
-      return { ...state, costs: event.payload }
+      return {
+        ...state,
+        costs: {
+          ...event.payload,
+          max_budget_cap_eur:
+            event.payload.max_budget_cap_eur ??
+            state.costs?.max_budget_cap_eur,
+        },
+      }
+    case 'correction.recorded': {
+      const value = event.payload
+      const interventions = withCorrection(
+        state.interventions,
+        value.intervention_id,
+        { claim_id: value.claim_id, ref: value.ref, kind: value.kind },
+      )
+      return interventions === state.interventions
+        ? state
+        : { ...state, interventions }
+    }
     case 'budget.updated': {
       const value = event.payload
       const change: BudgetChange = {
@@ -380,6 +416,7 @@ function applyLive(
                 ...state.costs,
                 max_cost_eur: value.max_cost_eur,
                 remaining_eur: value.remaining_eur,
+                committed_eur: value.committed_eur,
               },
         budgetChanges: [...state.budgetChanges, change],
       }
@@ -387,33 +424,24 @@ function applyLive(
   }
 }
 
-// The resolving intervention gains the correction once (by claim id).
+// The intervention gains the correction once (by claim id).
 function withCorrection(
   interventions: Intervention[],
-  value: Extract<ServerEvent, { type: 'claim.resolved' }>['payload'],
+  interventionId: string,
+  correction: InterventionCorrection,
 ): Intervention[] {
-  const kind = value.resolution
-  if (kind === 'open') {
-    return interventions
-  }
-  const target = interventions.find(
-    (i) => i.id === value.resolved_by_intervention_id,
-  )
+  const target = interventions.find((i) => i.id === interventionId)
   if (
     target === undefined ||
-    (target.corrections ?? []).some((c) => c.claim_id === value.claim_id)
+    (target.corrections ?? []).some(
+      (c) => c.claim_id === correction.claim_id,
+    )
   ) {
     return interventions
   }
   return interventions.map((i) =>
     i === target
-      ? {
-          ...i,
-          corrections: [
-            ...(i.corrections ?? []),
-            { claim_id: value.claim_id, ref: value.ref, kind },
-          ],
-        }
+      ? { ...i, corrections: [...(i.corrections ?? []), correction] }
       : i,
   )
 }

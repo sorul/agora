@@ -16,9 +16,11 @@ import { NEUTRAL_PARTY_COLOR, partyColorVars } from '../ui/partyColor.ts'
 
 export interface BudgetFigures {
   maxCostEur: string
-  // Ledger total, reservations included.
+  // Ledger total, or more while calls are in flight (reservations).
   committedEur: string
   remainingEur: string
+  // Server cap on any budget; `null` when the server does not expose it.
+  capEur?: string | null
 }
 
 // Senders return the command id, or `null` when it could not be sent.
@@ -363,7 +365,11 @@ function BudgetForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    const result = validateBudgetInput(amount, budget?.committedEur ?? '0')
+    const result = validateBudgetInput(
+      amount,
+      budget?.committedEur ?? '0',
+      budget?.capEur ?? null,
+    )
     if (!result.ok) {
       setError(result.message)
       return

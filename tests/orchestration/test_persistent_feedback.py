@@ -262,6 +262,54 @@ async def test_an_acknowledgement_keeps_the_claim_visible(env: Env) -> None:
   assert payloads and {p['resolution'] for p in payloads} == {'acknowledged'}
 
 
+async def test_every_recorded_correction_is_announced(env: Env) -> None:
+  """A repeated acknowledgement does not move the claim (no
+  `claim.resolved`) but its row is still announced live."""
+
+  def acknowledge(prompt: str) -> str:
+    return ' '.join(
+      f'[RECONOZCO {r}] Reconozco que la verificación me contradice.'
+      for r in _OWN_LINE.findall(prompt)
+    )
+
+  await env.create(rounds=3)
+  llm = ScriptedLLM(contradict={1}, mark=acknowledge)
+
+  await env.run(llm, env.provider)
+
+  rows = await repo(env).list_corrections('d1')
+  recorded = env.bus.of_type('correction.recorded')
+  assert [(e.intervention_id, e.payload) for e in recorded] == [
+    (
+      r.intervention_id,
+      {
+        'intervention_id': r.intervention_id,
+        'claim_id': r.claim_id,
+        'ref': r.ref,
+        'kind': 'acknowledged',
+      },
+    )
+    for r in rows
+  ]
+  resolving = {
+    e.payload['resolved_by_intervention_id']
+    for e in env.bus.of_type('claim.resolved')
+  }
+  # Some rows belong to interventions whose acknowledgement moved nothing.
+  repeated = {r.intervention_id for r in rows} - resolving
+  assert repeated
+  # Each announcement follows its intervention's `intervention.completed`
+  # (and its `claim.resolved`, if any).
+  seq = {e.seq: e for e in env.bus.events}
+  for event in recorded:
+    before = [e for s_, e in seq.items() if s_ < event.seq]
+    assert any(
+      e.type == 'intervention.completed'
+      and e.intervention_id == event.intervention_id
+      for e in before
+    )
+
+
 async def test_markers_for_others_or_unknown_claims_are_ignored(
   env: Env,
 ) -> None:

@@ -243,4 +243,34 @@ describe('ModeratorControls budget', () => {
     expect(onSetBudget).toHaveBeenCalledWith(2.5)
     expect(field.getAttribute('aria-invalid')).toBe('false')
   })
+  it('refuses an amount above the server cap', () => {
+    const handlers = { onSetBudget: vi.fn(() => 'b-1') }
+    render(
+      <ModeratorControls
+        availability={moderatorAvailability('paused', 'budget_exhausted')}
+        pending={IDLE}
+        participants={parties.slice(0, 2)}
+        budget={{
+          maxCostEur: '1',
+          committedEur: '0.4',
+          remainingEur: '0.6',
+          capEur: '50',
+        }}
+        lastCommand={null}
+        onPause={vi.fn()}
+        onResume={vi.fn()}
+        onStop={vi.fn()}
+        onMessage={vi.fn(() => 'm-1')}
+        onChangeTopic={vi.fn(() => 't-1')}
+        {...handlers}
+      />,
+    )
+    const field = screen.getByLabelText('Nuevo presupuesto máximo (€)')
+
+    fireEvent.change(field, { target: { value: '51' } })
+    fireEvent.click(button('Actualizar presupuesto'))
+
+    expect(handlers.onSetBudget).not.toHaveBeenCalled()
+    expect(screen.getByText(/máximo permitido por el servidor/)).toBeDefined()
+  })
 })

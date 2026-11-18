@@ -105,12 +105,14 @@ function tenThousandths(amount: string): number {
   return Math.round(Number(amount) * 10 ** BUDGET_DECIMALS)
 }
 
-// Mirrors `agora.debate.budget.parse_budget` plus the committed check;
-// the server's upper cap (`AGORA_MAX_BUDGET_EUR`) is not exposed and is
-// left to the server.
+// Mirrors `agora.debate.budget.parse_budget` (including the server cap
+// `AGORA_MAX_BUDGET_EUR`, `capEur`; left to the server when unknown) plus
+// the committed check (`committedEur`: `costs.committed_eur`, which counts
+// the reservations of calls in flight).
 export function validateBudgetInput(
   raw: string,
   committedEur: string,
+  capEur: string | null = null,
 ): BudgetValidation {
   const text = raw.trim().replace(',', '.')
   const match = AMOUNT.exec(text)
@@ -126,6 +128,14 @@ export function validateBudgetInput(
   const value = Number(text)
   if (tenThousandths(text) <= 0) {
     return { ok: false, message: 'El presupuesto debe ser mayor que 0 €.' }
+  }
+  if (capEur !== null && tenThousandths(text) > tenThousandths(capEur)) {
+    return {
+      ok: false,
+      message:
+        'El presupuesto no puede superar el máximo permitido por el ' +
+        `servidor (${formatEur(withoutTrailingZeros(capEur))}).`,
+    }
   }
   if (tenThousandths(text) < tenThousandths(committedEur)) {
     return {

@@ -107,6 +107,19 @@ export type ClaimResolvedEvent = Envelope<
   }
 >
 
+// A correction row stored for an intervention (the envelope's
+// `intervention_id`), also when the claim's resolution did not move (a
+// repeated rectification). Also present in later snapshots.
+export type CorrectionRecordedEvent = Envelope<
+  'correction.recorded',
+  {
+    intervention_id: string
+    claim_id: string
+    ref: string
+    kind: 'acknowledged' | 'corrected'
+  }
+>
+
 // Replies to one client carry `seq: null`: they are not bus events.
 interface ReplyEnvelope<Type extends string, Payload> {
   type: Type
@@ -157,6 +170,7 @@ export type ServerEvent =
   | CostUpdatedEvent
   | BudgetUpdatedEvent
   | ClaimResolvedEvent
+  | CorrectionRecordedEvent
   | CommandAcceptedEvent
   | CommandRejectedEvent
   | ErrorEvent
@@ -221,6 +235,7 @@ const SERVER_EVENT_TYPES = new Set<string>([
   'cost.updated',
   'budget.updated',
   'claim.resolved',
+  'correction.recorded',
   'command.accepted',
   'command.rejected',
   'error',

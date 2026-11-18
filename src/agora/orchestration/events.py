@@ -26,6 +26,14 @@ Event types and payload fields:
   claim), `speaker_id`, `resolution` (`acknowledged`|`corrected`),
   `resolved_by_intervention_id`, `resolved_at`. Published after the
   matching `intervention.completed`, with that intervention's id.
+- `correction.recorded`: one `intervention_corrections` row was stored
+  for an intervention (every accepted marker, also when the claim's
+  resolution did not move, e.g. a repeated rectification):
+  `intervention_id`, `claim_id`, `ref`, `kind`
+  (`acknowledged`|`corrected`). Published after any `claim.resolved` of
+  the same intervention, with its id; the row is also in later
+  snapshots (`interventions[].corrections`), so clients dedupe by
+  intervention and claim.
 - `intervention.started`: `intervention_id`, `party_id`, `acronym`,
   `display_name`, `round_number`, `sequence`, `kind`, `reason`
   (coordinator selection reason), `addressed_by` (party id or `None`).
@@ -41,6 +49,8 @@ Event types and payload fields:
   `server_shutdown`, `moderator_pause`, or `moderator_message` when a
   moderator message cut the turn); the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
+  `committed_eur` (the ledger total, or the live guard's spent plus
+  reserved when higher: what `set_budget` must not go below),
   `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
   `estimated_eur` (estimated, incomplete or pending calls) as decimal
   strings, plus `has_incomplete` (bool). `max_cost_eur` is the live
@@ -77,6 +87,7 @@ EventType = Literal[
   'round.completed',
   'round.verified',
   'claim.resolved',
+  'correction.recorded',
   'intervention.started',
   'intervention.token',
   'intervention.completed',

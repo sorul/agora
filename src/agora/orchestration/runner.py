@@ -299,6 +299,14 @@ class DebateRunner:
     """The highest limit `set_budget` accepts (`Settings`)."""
     return self._settings.max_budget_eur
 
+  def committed_eur(self, debate_id: str) -> Decimal | None:
+    """What the live run's guard has committed (spent plus reserved for
+    calls in flight), or `None` without a live run."""
+    run = self._runs.get(debate_id)
+    ctx = None if run is None else run.context
+    guard = None if ctx is None else ctx.budget
+    return None if guard is None else guard.committed
+
   def is_running(self, debate_id: str) -> bool:
     return debate_id in self._runs
 
@@ -773,6 +781,7 @@ class DebateRunner:
           'total_eur': format_eur(update.total_eur),
           'by_agent': {k: format_eur(v) for k, v in update.by_agent.items()},
           'remaining_eur': format_eur(update.remaining_eur),
+          'committed_eur': format_eur(max(update.total_eur, budget.committed)),
           'max_cost_eur': format_eur(budget.max_cost_eur),
           'actual_eur': format_eur(breakdown.actual_eur),
           'estimated_eur': format_eur(breakdown.estimated_eur),

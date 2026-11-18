@@ -47,6 +47,10 @@ from agora.verification.models import (
 from agora.verification.report import round_report
 
 
+def _optional_eur(amount: Decimal | None) -> str | None:
+  return None if amount is None else format_eur(amount)
+
+
 class _Out(BaseModel):
   model_config = ConfigDict(frozen=True)
 
@@ -118,15 +122,23 @@ class DebateConfigOut(_Out):
 
 
 class DebateDefaultsOut(DebateConfigOut):
-  """Defaults plus the grounding modes a new debate may choose."""
+  """Defaults plus the grounding modes a new debate may choose and the
+  server cap on any budget (`max_budget_cap_eur`, the highest
+  `set_budget` amount accepted; `None` when not given)."""
 
   grounding_modes: list[str] = Field(
     default_factory=lambda: [str(mode) for mode in GROUNDING_MODES]
   )
+  max_budget_cap_eur: str | None = None
 
   @classmethod
-  def of(cls, config: DebateConfig) -> 'DebateDefaultsOut':
-    return cls(**DebateConfigOut.of(config).model_dump())
+  def of(
+    cls, config: DebateConfig, *, max_budget_cap_eur: Decimal | None = None
+  ) -> 'DebateDefaultsOut':
+    return cls(
+      **DebateConfigOut.of(config).model_dump(),
+      max_budget_cap_eur=_optional_eur(max_budget_cap_eur),
+    )
 
 
 class DebateConfigIn(BaseModel):
@@ -306,7 +318,13 @@ class InterventionOut(_Out):
 class CostsOut(_Out):
   """Totals include every ledger status; `actual_eur` is the confirmed
   part and `estimated_eur` the estimated one (estimated, incomplete and
-  pending calls). `has_incomplete` flags interrupted calls."""
+  pending calls). `has_incomplete` flags interrupted calls.
+
+  `committed_eur` is what the server counts against the limit: the
+  ledger total or, while a run is live, its guard's spent plus reserved
+  when higher (the lower bound `set_budget` accepts); `remaining_eur` is
+  `max_cost_eur - committed_eur`, never negative. `max_budget_cap_eur`
+  is the server cap on any budget (`None` when not given)."""
 
   total_eur: str
   by_agent: dict[str, str]
@@ -315,6 +333,8 @@ class CostsOut(_Out):
   actual_eur: str = '0'
   estimated_eur: str = '0'
   has_incomplete: bool = False
+  committed_eur: str = '0'
+  max_budget_cap_eur: str | None = None
 
   @classmethod
   def of(
@@ -322,14 +342,22 @@ class CostsOut(_Out):
     by_agent: dict[str, Decimal],
     max_cost_eur: Decimal,
     by_status: dict[AccountingStatus, Decimal] | None = None,
+    *,
+    live_committed_eur: Decimal | None = None,
+    max_budget_cap_eur: Decimal | None = None,
   ) -> 'CostsOut':
     total = sum(by_agent.values(), Decimal('0'))
+    committed = (
+      total if live_committed_eur is None else max(total, live_committed_eur)
+    )
     breakdown = CostBreakdown.of(by_status or {})
     return cls(
       total_eur=format_eur(total),
       by_agent={k: format_eur(v) for k, v in by_agent.items()},
       max_cost_eur=format_eur(max_cost_eur),
-      remaining_eur=format_eur(max(max_cost_eur - total, Decimal('0'))),
+      remaining_eur=format_eur(max(max_cost_eur - committed, Decimal('0'))),
+      committed_eur=format_eur(committed),
+      max_budget_cap_eur=_optional_eur(max_budget_cap_eur),
       actual_eur=format_eur(breakdown.actual_eur),
       estimated_eur=format_eur(breakdown.estimated_eur),
       has_incomplete=breakdown.has_incomplete,

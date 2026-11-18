@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from agora.api.queries import load_debate_detail
+from agora.billing.models import format_eur
 from agora.debate.commands import ModeratorCommand
 from agora.debate.errors import ModeratorInputRejectedError
 from agora.debate.models import DebateStatus
@@ -219,6 +221,56 @@ async def test_a_live_run_applies_a_lower_limit_at_once(env: Env) -> None:
   total = await SqliteCostRepository(env.conn).total_for_debate('d1')
   assert total == committed
   assert (await env.debate()).config.max_cost_eur == committed
+
+
+async def test_live_committed_amount_is_exposed(env: Env) -> None:
+  """Reservations in flight count: snapshot/detail `costs.committed_eur`
+  and `cost.updated.committed_eur` give the `set_budget` lower bound."""
+  priced(env, '0.01')
+  await env.create(rounds=1, max_cost_eur=Decimal('5'))
+  bus = GatedBus('intervention.completed')
+  env.bus = bus
+  runner = env.runner(fake_llm())
+  assert runner.committed_eur('d1') is None
+  await runner.start('d1')
+  await asyncio.wait_for(bus.reached.wait(), 30)
+  guard = runner._runs['d1'].context.budget  # type: ignore[union-attr]
+  assert guard is not None
+  ledger = await SqliteCostRepository(env.conn).total_for_debate('d1')
+  # Stand-in for a call in flight (held between turns, none is).
+  guard.reserve(Decimal('0.25'))
+  try:
+    live = runner.committed_eur('d1')
+    assert live == ledger + Decimal('0.25')
+    detail = await load_debate_detail(
+      env.conn,
+      'd1',
+      live_committed_eur=live,
+      max_budget_cap_eur=runner.max_budget_eur,
+    )
+    assert detail is not None
+    assert detail.costs.total_eur == format_eur(ledger)
+    assert Decimal(detail.costs.committed_eur) == live
+    assert Decimal(detail.costs.remaining_eur) == Decimal('5') - live
+    assert detail.costs.max_budget_cap_eur == '100'
+    with pytest.raises(ModeratorInputRejectedError) as raised:
+      await runner.set_budget('d1', ledger + Decimal('0.1'))
+    assert raised.value.code == 'budget_below_committed'
+  finally:
+    guard.release(Decimal('0.25'))
+  bus.release.set()
+  await runner.wait('d1')
+
+  assert runner.committed_eur('d1') is None
+  updates = [e.payload for e in bus.of_type('cost.updated')]
+  assert updates
+  for payload in updates:
+    assert Decimal(payload['committed_eur']) >= Decimal(payload['total_eur'])
+  detail = await load_debate_detail(env.conn, 'd1')
+  assert detail is not None
+  # Without a live run the committed amount is the ledger total.
+  assert detail.costs.committed_eur == detail.costs.total_eur
+  assert detail.costs.max_budget_cap_eur is None
 
 
 async def test_a_live_run_applies_a_higher_limit_at_once(env: Env) -> None:

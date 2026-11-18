@@ -1,5 +1,7 @@
 """Read models assembled from the repositories for REST and WebSocket."""
 
+from decimal import Decimal
+
 import aiosqlite
 
 from agora.api.schemas import (
@@ -29,8 +31,15 @@ from agora.verification.models import (
 
 
 async def load_debate_detail(
-  conn: aiosqlite.Connection, debate_id: str
+  conn: aiosqlite.Connection,
+  debate_id: str,
+  *,
+  live_committed_eur: Decimal | None = None,
+  max_budget_cap_eur: Decimal | None = None,
 ) -> DebateDetailOut | None:
+  """`live_committed_eur`: the live run's committed amount, if any (see
+  `DebateRunner.committed_eur`); `max_budget_cap_eur`: the server cap.
+  Both only feed `costs`."""
   debate = await SqliteDebateRepository(conn).get(debate_id)
   if debate is None:
     return None
@@ -61,7 +70,13 @@ async def load_debate_detail(
     interventions=[
       InterventionOut.of(i, corrections.get(i.id, ())) for i in interventions
     ],
-    costs=CostsOut.of(by_agent, debate.config.max_cost_eur, by_status),
+    costs=CostsOut.of(
+      by_agent,
+      debate.config.max_cost_eur,
+      by_status,
+      live_committed_eur=live_committed_eur,
+      max_budget_cap_eur=max_budget_cap_eur,
+    ),
     verifications=[
       RoundVerificationOut.of(
         v, claims.get(v.round_number, ()), attempts.get(v.round_number, ())

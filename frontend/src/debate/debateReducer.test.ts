@@ -572,6 +572,44 @@ describe('debateReducer commands', () => {
     expect(state.cursor).toBe(2)
   })
 
+  it('keeps the server cap and takes the live committed amount', () => {
+    const base = apply([
+      snapshot(1, {
+        costs: {
+          ...detail().costs,
+          committed_eur: '0',
+          max_budget_cap_eur: '100',
+        },
+      }),
+    ])
+    const costs = apply(
+      [
+        {
+          type: 'cost.updated',
+          debate_id: DEBATE_ID,
+          intervention_id: 'i-1',
+          seq: 2,
+          payload: {
+            ...detail().costs,
+            total_eur: '0.4',
+            committed_eur: '0.65',
+            remaining_eur: '0.35',
+          },
+        },
+      ],
+      base,
+    )
+    expect(costs.costs?.committed_eur).toBe('0.65')
+    expect(costs.costs?.max_budget_cap_eur).toBe('100')
+
+    const budget = apply(
+      [budgetUpdated(3, { max_cost_eur: '2', committed_eur: '0.7' })],
+      costs,
+    )
+    expect(budget.costs?.committed_eur).toBe('0.7')
+    expect(budget.costs?.max_budget_cap_eur).toBe('100')
+  })
+
   it('loads the budget history from the snapshot', () => {
     const state = apply([
       snapshot(1, {
@@ -875,6 +913,53 @@ describe('debateReducer corrections', () => {
     expect(state.interventions[0].corrections).toEqual([
       { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'corrected' },
     ])
+  })
+
+  it('adds a recorded correction once, even without a resolution', () => {
+    const recorded = (seq: number): ServerEvent => ({
+      type: 'correction.recorded',
+      debate_id: DEBATE_ID,
+      intervention_id: 'i-9',
+      seq,
+      payload: {
+        intervention_id: 'i-9',
+        claim_id: 'c-1',
+        ref: 'V-aaaaaa',
+        kind: 'acknowledged',
+      },
+    })
+    const base = apply([
+      snapshot(1),
+      completed(2, intervention('i-9', 'Reconozco el error.', { sequence: 4 })),
+    ])
+    const state = apply([recorded(3), recorded(4)], base)
+
+    expect(state.interventions[0].corrections).toEqual([
+      { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'acknowledged' },
+    ])
+    expect(interventionViews(state)[0]).toMatchObject({
+      corrections: [{ claimId: 'c-1', ref: 'V-aaaaaa', kind: 'acknowledged' }],
+    })
+    // After `claim.resolved` for the same pair, nothing is repeated.
+    const both = apply([resolved(3, 'c-1'), recorded(4)], base)
+    expect(both.interventions[0].corrections).toHaveLength(1)
+    // Already in the snapshot: unchanged.
+    const fromSnapshot = apply(
+      [
+        snapshot(5, {
+          interventions: [
+            intervention('i-9', 'Reconozco el error.', {
+              sequence: 4,
+              corrections: [
+                { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'acknowledged' },
+              ],
+            }),
+          ],
+        }),
+        recorded(6),
+      ],
+    )
+    expect(fromSnapshot.interventions[0].corrections).toHaveLength(1)
   })
 
   it('does not repeat as a chip a correction already shown as a marker', () => {

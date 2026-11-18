@@ -942,6 +942,39 @@ describe('DebateContainer moderator controls', () => {
     expect(button('Reanudar').disabled).toBe(false)
   })
 
+  it('validates the budget against the live committed amount and the cap', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(
+      snapshot(3, {
+        debate: {
+          ...detail().debate,
+          status: 'paused',
+          status_reason: 'budget_exhausted',
+        },
+        costs: {
+          ...detail().costs,
+          total_eur: '0.4',
+          committed_eur: '0.65',
+          remaining_eur: '0.35',
+          max_budget_cap_eur: '50',
+        },
+      }),
+    )
+    const field = screen.getByLabelText('Nuevo presupuesto máximo (€)')
+
+    const figures = screen.getByRole('group', { name: 'Presupuesto' })
+    expect(figures.textContent).toMatch(/Gastado \(comprometido\)0,65 €/)
+    fireEvent.change(field, { target: { value: '0,5' } })
+    fireEvent.click(button('Actualizar presupuesto'))
+    expect(screen.getByText(/comprometido \(0,65 €\)/)).toBeDefined()
+    fireEvent.change(field, { target: { value: '60' } })
+    fireEvent.click(button('Actualizar presupuesto'))
+    expect(screen.getByText(/máximo permitido por el servidor/)).toBeDefined()
+    expect(sentCommands(socket)).toEqual([])
+  })
+
   it('sends a moderator message addressed to one party', () => {
     render(<DebateContainer debateId={DEBATE_ID} />)
     const socket = latestSocket()

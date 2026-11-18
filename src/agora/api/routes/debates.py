@@ -8,7 +8,11 @@ import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
 
-from agora.api.dependencies import get_database, get_write_lock
+from agora.api.dependencies import (
+  get_database,
+  get_runner,
+  get_write_lock,
+)
 from agora.api.queries import load_debate_detail
 from agora.api.schemas import (
   DebateCreateIn,
@@ -19,6 +23,7 @@ from agora.api.schemas import (
 from agora.debate.errors import UnknownPartyError
 from agora.debate.models import Debate, DebateConfig
 from agora.knowledge.models import DocumentStatus
+from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
@@ -41,8 +46,12 @@ def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
 
 
 @router.get('/defaults')
-async def debate_defaults() -> DebateDefaultsOut:
-  return DebateDefaultsOut.of(DebateConfig())
+async def debate_defaults(
+  runner: Annotated[DebateRunner, Depends(get_runner)],
+) -> DebateDefaultsOut:
+  return DebateDefaultsOut.of(
+    DebateConfig(), max_budget_cap_eur=runner.max_budget_eur
+  )
 
 
 @router.post('', status_code=status.HTTP_201_CREATED)
@@ -115,8 +124,14 @@ def _config_error(error: Any) -> dict[str, Any]:
 async def get_debate(
   debate_id: str,
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
+  runner: Annotated[DebateRunner, Depends(get_runner)],
 ) -> DebateDetailOut:
-  detail = await load_debate_detail(database, debate_id)
+  detail = await load_debate_detail(
+    database,
+    debate_id,
+    live_committed_eur=runner.committed_eur(debate_id),
+    max_budget_cap_eur=runner.max_budget_eur,
+  )
   if detail is None:
     raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
   return detail

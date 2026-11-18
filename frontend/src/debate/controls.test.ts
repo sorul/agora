@@ -103,4 +103,23 @@ describe('validateBudgetInput', () => {
     expect(result.ok).toBe(false)
     expect(result.ok ? '' : result.message).toMatch(message)
   })
+  it('rejects an amount above the server cap when it is known', () => {
+    const above = validateBudgetInput('100,0001', '0', '100.0000')
+    expect(above.ok).toBe(false)
+    expect(above.ok ? '' : above.message).toMatch(
+      /máximo permitido por el servidor \(100 €\)/,
+    )
+    expect(validateBudgetInput('100', '0', '100')).toEqual({
+      ok: true,
+      value: 100,
+    })
+    // Unknown cap: left to the server.
+    expect(validateBudgetInput('5000', '0').ok).toBe(true)
+  })
+
+  it('uses the live committed amount as the lower bound', () => {
+    // `costs.total_eur` 0.4 but 0.65 committed with a call in flight.
+    const result = validateBudgetInput('0.5', '0.65')
+    expect(result.ok ? '' : result.message).toMatch(/comprometido \(0,65 €\)/)
+  })
 })
