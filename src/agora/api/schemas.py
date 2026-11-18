@@ -4,7 +4,7 @@ Money is always a decimal string in euros; datetimes are ISO 8601.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -29,6 +29,7 @@ from agora.debate.models import (
   Round,
 )
 from agora.knowledge.ingestion import IngestionAction
+from agora.knowledge.metadata import source_versions
 from agora.knowledge.models import (
   Chunk,
   Citation,
@@ -403,9 +404,27 @@ class DebateDetailOut(_Out):
   verifications: list[RoundVerificationOut] = Field(default_factory=list)
 
 
+class DocumentVersionOut(_Out):
+  """Another version of the same source."""
+
+  document_id: str
+  filename: str
+  publication_date: date | None
+  document_version: str | None
+
+
 class DocumentOut(_Out):
   """A stored document. `stale` documents were indexed with another
-  embedding model and are not searchable until reindexed."""
+  embedding model and are not searchable until reindexed.
+
+  Temporal metadata is optional and `None` when unknown (never inferred):
+  `publication_date` and `effective_date` (`YYYY-MM-DD`),
+  `document_version`, `source_title` and `metadata_updated_at` (last
+  metadata edit). `source_key` is the case-folded title; documents of the
+  same party sharing it are versions of one source, listed in `versions`
+  (the others, dated oldest first, undated last; never by upload time).
+  `version_ambiguity` flags such a group for review when some version
+  has no publication date or two share a date with different labels."""
 
   id: str
   filename: str
@@ -421,9 +440,21 @@ class DocumentOut(_Out):
   embedding_space: str | None
   ingested_at: datetime
   updated_at: datetime
+  publication_date: date | None = None
+  effective_date: date | None = None
+  document_version: str | None = None
+  source_title: str | None = None
+  metadata_updated_at: datetime | None = None
+  source_key: str | None = None
+  versions: list[DocumentVersionOut] = Field(default_factory=list)
+  version_ambiguity: bool = False
 
   @classmethod
-  def of(cls, document: Document) -> 'DocumentOut':
+  def of(
+    cls, document: Document, corpus: Sequence[Document] = ()
+  ) -> 'DocumentOut':
+    """`corpus` holds the stored documents used to find other versions."""
+    group = source_versions(document, corpus)
     return cls(
       id=document.id,
       filename=document.filename,
@@ -441,7 +472,36 @@ class DocumentOut(_Out):
       embedding_space=document.embedding_space,
       ingested_at=document.ingested_at,
       updated_at=document.updated_at,
+      publication_date=document.publication_date,
+      effective_date=document.effective_date,
+      document_version=document.document_version,
+      source_title=document.source_title,
+      metadata_updated_at=document.metadata_updated_at,
+      source_key=document.source_key,
+      versions=[
+        DocumentVersionOut(
+          document_id=v.document_id,
+          filename=v.filename,
+          publication_date=v.publication_date,
+          document_version=v.document_version,
+        )
+        for v in group.versions
+      ],
+      version_ambiguity=group.ambiguous,
     )
+
+
+class DocumentMetadataIn(BaseModel):
+  """`PATCH /api/documents/{id}/metadata` body: only the fields sent
+  change; an explicit `null` (or blank) clears one. Values are validated
+  by the route so errors carry Spanish messages."""
+
+  model_config = ConfigDict(extra='forbid')
+
+  publication_date: Any = None
+  effective_date: Any = None
+  document_version: Any = None
+  source_title: Any = None
 
 
 class DocumentIngestOut(_Out):

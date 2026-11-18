@@ -18,9 +18,11 @@ still serializes ingest, reindex and remove against each other.
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from qdrant_client import QdrantClient
 
@@ -36,6 +38,7 @@ from agora.knowledge.policy import (
 from agora.knowledge.ports import DocumentRepository, Embedder
 from agora.knowledge.qdrant_index import QdrantVectorIndex, open_qdrant_client
 from agora.knowledge.retrieval import RetrievalService
+from agora.shared.types import utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,18 @@ class LockedDocumentRepository:
   async def save(self, document: Document) -> None:
     async with self._write_lock:
       await self._inner.save(document)
+
+  async def update_metadata(
+    self,
+    document_id: str,
+    values: Mapping[str, Any],
+    *,
+    updated_at: datetime,
+  ) -> Document | None:
+    async with self._write_lock:
+      return await self._inner.update_metadata(
+        document_id, values, updated_at=updated_at
+      )
 
   async def get(self, document_id: str) -> Document | None:
     return await self._inner.get(document_id)
@@ -120,10 +135,28 @@ class KnowledgeRuntime:
     *,
     party_id: str | None,
     source_type: SourceType,
+    metadata: Mapping[str, Any] | None = None,
   ) -> IngestionOutcome:
     stack = await self._ensure()
     return await stack.ingestion.ingest(
-      data, filename, party_id=party_id, source_type=source_type
+      data,
+      filename,
+      party_id=party_id,
+      source_type=source_type,
+      metadata=metadata,
+    )
+
+  async def update_metadata(
+    self, document_id: str, values: Mapping[str, Any]
+  ) -> Document | None:
+    """Edit a document's temporal metadata (validated `values`).
+
+    Only the SQLite row changes: the stack is not built, nothing is
+    re-embedded and the vector index is never touched, so ids, chunks
+    and earlier citations stay valid. `None` when the document is
+    missing."""
+    return await self._repo.update_metadata(
+      document_id, values, updated_at=utc_now()
     )
 
   async def reindex(

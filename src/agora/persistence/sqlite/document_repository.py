@@ -1,7 +1,8 @@
 """SQLite implementation of the `DocumentRepository` port."""
 
 import sqlite3
-from datetime import datetime
+from collections.abc import Mapping
+from datetime import date, datetime
 from typing import Any
 
 import aiosqlite
@@ -15,14 +16,25 @@ from agora.knowledge.models import (
 )
 from agora.shared.types import utc_now
 
-_COLUMNS = (
+_INGESTION_COLUMNS = (
   'id, filename, party_id, source_type, format, content_hash, status, '
   'error_code, error_message, page_count, chunk_count, embedding_space, '
   'ingested_at, updated_at'
 )
+_METADATA_FIELDS = (
+  'publication_date',
+  'effective_date',
+  'document_version',
+  'source_title',
+)
+_COLUMNS = (
+  f'{_INGESTION_COLUMNS}, {", ".join(_METADATA_FIELDS)}, metadata_updated_at'
+)
+# Re-saving a document (ingest, reindex, failure) never touches its
+# metadata: only `update_metadata` writes those columns of a stored row.
 _UPDATES = ', '.join(
   f'{column} = excluded.{column}'
-  for column in _COLUMNS.replace(' ', '').split(',')[1:]
+  for column in _INGESTION_COLUMNS.replace(' ', '').split(',')[1:]
 )
 
 
@@ -36,7 +48,7 @@ class SqliteDocumentRepository:
     try:
       await self._conn.execute(
         f'INSERT INTO documents ({_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        f' VALUES ({", ".join("?" * 19)})'
         f' ON CONFLICT (id) DO UPDATE SET {_UPDATES}',
         (
           document.id,
@@ -53,12 +65,42 @@ class SqliteDocumentRepository:
           document.embedding_space,
           document.ingested_at.isoformat(),
           document.updated_at.isoformat(),
+          _iso_date(document.publication_date),
+          _iso_date(document.effective_date),
+          document.document_version,
+          document.source_title,
+          _iso(document.metadata_updated_at),
         ),
       )
     except BaseException:
       await self._conn.rollback()
       raise
     await self._conn.commit()
+
+  async def update_metadata(
+    self,
+    document_id: str,
+    values: Mapping[str, Any],
+    *,
+    updated_at: datetime,
+  ) -> Document | None:
+    unknown = set(values) - set(_METADATA_FIELDS)
+    if unknown:
+      raise ValueError(f'not metadata fields: {sorted(unknown)}')
+    fields = [f for f in _METADATA_FIELDS if f in values]
+    assignments = ', '.join(f'{f} = ?' for f in fields)
+    params = [_metadata_value(values[f]) for f in fields]
+    try:
+      await self._conn.execute(
+        f'UPDATE documents SET {assignments}'
+        f'{", " if fields else ""}metadata_updated_at = ? WHERE id = ?',
+        (*params, updated_at.isoformat(), document_id),
+      )
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+    return await self.get(document_id)
 
   async def get(self, document_id: str) -> Document | None:
     async with self._conn.execute(
@@ -122,4 +164,27 @@ def _to_document(row: sqlite3.Row | tuple[Any, ...]) -> Document:
     embedding_space=row[11],
     ingested_at=datetime.fromisoformat(row[12]),
     updated_at=datetime.fromisoformat(row[13]),
+    publication_date=row[14],
+    effective_date=row[15],
+    document_version=row[16],
+    source_title=row[17],
+    metadata_updated_at=(
+      None if row[18] is None else datetime.fromisoformat(row[18])
+    ),
   )
+
+
+def _iso(value: datetime | None) -> str | None:
+  return None if value is None else value.isoformat()
+
+
+def _iso_date(value: date | None) -> str | None:
+  return None if value is None else value.isoformat()
+
+
+def _metadata_value(value: Any) -> str | None:
+  if value is None or isinstance(value, str):
+    return value
+  if isinstance(value, date):
+    return value.isoformat()
+  raise TypeError(f'unsupported metadata value: {type(value).__name__}')

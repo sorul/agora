@@ -301,4 +301,23 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE claims ADD COLUMN resolved_by_intervention_id TEXT;
   ALTER TABLE claims ADD COLUMN resolved_at TEXT;
   """,
+  # 11: Phase 3.1 document dates and versions. Optional publication and
+  # effective dates (ISO `YYYY-MM-DD`), version label and source title of
+  # a document, edited without re-embedding; rows stored before keep NULL
+  # (unknown, never inferred). Claims gain deterministic review flags and
+  # their evidence a snapshot of the document's date and version at
+  # verification time (NULL for evidence stored before).
+  """
+  ALTER TABLE documents ADD COLUMN publication_date TEXT;
+  ALTER TABLE documents ADD COLUMN effective_date TEXT;
+  ALTER TABLE documents ADD COLUMN document_version TEXT;
+  ALTER TABLE documents ADD COLUMN source_title TEXT;
+  ALTER TABLE documents ADD COLUMN metadata_updated_at TEXT;
+
+  ALTER TABLE claims ADD COLUMN flags TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE claim_evidence ADD COLUMN publication_date TEXT;
+  ALTER TABLE claim_evidence ADD COLUMN document_version TEXT;
+  ALTER TABLE verification_cache
+    ADD COLUMN flags TEXT NOT NULL DEFAULT '[]';
+  """,
 )

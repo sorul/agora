@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from pydantic import ValidationError
 
@@ -12,8 +14,12 @@ from agora.knowledge.models import (
   RetrievedPassage,
   chunk_id_for,
   citation_excerpt,
+  clean_title,
+  clean_version,
   content_hash,
   document_id_for,
+  parse_iso_date,
+  source_key_for,
 )
 from agora.shared.types import utc_now
 
@@ -127,3 +133,21 @@ def test_citation_excerpt_cuts_at_a_word_boundary() -> None:
   assert len(excerpt) <= 50
   assert excerpt.endswith('palabra…')
   assert len(citation_excerpt(text)) <= CITATION_EXCERPT_MAX_CHARS
+
+
+@pytest.mark.parametrize(
+  'value', ['2023-02-29', '2023-13-01', '01/02/2023', '2023-1-1', 20230101]
+)
+def test_invalid_document_dates_are_rejected(value: object) -> None:
+  with pytest.raises(ValueError, match='AAAA-MM-DD'):
+    parse_iso_date(value)
+
+
+def test_metadata_labels_are_cleaned_and_bounded() -> None:
+  assert parse_iso_date('  ') is None
+  assert parse_iso_date('2024-02-29') == date(2024, 2, 29)
+  assert clean_title(' Programa\n<b>2023</b>\t ') == 'Programa <b>2023</b>'
+  assert clean_version('   ') is None
+  with pytest.raises(ValueError, match='60'):
+    clean_version('v' * 61)
+  assert source_key_for('  Programa   ELECTORAL ') == 'programa electoral'
