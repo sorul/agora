@@ -1,4 +1,4 @@
-# Agora architecture (Phase 3)
+# Agora architecture (Phase 3.1)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -45,6 +45,19 @@ a documentary debate:
 | Citation validation vs. factual verification | [Factual integrity](#factual-integrity) |
 | Verification panel in the UI | [Frontend](#frontend) |
 
+Phase 3.1 makes verification reliable and adds document dates and
+versions:
+
+| Feature | Where to read |
+|---------|---------------|
+| A failed verification pauses the debate (`awaiting_verification`); the moderator retries or skips it | [Verification decisions](#verification-decisions) |
+| Attempts, timeout and cost per attempt | [Attempts and cost](#attempts-and-cost) |
+| Cumulative feedback until a claim is explicitly corrected (`[RECTIFICO V-…]`) | [Feedback to participants](#feedback-to-participants) |
+| Publication date, effective date, version and source of documents | [Document dates and versions](#document-dates-and-versions) |
+| Temporal rules and flags in the verifier | [Temporal rules](#temporal-rules) |
+| Migrations 9–11, new REST/WS fields and messages | [Migrations](#migrations), [HTTP API](#http-api), [WebSocket protocol](#websocket-protocol-wsdebatesid) |
+| Decision controls, pending contradictions, document metadata in the UI | [Frontend](#frontend) |
+
 ## Quick path
 
 | Goal | Command |
@@ -68,6 +81,7 @@ POST /api/debates ──> debate stored as `created`
 WS /ws/debates/{id} ──> snapshot; client sends {"type":"start"}
 DebateRunner task ──> graph: select_speaker -> speak -> ... -> end_round
                               -> fact_check -> next round | finish
+                                 (failed -> awaiting_verification)
   speak ──> MeteredLLMClient (budget check) ──> FakeLLM | LiteLLM (stream)
   every step ──> EventBus (seq) ──> every subscribed WebSocket
 ```
@@ -121,7 +135,7 @@ orchestration receives; it wraps the inner `FakeLLM` or LiteLLM client.
 | Pre-call guard | Worst case = counted prompt tokens + `max_tokens` output. Exceeding the remaining budget -> refused (`budget_exhausted`); the provider is never called. |
 | Recording | Write-ahead call ledger: one row per call, updated in place (see below). |
 | Currency | litellm prices are USD; converted with `AGORA_USD_TO_EUR_RATE`. Money is `Decimal` in EUR, sent as decimal strings. |
-| Refusal effect | Debate becomes `paused` with the reason and a Spanish message. |
+| Refusal effect | Debate becomes `paused` with the reason and a Spanish message. During a round verification: `awaiting_verification` instead (see [Orchestration](#orchestration)). |
 
 The fact-checker uses the same metered client as the speakers, so its
 calls count towards the debate budget and appear in the ledger:
@@ -135,7 +149,9 @@ calls count towards the debate budget and appear in the ledger:
 | Temperature | `0.0` |
 
 The pre-call guard applies before each verification call: a refusal
-records the round verification `paused` and pauses the debate.
+records the round verification `paused` (error `budget`) and the debate
+waits for the moderator's decision (`awaiting_verification`). A retry is
+metered the same way, with the budget seeded from the ledger.
 
 The LiteLLM adapter forces the local price map
 (`LITELLM_LOCAL_MODEL_COST_MAP=True`, no network at import), silences
@@ -234,9 +250,9 @@ rounds.
 
 | Piece | Responsibility |
 |-------|----------------|
-| Graph | `initialize -> select_speaker -> speak` or `end_round -> fact_check -> select_speaker` (or `finish`); JSON-only state, thread id = debate id, explicit `recursion_limit` = `rounds * (2 * max_interventions_per_round + 5) + 10`. |
+| Graph | `initialize -> select_speaker -> speak` or `end_round -> fact_check -> select_speaker` (or `finish`); JSON-only state, thread id = debate id, explicit `recursion_limit` = `remaining_rounds * (2 * max_interventions_per_round + 5) + 10`. `initialize` opens round `start_round` (default 1; old checkpoints lack the key). |
 | `DebateContext` | Runtime dependencies (repositories, metered client, event sink) closed over by nodes, plus the live intervention mirror. |
-| `DebateRunner` | One task and one SQLite connection per running debate; start/stop/shutdown; maps outcomes to statuses. |
+| `DebateRunner` | One task and one SQLite connection per running debate; start/stop/shutdown and the moderator's verification decisions (retry/skip); maps outcomes to statuses. |
 | `RoundFactCheckStage` | Built by the runner on the debate connection; verifies each finished round (the last one included) and publishes `round.verified` after persisting. |
 | `EventBus` | Assigns a per-debate monotonic, durable `seq` (see below); emission is atomic; bounded queue (1000) per subscriber; an overflowing subscriber is dropped. |
 
@@ -254,6 +270,7 @@ serialize the only write (debate creation) with a lock.
 | Server shutdown | `stopped` | `server_shutdown` |
 | Crash (found at next startup) | `interrupted` | `server_crash` or `server_crash:checkpoint_mismatch` |
 | Budget refusal | `paused` | `budget_exhausted` or `pricing_unavailable` |
+| Round verification `failed` or `paused` (budget) | `awaiting_verification` | `verification_failed` |
 | LLM error | `failed` | `llm_timeout`, `llm_authentication`, `llm_rate_limit`, ... |
 | Unexpected error | `failed` | `internal_error` |
 
@@ -267,16 +284,51 @@ Its outcome is stored per round:
 | Round verification | When | Debate |
 |--------------------|------|--------|
 | `completed` | Claims extracted and assessed (possibly none) | Continues |
-| `failed` | Invalid JSON or schema, LLM error (`invalid_output: …`, `llm_error: …`), source policy refusal (`external_source_disabled`), unexpected error (`internal_error`), crash (`interrupted`) | Continues; no feedback from that round |
-| `paused` | Budget refusal (`budget`) | `paused` (existing runner path) |
+| `failed` | Invalid JSON or schema, LLM error (`invalid_output: …`, `llm_error: …`), source policy refusal (`external_source_disabled`), longer than `AGORA_FACT_CHECK_TIMEOUT_SECONDS` (`timeout`), unexpected error (`internal_error`), crash (`interrupted`) | `awaiting_verification` |
+| `paused` | Budget refusal (`budget`) | `awaiting_verification` |
+| `skipped` | The moderator continued without verifying a `failed`/`paused` round (its error is kept) | Continues; never shown as verified |
 | `cancelled` | Stop or shutdown during the verification | `stopped` |
 | `not_applicable` | Simulation mode or `fact_check_enabled = false`; no LLM call, `model` and `cost_eur` are `null` | Continues |
 
-- **Idempotent**: a round already `completed`, `failed`, `cancelled` or
-  `not_applicable` is neither re-verified nor re-announced.
-- **Never invented**: a failed round has no verdicts and is never shown
-  as verified.
-- `cost_eur` is the sum of the round's `fact_checker` ledger rows.
+- **Never advances on failure**: a `failed` or `paused` verification
+  raises `VerificationAwaitingDecision` after `round.verified` is
+  published. The runner leaves the debate `awaiting_verification`
+  (reason `verification_failed`) and publishes an `error` event; the
+  runner task ends, so no connection is held while waiting. This applies
+  to the last round too: the debate is never `finished` silently.
+- **Idempotent**: a round already `completed`, `cancelled`,
+  `not_applicable` or `skipped` is neither re-verified nor re-announced;
+  one already `failed` or `paused` raises the awaiting signal again
+  without any call.
+- **Never invented**: a failed or skipped round has no verdicts, gives
+  no feedback and is never shown as verified.
+- `cost_eur` is the sum of the round's `fact_checker` ledger rows over
+  every attempt (see [Attempts and cost](#attempts-and-cost)).
+- The timeout is enforced with `asyncio.wait_for` over the whole round
+  verification; the metered client settles the cut-off call as
+  `incomplete`.
+
+### Verification decisions
+
+While a debate is `awaiting_verification`, the moderator sends one of
+two WebSocket messages. Both run as a tracked task like `start`
+(cancellable by `stop`, same outcomes); in any other status they answer
+`not_awaiting_verification`.
+
+| Message | Effect |
+|---------|--------|
+| `retry_verification` | Debate `running`; a new attempt verifies the **persisted** interventions of the awaiting round (nothing is regenerated). Success continues; failure returns to `awaiting_verification` with the new error. |
+| `skip_verification` | The round becomes `skipped` and is published; the debate continues. |
+
+Continuing means the next round, or `finished` after the last one:
+
+1. The runner seeds `next_sequence` from storage (highest stored
+   sequence + 1), so the checkpoint check of startup recovery stays
+   valid.
+2. The graph starts with `start_round = N + 1`; `initialize` replays the
+   persisted interventions of earlier rounds into the coordinator (last
+   speaker, turn history) before opening that round.
+3. The recursion limit covers only the remaining rounds.
 
 ### Durable event ordering
 
@@ -303,17 +355,31 @@ in its own transaction:
 
 1. Open rounds -> `cancelled`.
 2. `pending` ledger rows -> `incomplete` (keeping the worst case).
-3. `pending` round verifications -> `failed`, error `interrupted`
-   (never resumed, so never duplicated).
-4. Status -> `interrupted`, reason `server_crash`.
+3. `pending` round verifications and their `pending` attempt rows ->
+   `failed`, error `interrupted` (never resumed, so never duplicated).
+4. Status -> `interrupted`, reason `server_crash`, unless the crash hit
+   a round verification (see below).
 5. The checkpoint's `next_sequence` is compared with the persisted
    interventions; a mismatch is logged (ids and numbers only) and the
    reason becomes `server_crash:checkpoint_mismatch`.
 6. A `debate.status` event with the message 'El debate se interrumpió por
    un cierre inesperado del servidor.' is published.
 
-Recovery is idempotent (only `running` rows change) and never resumes
-generation: `start` on an interrupted debate answers `not_startable`.
+**A crash during a verification never lets the debate advance.** The
+rule is structural, so it covers the first attempt and any retry: when
+the debate has no `running` round, its highest round is `completed` and
+that round's verification is `pending`, `failed` or `paused`, the status
+becomes `awaiting_verification` (reason `verification_failed`, a Spanish
+message naming the round) instead of `interrupted`, even on a checkpoint
+mismatch (the continuation seeds its sequence from storage). The
+moderator can then retry or skip it after the restart. A crash after the
+verification completed but before the next round opened still gives
+`interrupted`. `awaiting_verification` debates themselves are not
+touched: recovery only changes `running` rows, so a pending decision
+survives restarts.
+
+Recovery is idempotent and never resumes generation: `start` on an
+interrupted debate answers `not_startable`.
 
 ### Migrations
 
@@ -325,8 +391,22 @@ generation: `start` on an interrupted debate answers `not_startable`.
 | 6 | `documents`, `intervention_citations`, `retrieval_logs` tables; `interventions.evidence_status` and `invalid_citation_markers` |
 | 7 | `parties.color` (nullable: legacy rows fall back to `#6B7280`) and `parties.catalog_order` (default 0) |
 | 8 | `round_verifications` (one row per debate round), `claims` (with nullable verdict columns), `claim_evidence` (passages per verdict; `document_id` is not a foreign key, like citations), `verification_cache` |
+| 9 | `round_verifications.attempt` (default 1) and the `verification_attempts` history table (one row per attempt: status, error, cost, timestamps; unique per debate, round and attempt) |
+| 10 | `claims.resolution` (default `open`), `resolved_by_intervention_id`, `resolved_at` |
+| 11 | `documents.publication_date`, `effective_date`, `document_version`, `source_title`, `metadata_updated_at`; `claims.flags` and `verification_cache.flags` (default `'[]'`); `claim_evidence.publication_date` and `document_version` |
 
-The `interrupted` status needs no migration (status is TEXT).
+Historical data after 9–11 stays valid and is never inferred:
+
+| Data stored before | Reads as |
+|--------------------|----------|
+| Round verifications | `attempt` 1, no history rows (`attempts` empty) |
+| Claims | `resolution` `open`, `flags` `[]` |
+| Documents | All temporal metadata `NULL` (unknown) |
+| Evidence passages | `publication_date` / `document_version` `null` |
+| Cache entries | `flags` `[]` (unreachable anyway: `PROMPT_VERSION` changed) |
+
+The `interrupted`, `awaiting_verification` and `skipped` statuses need
+no migration (statuses are TEXT).
 
 ## Knowledge (local RAG)
 
@@ -375,6 +455,38 @@ space it was embedded in. Vectors of different models are never mixed:
 2. Stale documents are not in the active collection, so they are not
    retrieved until reindexed (`POST /api/documents/{id}/reindex`).
 3. Reindexing embeds into the new collection; the old one is left on disk.
+
+### Document dates and versions
+
+**Temporal metadata lives in SQLite only and is never inferred.** It is
+given by the user, never parsed from a filename or a document's content;
+unknown stays `NULL`.
+
+| Field | Rule |
+|-------|------|
+| `publication_date`, `effective_date` | Strict `YYYY-MM-DD`, real calendar dates |
+| `document_version` | Printable text, whitespace collapsed, ≤ 60 chars |
+| `source_title` | Printable text, whitespace collapsed, ≤ 200 chars |
+| `metadata_updated_at` | Set by every metadata edit |
+
+| Operation | Behaviour |
+|-----------|-----------|
+| Upload | Optional form fields; blank or omitted keeps what is stored. Invalid values answer `422` before anything is stored. |
+| Unchanged upload with new metadata | Applied as a metadata edit; no re-embedding. |
+| Reindex, reupload | Stored metadata is preserved (`save` never writes the metadata columns of an existing row). |
+| `PATCH /api/documents/{id}/metadata` | Only the sent fields change; explicit `null` clears one. Filename, party and source type never change, so ids, chunk ids and citations stay valid. |
+| Edit path | `KnowledgeRuntime.update_metadata` writes the row without building the stack: no embedder, no re-embedding, no Qdrant writes. |
+
+Where passages are rendered for the verifier, metadata is joined from
+SQLite by `document_id`.
+
+**Versions.** Documents of the same party whose `source_key` (trimmed,
+whitespace-collapsed, case-folded `source_title`) matches are versions
+of one source. Each document lists the others in `versions`: dated
+oldest first, undated last, then by version label and id; never by
+upload time. `version_ambiguity` flags a group for review when some
+version is undated or two share a date with different labels. The order
+never says which version is right.
 
 ### Source policy
 
@@ -505,13 +617,18 @@ Each verdict also has a neutral Spanish `explanation`, an `uncertainty`
    of the target party, gives `insufficient_evidence` with no call.
 5. **Cache**: key = sha256 of normalized claim text, kind, target party,
    verifier model, `PROMPT_VERSION` and the sorted evidence fingerprints
-   `chunk_id@content_hash@embedding_space`. Hits are reused (markers
-   remapped by chunk) and flagged `from_cache`. When a passage's document
-   hash or embedding space is unknown, the claim is never cached.
+   `chunk_id@content_hash@embedding_space@publication_date@effective_date@document_version@source_key`.
+   Editing a document's metadata therefore invalidates its cached
+   verdicts. Hits are reused (markers remapped by chunk) and flagged
+   `from_cache`. When a passage's document hash or embedding space is
+   unknown, the claim is never cached.
 6. **Verify**: one batched `fact_check` call for the remaining claims
    (identical claims share one entry); passages are numbered `E1..En` per
-   claim. Outcomes are written to the cache.
-7. **Post-validate** deterministically (also on cache hits):
+   claim and carry their document's date, version, effective date and
+   source (see [Temporal rules](#temporal-rules)). Outcomes are written
+   to the cache.
+7. **Post-validate** deterministically (also on cache hits), then apply
+   the temporal flags:
 
 | Rule | Effect |
 |------|--------|
@@ -523,7 +640,43 @@ Each verdict also has a neutral Spanish `explanation`, an `uncertainty`
 
 A claim the verifier leaves out keeps no verdict («Sin resultado» in the
 UI); when none of the requested verdicts comes back, the round fails.
-The result is persisted atomically per round (`save_round`).
+The result is persisted atomically per round (`save_round`). Each
+evidence passage stores a snapshot of its document's `publication_date`
+and `document_version` at verification time; a later metadata edit
+never changes it.
+
+### Temporal rules
+
+Every passage shown to the verifier states `publicado`, `versión`
+(«desconocida» when unknown) and, when known, `vigente desde` and
+`fuente`. The Spanish prompt rules: a program documents a position on
+its date, not necessarily today; a law in force since a date may have
+changed; passages of different dates or versions may describe different
+historical positions, not a contradiction; when the documents cannot
+establish the current position, answer `insufficient_evidence`; never
+infer a change of position from dates alone; an older document is not
+false for being older.
+
+Deterministic flags (`claims.flags`, also on findings):
+
+| Flag | When | Effect |
+|------|------|--------|
+| `temporal_conflict` | Supporting and contradicting passages from different documents of one source and party, or of one party with different known publication dates | `insufficient_evidence`, high uncertainty; never resolved for either side |
+| `undated_source` | Every decisive passage comes from an undated document | Uncertainty at least `medium` |
+| `multiple_versions` | A decisive passage comes from a source with other versions | Uncertainty at least `medium`; the newest is never preferred automatically |
+
+Conflicts between undated documents stay plain conflicts (no flag). On
+a cache hit, flags are recomputed against the current corpus.
+
+### Attempts and cost
+
+| Rule | Behaviour |
+|------|-----------|
+| Attempt counter | `round_verifications.attempt` is the latest attempt; each retry adds 1. |
+| History | One `verification_attempts` row per attempt, written `pending` before any call and settled after with its status, error and cost. |
+| Attempt cost | Round ledger total after the attempt minus before it. A crash-cut attempt keeps `cost_eur` `NULL` («coste desconocido» in the UI). |
+| Round cost | `cost_eur` sums the round's `fact_checker` ledger rows over every attempt, so the total is explainable from the ledger. |
+| No duplicates | Claims are saved only by a successful attempt, replacing the round's claims atomically. |
 
 ### Attribution and injection rules
 
@@ -532,11 +685,12 @@ The result is persisted atomically per round (`save_round`).
 | Neutrality | The prompts never rank or compare parties, endorse positions or declare winners. |
 | Party documents | A party's position is supported or contradicted only by documents uploaded with that `party_id`; a program not mentioning a proposal is not opposition to it. |
 | Programs | A program proves a party proposes something, not that the measure works. |
-| Dates and nuance | The verifier is told to weigh dates, scope and conditions, and to raise uncertainty for old or conflicting passages. |
+| Dates and nuance | The verifier is told to weigh dates, scope and conditions, and follows the [temporal rules](#temporal-rules); metadata and source titles are neutralized like any passage. |
 | Untrusted data | Interventions, claims and passages sit inside `<intervenciones>`, `<afirmacion>` and `<documentos>` blocks marked as untrusted; `<`/`>` become guillemets and `[F..]`/`[E..]` become `(F..)`/`(E..)`, so no text can close a block or forge a marker. |
 | Local only | `web_search_enabled` makes the fact-checker refuse (`ExternalSourceDisabledError`); only a local `RetrievalService` is accepted. |
 
-Bump `PROMPT_VERSION` (now `fact-check-v1`) whenever a fact-check prompt
+Bump `PROMPT_VERSION` (now `fact-check-v2`, bumped for the temporal
+rules) whenever a fact-check prompt
 changes, so old verdicts are never reused.
 
 `FakeLLM` answers both purposes deterministically
@@ -548,18 +702,63 @@ otherwise `insufficient_evidence`. It never answers `contradicted`.
 
 ### Feedback to participants
 
-From round 2 on, documentary prompts receive the **previous round's**
-findings, only when that verification is `completed`:
+**A contradiction stays in the feedback until its speaker explicitly
+corrects it.** From round 2 on, documentary prompts receive a bounded
+selection of the findings of **every earlier round** whose verification
+is `completed` (`orchestration.feedback.select_feedback`). Failed,
+skipped and not-applicable rounds give none.
 
-1. The speaker's own `contradicted`, then `insufficient_evidence` claims.
-2. Other participants' `contradicted` claims.
-3. At most 6 items; quotes ≤ 200 and explanations ≤ 240 characters,
-   single-line and neutralized.
+Selection priority (deduplicated by claim id and normalized text; ties
+keep storage order):
 
-The section «Verificación independiente de la ronda N» comes with rules:
-rectify own contradicted claims, never present contradicted claims as
-facts, insufficient evidence neither confirms nor refutes. Without
-findings the prompts are unchanged. Past interventions are never edited.
+1. The speaker's own unresolved contradictions: `open`, then
+   `acknowledged` (labelled «Contradicha, reconocida sin rectificar»).
+2. Other participants' contradictions relevant to the topic: lexical
+   overlap (accent/case-folded words of ≥ 4 chars minus stopwords) with
+   the question and the last 3 interventions, highest first.
+3. Other participants' remaining contradictions, most recent first.
+4. The speaker's own `insufficient_evidence` claims of the last 2
+   rounds («Evidencia insuficiente: no confirma ni refuta»).
+
+| Cap | Value |
+|-----|-------|
+| Items | 8 |
+| Section | 2400 characters (lines that do not fit are dropped) |
+| Quote / explanation | 200 / 240 characters, single-line, neutralized |
+
+The section «Verificación independiente acumulada» shows each line with
+its reference and round (`- [V-ab12cd] Tu afirmación (ronda 1) —
+Contradicha: «…». …`). Only when it is present do the prompts add the
+rules: never present a contradicted claim as fact, insufficient evidence
+neither confirms nor refutes, and how to resolve an own contradiction.
+Without findings the prompts are unchanged.
+
+**References.** Each claim has a stable `ref` = `V-` + the first 6 hex
+of its id hash. Refs are assigned per debate in storage order; a later
+colliding claim gets a longer prefix, so an assigned ref never changes.
+
+**Explicit resolution** (`orchestration.corrections`, deterministic, no
+LLM), parsed after the intervention is persisted and announced:
+
+| Marker in a later intervention | Resolution |
+|--------------------------------|------------|
+| `[RECTIFICO V-xxxxxx]` | `corrected` (final; no longer selected) |
+| `[RECONOZCO V-xxxxxx]` | `acknowledged` (still selected, after `open` ones) |
+
+- Case-insensitive; spaces tolerated inside the brackets.
+- Applies only to a `contradicted` claim of an earlier, `completed` round
+  of the same debate whose `speaker_id` is the intervention's speaker.
+  Other markers (unknown ref, someone else's claim, insufficient
+  evidence, the current round) are ignored and logged.
+- Resolutions only move forward; the strongest marker per ref in one
+  intervention wins. Silence never resolves anything; interventions are
+  never edited.
+- Each change is persisted and published as `claim.resolved`.
+- Quotes in the feedback defuse `[RECTIFICO…]`, `[RECONOZCO…]` and
+  `[V-…]`, so a quoted claim cannot forge a marker.
+
+The `FakeLLM` speaker writes `[RECTIFICO V-…]` for each open own
+contradicted line it receives.
 
 ## Embedding model
 
@@ -588,7 +787,8 @@ findings the prompts are unchanged. Past interventions are never edited.
 | `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes` |
 | `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, web search enabled, or documentary mode without an indexed document |
 | `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
-| `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party, `503` knowledge unavailable |
+| `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?`, `publication_date?`, `effective_date?`, `document_version?`, `source_title?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party or invalid metadata, `503` knowledge unavailable |
+| `PATCH` | `/api/documents/{id}/metadata` | JSON with any of the four metadata fields (`null` clears; unknown fields rejected) -> `200` document; `404` unknown; `422` invalid value (`loc ['body', field]`, Spanish message) |
 | `POST` | `/api/documents/{id}/reindex` | `200`; `404` unknown; `410` managed copy missing |
 | `DELETE` | `/api/documents/{id}` | `204`; `404` unknown |
 | `GET` | `/api/documents/{id}/chunks/{chunk_id}` | The stored passage (file, page, section, text); `404` if not in the active index |
@@ -605,10 +805,29 @@ verdict, explanation, uncertainty, `from_cache`, evidence passages). One
 serializer (`verification/report.round_report`) builds both, so live and
 stored views never diverge.
 
+Phase 3.1 additions (older rows read the defaults of
+[Migrations](#migrations)):
+
+| Object | New fields |
+|--------|------------|
+| Verification | `attempt` (latest), `attempts` (oldest first: `attempt`, `status`, `error`, `cost_eur` of that attempt alone or `null`, `started_at`, `completed_at`); status `skipped`; errors `timeout`, `budget` |
+| Finding | `ref`, `round_number`, `flags`, `resolution`, `resolved_by_intervention_id`, `resolved_at` |
+| Evidence passage | `publication_date`, `document_version` (snapshot at verification time) |
+| Document | `publication_date`, `effective_date`, `document_version`, `source_title`, `metadata_updated_at`, `source_key`, `versions` (`document_id`, `filename`, `publication_date`, `document_version`), `version_ambiguity` |
+| Debate | Status `awaiting_verification` |
+
+Pending contradictions have no endpoint: they are the findings with
+`status == 'contradicted'` and `resolution != 'corrected'` in rounds
+whose verification is `completed`.
+
 ## WebSocket protocol (`/ws/debates/{id}`)
 
 Every server message: `{type, debate_id, intervention_id, seq, payload}`.
-Client messages: `{"type":"start"}` and `{"type":"stop"}`.
+Client messages: `{"type":"start"}`, `{"type":"stop"}`,
+`{"type":"retry_verification"}` and `{"type":"skip_verification"}`. The
+last two are valid only while the debate is `awaiting_verification`
+(see [Verification decisions](#verification-decisions)); otherwise they
+answer `error` code `not_awaiting_verification`.
 
 | Type | Payload | Notes |
 |------|---------|-------|
@@ -616,13 +835,14 @@ Client messages: `{"type":"start"}` and `{"type":"stop"}`.
 | `debate.status` | `status`, `reason`, `message` | `message` is Spanish or `null`. |
 | `round.started` | `round_number` | |
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
-| `round.verified` | Same as a REST `verifications` entry | After the round's verification is persisted; also for `paused`, `cancelled` and `not_applicable`. Before the next `round.started`. |
+| `round.verified` | Same as a REST `verifications` entry (incl. `attempt`, `attempts`, finding `ref`/`resolution`/`flags` and evidence dates) | After the round's verification is persisted; also for `failed`, `paused`, `skipped`, `cancelled` and `not_applicable`, and after each retry. Before the next `round.started`. |
+| `claim.resolved` | `claim_id`, `ref`, `round_number` (of the claim), `speaker_id`, `resolution`, `resolved_by_intervention_id`, `resolved_at` | After the resolving `intervention.completed`, with that intervention's id. |
 | `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
 | `intervention.token` | `text` | Append to that intervention id only. |
 | `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
 | `intervention.cancelled` | `reason` | Discard the partial text. |
 | `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete` | Decimal strings; see the call ledger. |
-| `error` | `code`, `message` | `seq: null` when replying to a client message. |
+| `error` | `code`, `message` | `seq: null` when replying to a client message. Code `verification_failed` (a round verification awaits a decision) adds `round_number` and `error` (the verification error code). |
 
 | Rule | Behaviour |
 |------|-----------|
@@ -645,6 +865,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
 | `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature. |
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model; falls back to `AGORA_DEFAULT_MODEL`. |
+| `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included; exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |
 | `AGORA_FAKE_PRICE_USD_PER_1K_TOKENS` | `0` | Price of `fake/*` models. |
@@ -683,7 +904,7 @@ Debate limits (`DebateConfig`, per debate): `rounds` 3,
 | Simulation | `grounding_mode = simulation`: no documents, no citations, stances labelled `[hipotético]`; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
 | Documentary | Only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status instead of "Declaración simulada". |
 | Citation validation | Per intervention (`evidence_status`): a valid `[Fn]` marker proves the passage was retrieved for that turn, not that the claim is true. |
-| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Simulation rounds are `not_applicable`, never "verified". |
+| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Simulation rounds are `not_applicable`, never "verified"; `skipped` rounds read «Continuada sin verificación», never "verified". |
 | Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
 
 ## Frontend
@@ -696,10 +917,11 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/api/` | DTO types, REST client (`ApiError` with Spanish messages), `formatEur` |
 | `src/debate/protocol.ts` | WebSocket events as a discriminated union |
 | `src/debate/debateReducer.ts` | Pure: snapshot reset, `seq` cursor, live text keyed by intervention id, error clearing |
-| `src/debate/useDebateSocket.ts` | One live socket, dispatches events, `start()`/`stop()`/`retry()`, bounded reconnect |
+| `src/debate/useDebateSocket.ts` | One live socket, dispatches events, `start()`/`stop()`/`retry()`, verification decisions (`retry_verification`/`skip_verification`), bounded reconnect |
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
-| `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color |
-| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks), `CitationList` (on-demand passages), `RoundVerificationPanel`, `DocumentUploadForm`, `DocumentList`, `StopButton` |
+| `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color; the awaiting verification; `contradictionViews` |
+| `src/ui/documentMetadata.ts` | Pure: document date/version labels and the changed-fields PATCH body |
+| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `StopButton` |
 | `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
 
 ### Verification panel
@@ -714,6 +936,40 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Statuses | Failure codes map to Spanish reasons (unknown ones read `Motivo: …`); `not_applicable` reads «No aplica en modo simulación» or «verificación desactivada». |
 | Labels | The intervention badge reads «Validación de citas: …», kept apart from the verdicts. |
 | Setup | «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
+| Findings (3.1) | Each finding shows its `ref` (anchor `#finding-<claim_id>`), its resolution, temporal flags («Conflicto temporal entre versiones», «Fuente sin fecha», «Existen otras versiones de la fuente — revisar») and each passage's date and version snapshot. `skipped` reads «Continuada sin verificación». |
+
+### Verification decision controls
+
+| Piece | Behaviour |
+|-------|-----------|
+| Where | In the `RoundVerificationPanel` of the awaiting round: the latest `failed`/`paused` verification while the debate is `awaiting_verification`. |
+| Content | The reason, «Intento actual», the attempts history (status, reason, cost or «coste desconocido»). |
+| Actions | «Reintentar verificación» and «Continuar sin verificar» (the latter with an inline confirmation). |
+| No double submit | The reducer keeps `decisionPending` until a status change, an error or a snapshot. |
+| Not queued | While disconnected a decision is reported as not sent (`decision_not_sent` connection alert). |
+| Status | The `verification_failed` error event is not an alert: the status bar explains the state. `awaiting_verification` is not terminal, so the socket keeps reconnecting. |
+
+### Pending contradictions
+
+«Contradicciones pendientes» is a collapsible section above the
+interventions, shown only when the debate has verifications. It is
+derived by `contradictionViews`: `contradicted` findings of `completed`
+rounds; `corrected` ones sit under «Ver rectificadas». No counts per
+party. `claim.resolved` updates the finding by claim id (idempotent).
+
+In intervention text, `[RECTIFICO V-…]` / `[RECONOZCO V-…]` markers
+become chips («Rectificación V-…» / «Reconocimiento V-…», raw marker in
+`title`) linking to the finding when the ref is known.
+
+### Document metadata
+
+| Piece | Behaviour |
+|-------|-----------|
+| List | «Publicación» (or a distinct «Fecha desconocida»), vigencia, versión, fuente. |
+| Versions | «Versiones de esta fuente: …» merges the document into its siblings in the backend order and states that the order does not say which is right; an ambiguity warning when `version_ambiguity`. |
+| Upload | Sends only non-blank metadata fields. |
+| Edit | «Editar fechas y versión» opens an inline form that PATCHes only the changed fields (emptied -> `null`) and shows `422` messages per field (`ApiError.fieldErrors`). |
+| Refresh | The list reloads after an upload or edit that involves sibling versions. |
 
 ### Party identity in the UI
 
@@ -748,10 +1004,10 @@ color.
 
 | Kind | Examples | Lifecycle |
 |------|----------|-----------|
-| Connection | Reconnecting, lost, stop not sent | Not dismissable; disappears once a snapshot arrives. |
+| Connection | Reconnecting, lost, stop not sent, decision not sent | Not dismissable; disappears once a snapshot arrives. |
 | Blocking | `debate_not_found` | Not dismissable. |
-| Noncritical | `not_running`, `already_running`, `invalid_message`, `not_startable` | **Cerrar**; also cleared by the next status change or snapshot. |
-| Terminal state | `paused`, `stopped`, `failed`, `interrupted` | Not an alert: the status bar always explains it, from the message, the reason or a default text. |
+| Noncritical | `not_running`, `already_running`, `invalid_message`, `not_startable`, `not_awaiting_verification` | **Cerrar**; also cleared by the next status change or snapshot. |
+| State | `paused`, `stopped`, `failed`, `interrupted`, `awaiting_verification` (and its `verification_failed` error) | Not an alert: the status bar always explains it, from the message, the reason or a default text. |
 
 Costs show the confirmed amount first and the estimated part labelled
 (`0,0123 € (estimado: 0,0040 €) / 1 €`), plus 'Incluye llamadas
@@ -762,7 +1018,8 @@ interventions read 'Intervención recortada al límite de palabras'.
 
 | Limitation | Impact |
 |------------|--------|
-| No resume | `paused` and `interrupted` debates cannot continue; budget extension is a later phase. |
+| No general resume | `paused` and `interrupted` debates cannot continue; only `awaiting_verification` accepts a decision (retry/skip). General pause/resume is Phase 4; budget extension is later. |
+| Budget-refused verification | It awaits a decision with the same reason `verification_failed`; only the message and the `error` field (`budget`) tell it apart. Without budget extension a retry is refused again, so in practice only skipping continues. |
 | Incomplete calls are estimates | Cancelled or crashed calls record prompt + received output (or the worst case after a crash); the provider's real bill may differ. |
 | Truncation is at word level | A truncated intervention may end mid-sentence. |
 | `seq` gaps | After a restart `seq` jumps to the next 256 block. |
@@ -772,10 +1029,16 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Old collections stay | After a model change, the previous `agora_chunks__<space>` collection is left on disk. |
 | Hashing embedder | Lexical bag of words for tests/dev; useless as real semantic search. |
 | Model-specific threshold | `AGORA_RETRIEVAL_MIN_SCORE` must be recalibrated for any other model. |
-| Feedback horizon | Participants only see findings of the immediately previous round. |
+| Bounded feedback | At most 8 items and 2400 characters per prompt: with many open contradictions, lower-priority ones (other parties', insufficient evidence) are left out of that turn. |
+| Markers rely on compliance | A contradiction is resolved only if the speaker writes `[RECTIFICO V-…]` / `[RECONOZCO V-…]`; a real model may ignore the instruction. |
+| Deterministic correction only | A correction in plain words without the marker is not detected, and a marker is never checked against what the text actually says. |
+| Ref collisions | Refs are 6 hex chars; a colliding later claim gets a longer ref, so refs differ in length within a debate. |
+| Flags follow the current corpus | On a cache hit, temporal flags are recomputed against today's documents, so a reused verdict may carry flags the original did not. |
+| Version grouping | Only by exact normalized `source_title` plus party: differently titled versions of one source are not linked. |
+| Speaker passages | The debate (speaker) passage header does not show the publication date or version; only the verifier sees them. |
 | Fake verifier | The deterministic `FakeLLM` fact-checker never returns `contradicted`; that path is covered with scripted responses. |
 | Cache gaps | Claims whose passages lack a known document hash or embedding space are never cached (each run calls the verifier). |
-| No document dates or versions | Documents only carry ingested/updated times and `content_hash`; outdated passages are caught only if the model reads dates inside them. |
+| User-supplied dates | Dates and versions are never inferred: undated documents stay undated until edited. |
 | Exact quotes | An extracted claim whose quote does not match the intervention verbatim is dropped. |
 | Retrieval-bound quality | The verifier sees only passages above `AGORA_RETRIEVAL_MIN_SCORE` and within the per-claim top-k/character limits; missing passages give `insufficient_evidence`. |
 | Party attribution | Relies on the explicit `party_id` given at upload; unattributed documents never prove a party position. |
@@ -794,7 +1057,8 @@ the lines to append
 | Item | Phase |
 |------|-------|
 | OCR for scanned PDFs | Later |
-| Pause/resume, budget extension, moderator interventions, topic change | Later |
+| General pause/resume, mid-round moderator interventions, topic change | 4 |
+| Budget extension | Later |
 | LLM coordinator fallback | 5 |
 | Parallel openings, summaries | Later |
 | Debate history browser | Later |
