@@ -303,3 +303,29 @@ def test_prompt_without_metadata_reads_unknown() -> None:
   system, _ = build_verification_messages([])
 
   assert '«desconocida»' in system.content
+
+
+async def test_stored_verdict_keeps_flags_and_snapshot_after_edit(
+  env: Env,
+) -> None:
+  env.corpus.add('doc-2019', PASSAGE, party_id='pfn')
+  env.corpus.add('doc-2023', PASSAGE + ' Y bajar el abono.', party_id='pfn')
+  describe(env, 'doc-2019', publication_date='2019-04-01', source_title='P')
+  describe(env, 'doc-2023', publication_date='2023-04-01', source_title='P')
+  llm = FakeLLM(
+    [
+      position_claim(),
+      verdicts(
+        verdict('A1', 'contradicted', ('E1', 'contradicts'), ('E2', 'supports'))
+      ),
+    ]
+  )
+  await verify(env, llm)
+
+  describe(env, 'doc-2019', publication_date='2001-01-01')
+  [stored] = await env.repo.list_claims(DEBATE)
+
+  assert stored.verdict is not None
+  assert stored.verdict.flags == (VerdictFlag.TEMPORAL_CONFLICT,)
+  dates = {e.publication_date for e in stored.verdict.evidence}
+  assert dates == {date(2019, 4, 1), date(2023, 4, 1)}

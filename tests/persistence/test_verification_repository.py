@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -24,6 +24,7 @@ from agora.verification.models import (
   RoundVerification,
   RoundVerificationStatus,
   Uncertainty,
+  VerdictFlag,
   VerificationAttempt,
   VerificationStatus,
   VerifiedClaim,
@@ -526,3 +527,67 @@ async def _v10_setup(conn: aiosqlite.Connection) -> None:
       'Texto', 'contradicts');
     """
   )
+
+
+async def test_flags_and_evidence_snapshots_round_trip(
+  repo: SqliteVerificationRepository,
+) -> None:
+  dated = _evidence(EvidenceRelation.SUPPORTS).model_copy(
+    update={'publication_date': date(2023, 5, 10), 'document_version': 'v2'}
+  )
+  flags = (VerdictFlag.UNDATED_SOURCE, VerdictFlag.MULTIPLE_VERSIONS)
+  verdict = _verdict('c1', evidence=(dated,), flags=flags)
+  await repo.save_round(_round(claim_count=1), [_claim('c1')], [verdict])
+  await repo.put_cached(
+    CachedVerdict(
+      cache_key=KEY,
+      status=VerificationStatus.SUPPORTED,
+      explanation='Sí.',
+      uncertainty=Uncertainty.MEDIUM,
+      evidence=(dated,),
+      flags=flags,
+      model='fake/fact-check',
+    )
+  )
+
+  [stored] = await repo.list_claims('debate-1')
+  cached = await repo.get_cached(KEY)
+
+  assert stored.verdict is not None
+  assert stored.verdict.flags == flags
+  [evidence] = stored.verdict.evidence
+  assert evidence.publication_date == date(2023, 5, 10)
+  assert evidence.document_version == 'v2'
+  assert cached is not None
+  assert cached.flags == flags
+  assert cached.evidence[0].publication_date == date(2023, 5, 10)
+
+
+async def test_v11_reads_older_claims_and_cache_without_flags(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await _v10_setup(conn)
+    await conn.executescript(
+      f"""
+      INSERT INTO verification_cache (cache_key, status, explanation,
+        uncertainty, evidence, model, created_at)
+        VALUES ('{KEY}', 'insufficient_evidence', 'No.', 'high', '[]',
+        'fake/fact-check', '2026-06-01T10:00:00+00:00');
+      """
+    )
+    await apply_migrations(conn)
+    repo = SqliteVerificationRepository(conn)
+    [claim] = await repo.list_claims('d1')
+    cached = await repo.get_cached(KEY)
+  finally:
+    await conn.close()
+
+  assert claim.verdict is not None
+  assert claim.verdict.flags == ()
+  [evidence] = claim.verdict.evidence
+  assert evidence.publication_date is None
+  assert evidence.document_version is None
+  assert cached is not None
+  assert cached.flags == ()

@@ -13,11 +13,18 @@ Claim resolutions (`resolve_claim`) only move forward (`open` →
 stored resolution while it stays contradicted, so a resolution is never
 lost. Claim references (`V-…`) are assigned over the whole debate in
 storage order (see `assign_claim_refs`).
+
+Verdict `flags` are stored as a JSON array (`'[]'` for claims and cache
+entries stored before they existed), and each evidence row keeps the
+document's `publication_date` / `document_version` as they were when the
+claim was verified (NULL for older rows): later metadata edits never
+rewrite a stored verdict.
 """
 
+import json
 import sqlite3
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -37,6 +44,7 @@ from agora.verification.models import (
   RoundVerification,
   RoundVerificationStatus,
   Uncertainty,
+  VerdictFlag,
   VerificationAttempt,
   VerificationStatus,
   VerifiedClaim,
@@ -57,7 +65,7 @@ _CLAIM_COLUMNS = (
   'id, debate_id, round_number, position, intervention_id, speaker_id, '
   'party_id, target_party_id, kind, quote, text, status, explanation, '
   'uncertainty, model, cache_key, from_cache, verified_at, resolution, '
-  'resolved_by_intervention_id, resolved_at'
+  'resolved_by_intervention_id, resolved_at, flags'
 )
 _FEEDBACK_STATUSES = (
   VerificationStatus.CONTRADICTED.value,
@@ -65,7 +73,7 @@ _FEEDBACK_STATUSES = (
 )
 _EVIDENCE_COLUMNS = (
   'claim_id, position, marker, document_id, chunk_id, filename, party_id, '
-  'excerpt, relation'
+  'excerpt, relation, publication_date, document_version'
 )
 
 
@@ -105,7 +113,7 @@ class SqliteVerificationRepository:
       )
       await self._conn.executemany(
         f'INSERT INTO claims ({_CLAIM_COLUMNS}) VALUES ('
-        + ', '.join('?' for _ in range(21))
+        + ', '.join('?' for _ in range(22))
         + ')',
         [
           _claim_row(position, claim, by_claim.get(claim.id), kept)
@@ -114,7 +122,7 @@ class SqliteVerificationRepository:
       )
       await self._conn.executemany(
         f'INSERT INTO claim_evidence ({_EVIDENCE_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           (
             verdict.claim_id,
@@ -126,6 +134,10 @@ class SqliteVerificationRepository:
             e.party_id,
             e.excerpt,
             e.relation.value,
+            None
+            if e.publication_date is None
+            else e.publication_date.isoformat(),
+            e.document_version,
           )
           for verdict in verdicts
           for position, e in enumerate(verdict.evidence)
@@ -317,7 +329,7 @@ class SqliteVerificationRepository:
   async def get_cached(self, cache_key: str) -> CachedVerdict | None:
     async with self._conn.execute(
       'SELECT cache_key, status, explanation, uncertainty, evidence, model,'
-      ' created_at FROM verification_cache WHERE cache_key = ?',
+      ' created_at, flags FROM verification_cache WHERE cache_key = ?',
       (cache_key,),
     ) as cursor:
       row = await cursor.fetchone()
@@ -331,13 +343,14 @@ class SqliteVerificationRepository:
       evidence=_EVIDENCE.validate_json(row[4]),
       model=row[5],
       created_at=datetime.fromisoformat(row[6]),
+      flags=_flags(row[7]),
     )
 
   async def put_cached(self, entry: CachedVerdict) -> None:
     await self._conn.execute(
       'INSERT OR REPLACE INTO verification_cache (cache_key, status,'
-      ' explanation, uncertainty, evidence, model, created_at)'
-      ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ' explanation, uncertainty, evidence, model, created_at, flags)'
+      ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       (
         entry.cache_key,
         entry.status.value,
@@ -346,6 +359,7 @@ class SqliteVerificationRepository:
         _EVIDENCE.dump_json(entry.evidence).decode(),
         entry.model,
         entry.created_at.isoformat(),
+        _flags_json(entry.flags),
       ),
     )
     await self._conn.commit()
@@ -391,6 +405,10 @@ class SqliteVerificationRepository:
           party_id=row[6],
           excerpt=row[7],
           relation=EvidenceRelation(row[8]),
+          publication_date=(
+            None if row[9] is None else date.fromisoformat(row[9])
+          ),
+          document_version=row[10],
         )
       )
     return {claim_id: tuple(refs) for claim_id, refs in grouped.items()}
@@ -446,6 +464,7 @@ def _claim_row(
     0 if verdict is None else int(verdict.from_cache),
     None if verdict is None else verdict.verified_at.isoformat(),
     *resolution,
+    _flags_json(() if verdict is None else verdict.flags),
   )
 
 
@@ -501,7 +520,16 @@ def _to_verified(
     cache_key=row[15],
     from_cache=bool(row[16]),
     verified_at=datetime.fromisoformat(row[17]),
+    flags=_flags(row[21]),
   )
   return VerifiedClaim.model_validate(
     {'claim': claim, 'verdict': verdict, **tracking}
   )
+
+
+def _flags_json(flags: Sequence[VerdictFlag]) -> str:
+  return json.dumps([f.value for f in flags])
+
+
+def _flags(raw: str | None) -> tuple[VerdictFlag, ...]:
+  return tuple(VerdictFlag(f) for f in json.loads(raw or '[]'))

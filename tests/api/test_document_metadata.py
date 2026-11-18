@@ -2,12 +2,21 @@
 re-embedding, source versions and validation (hashing embedder, Qdrant
 local mode, FakeLLM; no network)."""
 
+import json
+import re
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from agora.api import app as app_module
+from agora.api.app import create_app
+from agora.config import Settings
 from agora.knowledge.runtime import KnowledgeRuntime
+from agora.llm.fake import FakeLLM
+from agora.llm.fake_fact_check import FactCheckResponder
+from agora.llm.fake_responder import SpanishDebateResponder
+from agora.llm.ports import LLMRequest, LLMResponse
 from tests.api.helpers import PARTY_IDS
 from tests.api.test_documentary_debates import (
   create_documentary,
@@ -299,3 +308,103 @@ def test_historical_citations_survive_metadata_edits(
       f'/api/documents/{citation["document_id"]}/chunks/{citation["chunk_id"]}'
     )
     assert chunk.status_code == 200
+
+
+METRO = 'Ampliaremos el metro y bajaremos el precio del abono de transporte.'
+
+
+class SupportingVerifier(FakeLLM):
+  """Debate turns as usual; extracted claims are restated as the program
+  text (so passages are retrieved) and every verified claim is
+  `supported` by its first passage."""
+
+  def __init__(self) -> None:
+    super().__init__(responder=SpanishDebateResponder())
+
+  async def complete(self, request: LLMRequest) -> LLMResponse:
+    purpose = request.metadata.get('purpose')
+    if purpose == 'claim_extraction':
+      self.requests.append(request)
+      claims = json.loads(FactCheckResponder()(request))['claims']
+      restated = [
+        {**c, 'kind': 'factual', 'target_party_id': None, 'text': METRO}
+        for c in claims
+      ]
+      content = json.dumps({'claims': restated}, ensure_ascii=False)
+      return LLMResponse(
+        content=content, model=request.model or 'fake', usage=None
+      )
+    if purpose != 'fact_check':
+      return await super().complete(request)
+    self.requests.append(request)
+    refs = re.findall(r'<afirmacion ref="(A\d+)"', request.messages[1].content)
+    content = json.dumps(
+      {
+        'verdicts': [
+          {
+            'claim_ref': ref,
+            'status': 'supported',
+            'explanation': 'Un fragmento lo recoge.',
+            'uncertainty': 'low',
+            'evidence': [{'marker': 'E1', 'relation': 'supports'}],
+          }
+          for ref in refs
+        ]
+      }
+    )
+    return LLMResponse(
+      content=content, model=request.model or 'fake', usage=None
+    )
+
+
+def test_findings_expose_flags_and_evidence_snapshots(
+  settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  llm = SupportingVerifier()
+  monkeypatch.setattr(app_module, 'build_inner_llm', lambda settings: llm)
+  with TestClient(create_app(settings)) as client:
+    _check_flags_and_snapshots(client)
+
+
+def _check_flags_and_snapshots(client: TestClient) -> None:
+  upload_programs(client)
+  dated = {d['filename']: d['id'] for d in client.get('/api/documents').json()}
+  _patch(
+    client,
+    dated['programa_a.txt'],
+    publication_date='2023-05-10',
+    document_version='v2',
+    source_title='Programa',
+  )
+  # An older version of the same source, about something else.
+  _upload(
+    client,
+    'programa_a_2019.txt',
+    'Sanidad y educación pública.',
+    party_id=PARTY_IDS[0],
+    source_title='programa',
+  )
+  debate_id = create_documentary(client)
+  messages = run_debate(client, debate_id)
+  live = [m['payload'] for m in messages if m['type'] == 'round.verified']
+
+  before = client.get(f'/api/debates/{debate_id}').json()['verifications']
+  findings = [f for v in before for f in v['findings']]
+  evidence = [e for f in findings for e in f['evidence']]
+  for document_id in dated.values():
+    _patch(client, document_id, publication_date='2000-01-01')
+  after = client.get(f'/api/debates/{debate_id}').json()['verifications']
+
+  assert before == live
+  supported = [f for f in findings if f['status'] == 'supported']
+  assert supported
+  for finding in supported:
+    assert finding['flags'] == ['multiple_versions']
+    assert finding['uncertainty'] == 'medium'  # raised from the reply's low
+  snapshots = {
+    (e['document_id'], e['publication_date'], e['document_version'])
+    for e in evidence
+  }
+  assert (dated['programa_a.txt'], '2023-05-10', 'v2') in snapshots
+  # Later edits never rewrite what a verdict relied on.
+  assert after == before
