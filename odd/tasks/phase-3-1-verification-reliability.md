@@ -241,7 +241,9 @@ or mid-round intervention (Phase 4).
   files). Commits `950f8e1` (failed verification decisions), `76e119a`
   (pending contradictions, refs/resolutions, flags, evidence dates,
   markers) and `dbd4467` (document dates/versions, edit form).
-- [ ] **T5 Docs + close**. Route: delegated (large doc read).
+- [x] **T5 Docs + close**. Route: delegated (large doc read; one
+  writer, docs only). Commit `9c2d80e` (`docs/architecture.md`) plus
+  the close-evidence commit of this document.
 
 ## Checks
 
@@ -281,6 +283,87 @@ Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
   awaiting-flow test. Docs (`docs/architecture.md` frontend section)
   pending for T5.
 
+- T5 done: `docs/architecture.md` updated for Phase 3.1 (statuses,
+  orchestration outcomes, verification decisions, recovery, migrations
+  9–11 and historical reads, REST/WS additions, timeout setting,
+  attempts and cost, cumulative feedback and markers, temporal rules and
+  flags, cache key, document metadata/versions, frontend, limitations,
+  Phase 4 deferred); internal anchors checked. Full checks re-run on
+  `1fe6364` (source unchanged by T5) — see the evidence table.
+
+
+## Verification evidence (T5, full checks)
+
+| Command | Observed result |
+|---------|-----------------|
+| `poetry run pytest -q tests` | 629 passed, 2 skipped (31.1 s) |
+| `poetry run ruff check .` | All checks passed |
+| `poetry run ruff format --check .` | 193 files already formatted |
+| `poetry run mypy` | Success: no issues found in 183 source files |
+| `npm test` (`frontend/`) | 13 files, 231 tests passed |
+| `npm run typecheck` | `tsc -b` clean (exit 0) |
+| `npm run lint` | `oxlint` clean (exit 0) |
+| `npm run build` | Built (JS 270.29 kB, CSS 9.20 kB) |
+
+No check failed, was skipped or is pending. Baseline before Phase 3.1:
+556 backend / 186 frontend tests.
+
+## Definition of done
+
+| # | Brief item | Evidence |
+|---|------------|----------|
+| 1 | Failures pause safely | `test_verifier_failure_pauses_the_debate_before_the_next_round`, `test_invalid_verifier_output_awaits_a_decision`, `test_a_source_policy_refusal_awaits_a_decision`, `test_budget_refusal_during_verification_awaits_a_decision`, `test_verifier_timeout_fails_the_round`, `test_a_failed_final_round_waits_then_finishes`, `test_an_awaiting_debate_survives_a_restart`, `test_a_crash_during_a_retry_keeps_the_debate_awaiting` — `d87af3c` |
+| 2 | Retry / bypass | `test_retry_after_failure_continues_and_completes`, `test_skip_continues_without_verification`, `test_decisions_require_an_awaiting_debate`, `test_a_running_retry_rejects_another_decision`; WS `tests/api/test_verification_decisions.py` (5 tests); UI `950f8e1` — `d87af3c`, `99c2597` |
+| 3 | Retries without duplicates | `test_repeated_retries_keep_history_without_duplicates`, `test_attempts_are_stored_once_per_attempt` — `d87af3c` |
+| 4 | Unresolved contradictions across rounds | `test_an_uncorrected_contradiction_stays_in_later_prompts`, `test_feedback_survives_a_restart_through_a_retry`, `test_feedback_candidates_come_only_from_completed_rounds`; UI pending view `76e119a` — `25f782d` |
+| 5 | Explicit corrections resolve | `test_an_explicit_rectification_resolves_the_claim`, `test_an_acknowledgement_keeps_the_claim_visible`, `test_markers_for_others_or_unknown_claims_are_ignored`, `test_insufficient_evidence_is_never_a_resolvable_contradiction`, `test_resolutions_only_move_forward`, `tests/orchestration/test_corrections.py` — `25f782d` |
+| 6 | Feedback bounded | `test_feedback_is_capped_in_characters_across_many_rounds`, `test_feedback_dedupes_and_excludes_corrected_claims`, `test_feedback_lists_own_contradictions_then_others_then_insufficient`, `test_topic_relevant_contradictions_come_before_other_ones` — `25f782d` |
+| 7 | Documents support dates / versions | `tests/api/test_document_metadata.py` (upload, PATCH, validation, versions ordering, no re-embedding, no stack build); UI `dbd4467` — `888b366` |
+| 8 | Historical citations valid | `test_historical_citations_survive_metadata_edits`, `test_metadata_edit_keeps_ids_chunks_and_never_reembeds`, `test_stored_verdict_keeps_flags_and_snapshot_after_edit`, migrations `test_v9_…`, `test_v10_…`, `test_v11_…` — `888b366`, `75ff881` |
+| 9 | Temporal uncertainty conservative | `tests/verification/test_temporal_context.py` (11 tests: older version not contradicting, temporal conflict, undated, multiple versions, cache invalidation, neutralization) — `0becd4f`, `75ff881` |
+| 10 | Existing debate functionality operational | Full backend suite (Phase 1–3 tests) 629 passed; frontend 231 passed |
+| 11 | All tests pass | Evidence table above |
+| 12 | No paid LLM requests | Every test uses `FakeLLM` or scripted fakes; `tests/conftest.py` keeps litellm off its remote price map; default backend `fake`; no real model was called during Phase 3.1; `web_search_enabled = False` |
+
+## Known limitations (Phase 3.1)
+
+Recorded in `docs/architecture.md` → Known limitations:
+
+- Markers rely on agent compliance; correction detection is
+  deterministic only (plain-word corrections are not detected, marker
+  content is not checked).
+- Refs are 6 hex chars; collisions get a longer prefix (refs of
+  different lengths).
+- Temporal flags are recomputed against the current corpus on cache hits.
+- Version grouping only by exact normalized `source_title` + party.
+- The debate (speaker) passage header does not show publication date or
+  version.
+- A budget-refused verification awaits with reason `verification_failed`
+  (only message and `error: budget` differ); without budget extension a
+  retry is refused again.
+- Feedback caps (8 items / 2400 chars) can leave lower-priority findings
+  out of a turn.
+- No general pause/resume (Phase 4).
+
+## Decisions needing approval
+
+1. New debate status `awaiting_verification` (and round verification
+   status `skipped`).
+2. WebSocket decision messages `retry_verification` /
+   `skip_verification` and error code `not_awaiting_verification`.
+3. Marker syntax `[RECTIFICO V-xxxxxx]` / `[RECONOZCO V-xxxxxx]`.
+4. Version grouping by `source_title` (normalized) + party.
+5. A budget refusal during verification now awaits a moderator decision
+   instead of a plain `paused`.
+
+## Phase 3.1 commits
+
+`3430fe6`, `d87af3c`, `99c2597`, `2141f0a`, `25f782d`, `aa42d49`,
+`888b366`, `0becd4f`, `b837fa7`, `75ff881`, `917065c`, `950f8e1`,
+`76e119a`, `dbd4467`, `1fe6364`, `9c2d80e`, plus the close-evidence
+commit of this document.
+
 ## Next step
 
-T5.
+Phase 3.1 is complete. Phase 4 requires explicit authorization. Push,
+PR and merge remain the user's decisions.
