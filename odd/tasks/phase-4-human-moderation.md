@@ -219,7 +219,7 @@ kept from previous phases; work-unit commits per task on the branch.
 ## Progress
 
 - Branch created from `main` 624263d; exploration done.
-- T1 done (commit COMMIT_T1). RED observed: the new/changed test modules
+- T1 done (commit b10f6b6). RED observed: the new/changed test modules
   failed at collection (`ImportError` for `InvalidStatusTransitionError`,
   `agora.debate.commands`, `PAUSED_MESSAGE`, `orchestration.commands`);
   the first full run hung on the WS ack tests and was stopped. GREEN:
