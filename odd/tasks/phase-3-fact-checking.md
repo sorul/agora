@@ -102,7 +102,7 @@ panel, tests, docs.
   (orchestration), `29fda95` (api).
 - [x] **T4 Frontend** — protocol/reducer/types, verification panel per
   round with expandable evidence, labels, Vitest. Route: delegated
-  (writer trigger: 2+ non-trivial files). Commit `COMMIT_T4`.
+  (writer trigger: 2+ non-trivial files). Commit `d6d1f3b`.
 - [ ] **T5 Docs + close** — architecture.md (phase table, migrations,
   factual integrity, limitations), this document. Route: inline.
 
@@ -215,7 +215,7 @@ Frontend: `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 - T3 done (`ed2150a`, `29fda95`). Checks: pytest 556 passed / 2 skipped;
   ruff check, ruff format --check, mypy clean.
 
-- T4 done (`COMMIT_T4`). Checks: `npm test` 186 passed (13 files);
+- T4 done (`d6d1f3b`). Checks: `npm test` 186 passed (13 files);
   typecheck, lint (oxlint), build clean.
 
 ## Next step
