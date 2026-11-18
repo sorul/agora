@@ -191,12 +191,10 @@ or mid-round intervention (Phase 4).
     key + party, or same party with different known dates; undated
     conflicts stay plain conflicts (no flag). Debate (speaker) passage
     header unchanged (optional item skipped).
-  - Pending (blocked, outside the T3 edit surface): persisting
-    `ClaimVerdict.flags`, evidence snapshots and cache flags requires
-    `src/agora/persistence/sqlite/verification_repository.py`. Until then
-    REST/`round.verified` findings (built from storage) always show
-    `flags: []` and evidence `publication_date`/`document_version` null;
-    statuses and uncertainty from the temporal rules do persist.
+  - T3b: `verification_repository.py` persists `claims.flags` (JSON
+    array), evidence `publication_date`/`document_version` snapshots and
+    `verification_cache.flags`; pre-migration-11 rows read `[]`/null.
+    Snapshots never change after a later PATCH.
 
 ## Tasks
 
@@ -206,10 +204,10 @@ or mid-round intervention (Phase 4).
   controls).
 - [x] **T2 Persistent feedback + corrections** — backend + tests. Route:
   delegated (one writer; 2+ non-trivial files). Commit `25f782d`.
-- [ ] **T3 Document dates/versions** — backend + tests. Route: delegated
+- [x] **T3 Document dates/versions** — backend + tests. Route: delegated
   (one writer; 2+ non-trivial files). Commits `888b366` (knowledge,
-  migration 11, REST) and `0becd4f` (verification). Remaining: T3b
-  persist flags/evidence snapshots in `verification_repository.py`.
+  migration 11, REST), `0becd4f` (verification) and `75ff881` (T3b:
+  persisted flags and evidence snapshots).
 - [ ] **T4 Frontend** — failure controls, pending contradictions view,
   document metadata. Route: delegated.
 - [ ] **T5 Docs + close**. Route: delegated (large doc read).
@@ -241,7 +239,10 @@ Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
   test; disabling the temporal rule or the metadata fingerprint fails 3
   temporal tests.
 
+- T3b done: 629 passed, 2 skipped; ruff check/format and mypy clean.
+  Mutation check: writing `'[]'` for flags fails 3 tests (REST, repo,
+  stored-verdict snapshot).
+
 ## Next step
 
-T3b (authorize `src/agora/persistence/sqlite/verification_repository.py`
-and its tests), then T4.
+T4.
