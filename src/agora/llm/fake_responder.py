@@ -48,7 +48,9 @@ _EVIDENCE_OPEN = '<documentos>'
 _EVIDENCE_CLOSE = '</documentos>'
 _UNVERIFIED = 'Su efecto real está [sin verificar].'
 _LISTED_MARKER = re.compile(r'^\[(F\d+)\]', re.MULTILINE)
-_LISTED_PARTY = re.compile(r'^\[F\d+\] \(.*partido: ([^,)]+)\)', re.MULTILINE)
+_LISTED_PARTY = re.compile(
+  r'^\[F\d+\] \([^\n]*?partido: ([^,)\n]+)[,)]', re.MULTILINE
+)
 _NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
 _HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80

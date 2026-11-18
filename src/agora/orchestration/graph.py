@@ -115,6 +115,7 @@ from agora.orchestration.prompts import (
 from agora.orchestration.state import DebateGraphState
 from agora.personas.models import Participant
 from agora.verification.models import VerifiedClaim
+from agora.verification.ports import DocumentLookup
 
 
 @dataclass
@@ -161,6 +162,7 @@ class DebateContext:
   max_tokens_headroom: Decimal = Decimal('1.25')
   retrieval: RetrievalProvider | None = None
   retrieval_logs: RetrievalLogRepository | None = None
+  documents: DocumentLookup | None = None
   fact_check: RoundFactCheckStage | None = None
   # The guard behind `llm`, so `set_budget` can change the live limit.
   budget: BudgetGuard | None = None
@@ -364,6 +366,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         round_number=coordinator.round_number,
         agent_id=speaker.party.id,
         logs=ctx.retrieval_logs,
+        documents=ctx.documents,
       )
       messages = build_documentary_messages(
         question=memory.topic,

@@ -788,6 +788,7 @@ class DebateRunner:
       budget=budget,
       observer=publish_cost,
     )
+    documents = SqliteDocumentRepository(conn)
     return DebateContext(
       debate=debate,
       participants=participants,
@@ -800,12 +801,13 @@ class DebateRunner:
       max_tokens_headroom=self._settings.max_tokens_headroom_factor,
       retrieval=self._retrieval,
       retrieval_logs=SqliteRetrievalLogRepository(conn),
+      documents=documents,
       # The same metered client: verification calls count towards the
       # budget and are recorded in the ledger like interventions.
       fact_check=RoundFactCheckStage(
         llm=llm,
         verifications=SqliteVerificationRepository(conn),
-        documents=SqliteDocumentRepository(conn),
+        documents=documents,
         costs=costs,
         sink=self._sink,
         retrieval=self._retrieval,

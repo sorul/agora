@@ -171,7 +171,8 @@ def test_evidence_block_lists_passages_with_metadata() -> None:
 
   block = user[user.index('<documentos>') : user.index('</documentos>')]
   assert (
-    f'[F1] (archivo: programa.pdf, página: 1, partido: {party.acronym})\n'
+    f'[F1] (archivo: programa.pdf, página: 1, partido: {party.acronym}, '
+    'publicado: desconocida, versión: desconocida)\n'
     'Tren cada diez minutos.'
   ) in block
   assert '[F2] (archivo: programa.pdf, página: 2, sección: Movilidad' in block

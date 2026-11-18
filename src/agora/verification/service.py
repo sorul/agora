@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from agora.billing.budget import BudgetExceededError
 from agora.debate.models import Intervention
 from agora.knowledge.errors import ExternalSourceDisabledError
-from agora.knowledge.metadata import same_source
+from agora.knowledge.metadata import source_context
 from agora.knowledge.models import (
   Document,
   RetrievalFilters,
@@ -464,18 +464,7 @@ class _Run:
       return None
     if self._corpus is None:
       self._corpus = await self._c._documents.list_documents()
-    return SourceContext(
-      publication_date=document.publication_date,
-      effective_date=document.effective_date,
-      document_version=document.document_version,
-      source_title=document.source_title,
-      source_key=document.source_key,
-      party_id=document.party_id,
-      has_versions=any(
-        other.id != document.id and same_source(document, other)
-        for other in self._corpus
-      ),
-    )
+    return source_context(document, self._corpus)
 
   async def _passages(self, claim: Claim) -> tuple[RetrievedPassage, ...]:
     service = await self._service()

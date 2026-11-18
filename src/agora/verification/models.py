@@ -13,7 +13,6 @@ Predictions, opinions and rhetoric are always `not_verifiable`.
 import hashlib
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
@@ -22,6 +21,7 @@ from typing import Annotated, Any, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agora.knowledge.models import CITATION_EXCERPT_MAX_CHARS
+from agora.knowledge.models import SourceContext as SourceContext  # re-export
 from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
 
 CLAIM_TEXT_MAX_CHARS = 500
@@ -79,21 +79,6 @@ class VerdictFlag(StrEnum):
   TEMPORAL_CONFLICT = 'temporal_conflict'
   UNDATED_SOURCE = 'undated_source'
   MULTIPLE_VERSIONS = 'multiple_versions'
-
-
-@dataclass(frozen=True)
-class SourceContext:
-  """Temporal metadata of a passage's document, read from SQLite when
-  the claim is verified. `has_versions`: other documents of the corpus
-  are versions of the same source."""
-
-  publication_date: date | None = None
-  effective_date: date | None = None
-  document_version: str | None = None
-  source_title: str | None = None
-  source_key: str | None = None
-  party_id: str | None = None
-  has_versions: bool = False
 
 
 class RoundVerificationStatus(StrEnum):
