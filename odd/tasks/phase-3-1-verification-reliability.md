@@ -1,0 +1,141 @@
+# Phase 3.1 — Verification reliability and source versioning
+
+## Objective
+
+Make Phase 3 fact-checking reliable before Phase 4: failed verifications
+pause progression and are recoverable by the moderator, contradictions
+persist across rounds until explicitly corrected, and documents carry
+explicit publication dates and versions used conservatively by the
+verifier. Phase 4 is out of scope.
+
+## Problem / root causes
+
+1. **Failures**: `fact_check` node (graph.py:369-387) always begins the
+   next round; `failed` is in `_SETTLED` (fact_check.py:63-70) so it can
+   never be retried; the runner has no resume path (`_prepare` only
+   accepts `created`; `initialize` hard-codes round 1 and
+   `next_sequence=1`).
+2. **Feedback**: `DebateContext.round_feedback(n - 1)` reads only the
+   immediately previous completed round (graph.py:157-167, 245-246); no
+   resolution tracking exists on claims.
+3. **Documents**: `Document` has only ingestion timestamps and
+   `content_hash`; no publication date / version; verifier passages show
+   no temporal context; cache fingerprint ignores metadata.
+
+## Scope (authorized: Phase 3.1 only)
+
+Failure pause + retry/continue (minimal moderator controls only),
+persistent bounded feedback with explicit correction tracking, document
+temporal/version metadata (ingest, edit, retrieval, verification),
+frontend, migrations, tests, docs. No general pause/resume, topic change
+or mid-round intervention (Phase 4).
+
+## Constraints
+
+- Preserve architecture, REST/WS envelopes, Phase 3 behavior otherwise.
+- Schema only via new migrations (latest 8 → 9, 10…).
+- All LLM calls via `MeteredLLMClient`; `web_search_enabled = False`.
+- No paid LLM calls. Never modify `references/`. Python: 2 spaces,
+  single quotes, typed, ≤80 cols. Run pytest on `tests/` (never repo
+  root: it collects `references/`).
+- Branch `feat/phase-3-1-verification-reliability` stacked on
+  `feat/phase-3-fact-checking` (18f480a, not merged). Delivery
+  `single-pr`. RDD off (global).
+- The uncommitted `.env.example` change belongs to the user; never stage it.
+
+## Design decisions
+
+### Failure handling (T1)
+
+- New `DebateStatus.awaiting_verification`: progression is paused at a
+  round boundary because that round's verification failed. The runner
+  task ends (no held connection); startup recovery only touches
+  `running`, so the decision survives restarts.
+- The `fact_check` node no longer begins the next round when the round's
+  verification ends `failed`; it raises a typed signal handled by the
+  runner (debate → `awaiting_verification`, reason
+  `verification_failed`, `error` event with the round). Applies to the
+  final round too (never `finished` silently).
+- Budget refusal during verification also → `awaiting_verification`
+  (round `paused`, error `budget`) instead of a dead-end `paused`.
+- Verifier timeout: `AGORA_FACT_CHECK_TIMEOUT_SECONDS` (asyncio level)
+  → round `failed` with error `timeout`.
+- Moderator actions (WebSocket, like start/stop): `retry_verification`
+  and `skip_verification`, only valid in `awaiting_verification`.
+  - Retry: re-runs the round verification on persisted interventions
+    (no regeneration), metered + budget seeded from the ledger; attempt
+    counter increments; success → debate continues from round N+1 (or
+    finishes); failure → stays awaiting with the new reason.
+  - Skip: round verification `skipped` (new status, "continued without
+    verification"), then continue / finish. Never shown as verified.
+- Continuation: graph state gains optional `start_round`; `initialize`
+  opens that round and the runner seeds `next_sequence = max + 1` (keeps
+  recovery's checkpoint check valid). Old checkpoints lack the key →
+  default 1.
+- Attempts: `round_verifications.attempt` + `verification_attempts`
+  history table (one row per attempt: status, error, cost, timestamps).
+  Claims are replaced atomically on success (no duplicates). Cost per
+  attempt and round total are explainable from the ledger.
+
+### Persistent feedback (T2)
+
+- Claims gain `resolution` (`open | acknowledged | corrected`),
+  `resolved_by_intervention_id`, `resolved_at`; tracked for
+  `contradicted` findings only. `insufficient_evidence` is never a
+  contradiction.
+- Stable short reference per claim (`V-xxxxxx`, derived from the claim
+  id) shown in prompts and UI.
+- Explicit, deterministic correction: an intervention by the responsible
+  speaker containing `[RECTIFICO V-xxxxxx]` → `corrected`;
+  `[RECONOZCO V-xxxxxx]` → `acknowledged`. Parsed after the intervention
+  is persisted; interventions are never edited. Silence never resolves.
+- Bounded selection across all completed rounds (cap items + chars),
+  priority: own unresolved contradictions → topic-relevant (overlap with
+  question / recent turns) → others' contradictions → recent findings.
+  Dedupe by claim id.
+
+### Document metadata (T3)
+
+- `documents` gain `publication_date`, `effective_date` (ISO date,
+  optional), `document_version`, `source_title` (optional),
+  `metadata_updated_at`. Unknown stays NULL (never invented).
+- Upload accepts the fields; `PATCH /api/documents/{id}/metadata` edits
+  them only (not filename/party → ids preserved). No re-embedding and no
+  Qdrant writes: temporal metadata is joined from SQLite by `document_id`
+  where passages are rendered.
+- Reindex / unchanged upload preserves stored metadata.
+- Versions: documents sharing `source_title` (casefold) and party are
+  versions of one source; exposed in the API; never ordered by upload
+  time.
+- Verifier: passages show date/version/effective date ("desconocida");
+  Spanish temporal rules; deterministic flags `temporal_conflict`
+  (evidence from several versions of a source disagreeing → conservative
+  verdict, high uncertainty) and `undated_source` (raises uncertainty).
+  Dates alone never imply a position change. Cache fingerprints include
+  temporal metadata; `PROMPT_VERSION` bumped.
+
+## Tasks
+
+- [ ] **T1 Failure pause, retry, continue** — backend + tests. Route:
+  delegated.
+- [ ] **T2 Persistent feedback + corrections** — backend + tests. Route:
+  delegated.
+- [ ] **T3 Document dates/versions** — backend + tests. Route: delegated.
+- [ ] **T4 Frontend** — failure controls, pending contradictions view,
+  document metadata. Route: delegated.
+- [ ] **T5 Docs + close**. Route: delegated (large doc read).
+
+## Checks
+
+Backend: `poetry run pytest -q tests`, `poetry run ruff check .`,
+`poetry run ruff format --check .`, `poetry run mypy`.
+Frontend (`frontend/`): `npm test`, `npm run typecheck`, `npm run lint`,
+`npm run build`.
+
+## Progress
+
+- Branch created; exploration done; baseline 556 backend / 186 frontend.
+
+## Next step
+
+T1.
