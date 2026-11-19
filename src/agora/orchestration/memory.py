@@ -12,7 +12,12 @@ turn (every row whose sequence is lower than the turn's own):
 - `moderator`: the moderator messages inside that window (after the
   latest topic change, and not older than the oldest recent turn), at
   most `MODERATOR_MESSAGES_LIMIT`, plus the message addressed to the
-  speaker that it has not answered yet (`directed`), however old.
+  speaker that it has not answered yet (`directed`), however old. A run
+  passes `directed` explicitly: the moderator row of the pending
+  directed question this turn answers (see
+  `orchestration.directed_questions.question_for_turn`), so the prompt
+  presents exactly that question; without it, it is derived from the
+  transcript (`pending_message_for`).
 - `query_context`: the turns the retrieval query may use (only those
   after the latest topic change), never moderator rows.
 
@@ -22,10 +27,20 @@ evidence (see `agora.orchestration.prompts`).
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from enum import Enum
+from typing import Final, Literal
 
 from agora.debate.models import Intervention, InterventionKind
 from agora.debate.moderation import current_topic, pending_message_for
 from agora.orchestration.prompts import ModeratorContext
+
+
+class _Derive(Enum):
+  FROM_TRANSCRIPT = 'from_transcript'
+
+
+DERIVE: Final = _Derive.FROM_TRANSCRIPT
+DeriveDirected = Literal[_Derive.FROM_TRANSCRIPT]
 
 TOPIC_CHANGE_CARRYOVER = 2
 MODERATOR_MESSAGES_LIMIT = 3
@@ -57,6 +72,7 @@ def select_turn_memory(
   initial_topic: str,
   speaker_id: str,
   recent_limit: int,
+  directed: Intervention | DeriveDirected | None = DERIVE,
 ) -> TurnMemory:
   changes = [i for i in transcript if i.kind is InterventionKind.TOPIC_CHANGE]
   turns = [i for i in transcript if i.is_party_turn]
@@ -67,7 +83,8 @@ def select_turn_memory(
   recent = (before[-carry:] if changes and carry > 0 else []) + after
   if recent:
     floor = max(floor, recent[0].sequence - 1)
-  directed = pending_message_for(transcript, speaker_id)
+  if directed is DERIVE:
+    directed = pending_message_for(transcript, speaker_id)
   messages = [
     i
     for i in transcript

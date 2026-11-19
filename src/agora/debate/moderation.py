@@ -15,6 +15,12 @@ so a resumed or relaunched run derives the same answer:
   the newer one is answered). Messages to every party never direct a
   turn. Only persisted party turns count as an answer.
 - `pending_message_for`: the same, restricted to one party.
+
+A debate run no longer schedules from these two transcript rules: it
+reads the `directed_questions` table (see `agora.debate.questions` and
+`orchestration.directed_questions`), which keeps the same latest-first
+order but lets one turn answer only one question. They remain the
+fallback without a question repository.
 """
 
 from collections.abc import Collection, Sequence

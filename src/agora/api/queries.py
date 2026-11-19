@@ -9,6 +9,7 @@ from agora.api.schemas import (
   CostsOut,
   DebateDetailOut,
   DebateOut,
+  DirectedQuestionOut,
   InterventionOut,
   PartyOut,
   RoundOut,
@@ -19,6 +20,9 @@ from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.question_repository import (
+  SqliteDirectedQuestionRepository,
+)
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
@@ -87,5 +91,11 @@ async def load_debate_detail(
     budget_changes=[
       BudgetChangeOut.of(c)
       for c in await SqliteBudgetRepository(conn).list_changes(debate_id)
+    ],
+    directed_questions=[
+      DirectedQuestionOut.of(q)
+      for q in await SqliteDirectedQuestionRepository(conn).list_for_debate(
+        debate_id
+      )
     ],
   )

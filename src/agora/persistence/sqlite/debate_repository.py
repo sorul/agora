@@ -32,6 +32,7 @@ from agora.debate.models import (
   ModeratorMessageKind,
 )
 from agora.knowledge.models import Citation
+from agora.persistence.sqlite.question_repository import settle_pending
 
 _CITATIONS = TypeAdapter(tuple[Citation, ...])
 
@@ -129,8 +130,17 @@ class SqliteDebateRepository:
       f' WHERE id = ? AND status IN ({placeholders})',
       (status.value, reason, debate_id, *sources),
     )
+    changed = cursor.rowcount > 0
+    if changed:
+      # A terminal status settles the pending directed questions in the
+      # same commit (see `agora.debate.questions`).
+      try:
+        await settle_pending(self._conn, debate_id, status)
+      except BaseException:
+        await self._conn.rollback()
+        raise
     await self._conn.commit()
-    if cursor.rowcount > 0:
+    if changed:
       return
     async with self._conn.execute(
       'SELECT status FROM debates WHERE id = ?', (debate_id,)

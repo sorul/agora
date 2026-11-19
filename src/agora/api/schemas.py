@@ -6,7 +6,7 @@ Money is always a decimal string in euros; datetimes are ISO 8601.
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
   AfterValidator,
@@ -29,6 +29,7 @@ from agora.debate.models import (
   Intervention,
   Round,
 )
+from agora.debate.questions import DirectedQuestion
 from agora.knowledge.ingestion import IngestionAction
 from agora.knowledge.metadata import source_versions
 from agora.knowledge.models import (
@@ -500,6 +501,38 @@ class BudgetChangeOut(_Out):
     )
 
 
+class DirectedQuestionOut(_Out):
+  """One directed moderator question (see `agora.debate.questions`):
+  `status` `pending` | `answered` | `cancelled` | `unanswerable`;
+  `response_intervention_id` is the answering turn; `reason`
+  `debate_stopped` | `debate_failed` | `no_turns_left` for the terminal
+  outcomes. Same fields as the `question.updated` event payload."""
+
+  id: int
+  moderator_intervention_id: str
+  target_party: str
+  status: Literal['pending', 'answered', 'cancelled', 'unanswerable']
+  response_intervention_id: str | None
+  reason: str | None
+  created_at: datetime
+  resolved_at: datetime | None
+
+  @classmethod
+  def of(cls, question: DirectedQuestion) -> 'DirectedQuestionOut':
+    if question.id is None:
+      raise ValueError('a stored directed question has an id')
+    return cls(
+      id=question.id,
+      moderator_intervention_id=question.moderator_intervention_id,
+      target_party=question.target_party,
+      status=question.status.value,
+      response_intervention_id=question.response_intervention_id,
+      reason=question.reason,
+      created_at=question.created_at,
+      resolved_at=question.resolved_at,
+    )
+
+
 class DebateDetailOut(_Out):
   """`verifications` lists one entry per fact-checked round (empty for
   debates from before Phase 3 or not started yet). `interventions` holds
@@ -508,6 +541,8 @@ class DebateDetailOut(_Out):
   question (`debate.question`). `costs.max_cost_eur` is the current limit
   (after any `set_budget`) and `costs.total_eur` the committed spend;
   `budget_changes` lists the moderator's budget changes, oldest first.
+  `directed_questions` lists the directed moderator questions, oldest
+  first, with their status (updated live by `question.updated`).
   A round verification waiting for the moderator carries its `error`
   (`budget` when the budget refused it) and `attempts`."""
 
@@ -519,6 +554,7 @@ class DebateDetailOut(_Out):
   verifications: list[RoundVerificationOut] = Field(default_factory=list)
   current_topic: str | None = None
   budget_changes: list[BudgetChangeOut] = Field(default_factory=list)
+  directed_questions: list[DirectedQuestionOut] = Field(default_factory=list)
 
 
 class DocumentVersionOut(_Out):

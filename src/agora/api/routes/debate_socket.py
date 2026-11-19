@@ -35,7 +35,11 @@ answer without applying the command again.
 (payload `topic`) add a moderator row to the transcript, announced as
 `intervention.completed` and included in later snapshots (see
 `DebateRunner.moderate`); rejections: `invalid_payload`,
-`invalid_recipient`, `invalid_reference`, `not_running`.
+`invalid_recipient`, `invalid_reference`, `not_running`, and
+`question_unanswerable` for a message to one party that has no possible
+turn left under the current limits. A message to one party is a
+directed question: snapshots list them (`directed_questions`) and every
+change is broadcast as `question.updated`.
 
 `set_budget` (payload `max_cost_eur`: a JSON number, finite, > 0, at
 most 4 decimals, at most `Settings.max_budget_eur`) replaces the cost

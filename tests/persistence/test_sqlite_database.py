@@ -46,6 +46,7 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'debate_event_sequences',
     'debate_participants',
     'debates',
+    'directed_questions',
     'documents',
     'intervention_citations',
     'intervention_corrections',

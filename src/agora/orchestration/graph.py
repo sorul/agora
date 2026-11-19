@@ -60,16 +60,22 @@ it commits — `intervention.completed` first, then `claim.resolved` and
 leaves none of them.
 
 Moderator input lives in the transcript (see `agora.debate.moderation`):
-`select_speaker` reads it under `DebateContext.transcript_lock` and
-derives `moderator_directive` (the addressed party speaks next, through
+`select_speaker` reads it under `DebateContext.transcript_lock`, with
+the pending directed questions (`DebateContext.questions`, see
+`orchestration.directed_questions`), and derives `moderator_directive`
+(the target of the latest pending question speaks next, through
 `ModeratorPriorityRule`, if it is still under its per-round cap; at the
-cap the directive waits for the next round) and the next free sequence;
-`speak` builds its memory from the rows before its own sequence (see
+cap the directive waits for the next round; older questions surface
+once it is answered) and the next free sequence; `speak` builds its
+memory from the rows before its own sequence (see
 `orchestration.memory`: current topic, recent turns favoring those after
-a topic change, moderator messages). While a speaker is selected and
-until its intervention is persisted, `turn_sequence` holds the sequence
-reserved for it, so moderator rows written meanwhile are placed after
-it (see `DebateRunner.moderate`).
+a topic change, moderator messages) and fixes, with the prompt, the one
+pending question of the speaker it presents and answers: it is marked
+`answered` in the intervention's transaction and announced
+(`question.updated`) after its correction events. While a speaker is
+selected and until its intervention is persisted, `turn_sequence` holds
+the sequence reserved for it, so moderator rows written meanwhile are
+placed after it (see `DebateRunner.moderate`).
 """
 
 import asyncio
@@ -84,6 +90,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from agora.billing.budget import BudgetGuard, max_tokens_for_words
+from agora.debate.lifecycle import TERMINAL_STATUSES
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -93,9 +100,11 @@ from agora.debate.models import (
 from agora.debate.moderation import pending_directive
 from agora.debate.ports import (
   DebateRepository,
+  DirectedQuestionRepository,
   RoundRepository,
   UnitOfWork,
 )
+from agora.debate.questions import DirectedQuestion
 from agora.knowledge.ports import RetrievalLogRepository
 from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
 from agora.orchestration.coordinator import (
@@ -120,6 +129,12 @@ from agora.orchestration.corrections import (
   plan_corrections,
   record_corrections,
 )
+from agora.orchestration.directed_questions import (
+  directive_question,
+  publish_question,
+  publish_settled,
+  question_for_turn,
+)
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.grounding import (
@@ -129,7 +144,11 @@ from agora.orchestration.grounding import (
   retrieve_evidence,
   validate_citations,
 )
-from agora.orchestration.memory import select_turn_memory
+from agora.orchestration.memory import (
+  DERIVE,
+  DeriveDirected,
+  select_turn_memory,
+)
 from agora.orchestration.prompts import (
   TurnContext,
   build_documentary_messages,
@@ -193,6 +212,9 @@ class DebateContext:
   fact_check: RoundFactCheckStage | None = None
   # The guard behind `llm`, so `set_budget` can change the live limit.
   budget: BudgetGuard | None = None
+  # Directed questions (same connection as `debates`); without it the
+  # directive is derived from the transcript and nothing is answered.
+  questions: DirectedQuestionRepository | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -222,8 +244,13 @@ class DebateContext:
     """Persist the status, then publish it.
 
     The repository enforces the lifecycle table: an invalid move raises
-    `InvalidStatusTransitionError` before anything is published.
+    `InvalidStatusTransitionError` before anything is published. A
+    terminal status settles the pending directed questions in the same
+    commit; they are announced (`question.updated`) after the status.
     """
+    pending: list[DirectedQuestion] = []
+    if self.questions is not None and status in TERMINAL_STATUSES:
+      pending = await self.questions.pending(self.debate_id)
     await self.debates.update_status(self.debate_id, status, reason=reason)
     self.status = status
     self.status_persisted.set()
@@ -232,6 +259,8 @@ class DebateContext:
       self.debate_id,
       {'status': status.value, 'reason': reason, 'message': message},
     )
+    if self.questions is not None and pending:
+      await publish_settled(self.sink, self.questions, pending)
 
   async def feedback_candidates(
     self, round_number: int
@@ -251,10 +280,15 @@ class DebateContext:
     self,
     intervention: Intervention,
     requested: Sequence[CorrectionMarker] = (),
+    *,
+    answers: int | None = None,
   ) -> None:
     """Store the intervention and the corrections it makes
     (`requested`: those its metadata block declared, already withheld
-    from it) in one transaction, then announce them.
+    from it) in one transaction, then announce them. `answers` is the
+    id of the directed question presented in the turn's prompt: it is
+    marked answered by this intervention in the same transaction (only
+    if still pending) and announced after the corrections.
 
     A cancellation that arrives while the commit is pending surfaces
     once it has settled (see `transaction`). If the turn was stored
@@ -267,6 +301,7 @@ class DebateContext:
         self.fact_check.verifications, intervention, requested
       )
     moved: list[str] = []
+    answered: DirectedQuestion | None = None
     try:
       async with self.transactions.transaction():
         await self.debates.insert_intervention(intervention)
@@ -274,14 +309,16 @@ class DebateContext:
           moved = await record_corrections(
             self.fact_check.verifications, intervention, planned
           )
+        if self.questions is not None and answers is not None:
+          answered = await self.questions.answer(answers, intervention.id)
     except asyncio.CancelledError:
       # The cancellation wins over any failure to read or announce: the
       # runner's `_close_live` then reports whatever is stored.
       with contextlib.suppress(Exception):
         if await self._is_stored(intervention):
-          await self._announce_stored(intervention, planned, moved)
+          await self._announce_stored(intervention, planned, moved, answered)
       raise
-    await self._announce_stored(intervention, planned, moved)
+    await self._announce_stored(intervention, planned, moved, answered)
 
   async def _is_stored(self, intervention: Intervention) -> bool:
     stored = await self.debates.list_interventions(
@@ -294,6 +331,7 @@ class DebateContext:
     intervention: Intervention,
     planned: Sequence[PlannedCorrection],
     moved: Sequence[str],
+    answered: DirectedQuestion | None = None,
   ) -> None:
     self.turn_sequence = None
     await announce_intervention(self, intervention)
@@ -306,6 +344,8 @@ class DebateContext:
         planned,
         moved,
       )
+    if answered is not None:
+      await publish_question(self.sink, answered)
 
   async def begin_round(self, number: int) -> None:
     await self.rounds.start_round(self.debate_id, number)
@@ -359,11 +399,10 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     coordinator = _coordinator(state)
     async with ctx.transcript_lock:
       transcript = await ctx.debates.list_interventions(ctx.debate_id)
-      directive = pending_directive(transcript, coordinator.party_ids)
       coordinator = coordinator.model_copy(
         update={
-          'moderator_directive': (
-            None if directive is None else directive.addressed_to[0]
+          'moderator_directive': await _directive(
+            ctx, transcript, coordinator.party_ids
           )
         }
       )
@@ -413,11 +452,23 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       for i in await ctx.debates.list_interventions(ctx.debate_id)
       if i.sequence < sequence
     ]
+    # The question this turn answers is fixed here, with the prompt: a
+    # question stored later is never resolved by this turn.
+    answering = None
+    directed: Intervention | DeriveDirected | None = DERIVE
+    if ctx.questions is not None:
+      answering = question_for_turn(
+        await ctx.questions.pending(ctx.debate_id),
+        transcript,
+        speaker.party.id,
+      )
+      directed = None if answering is None else answering[1]
     memory = select_turn_memory(
       transcript,
       initial_topic=ctx.debate.topic,
       speaker_id=speaker.party.id,
       recent_limit=config.memory_recent_interventions,
+      directed=directed,
     )
     recent = list(memory.recent)
     moderation = memory.moderator_context()
@@ -553,7 +604,11 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       truncated=limiter.truncated,
       **grounding,
     )
-    await ctx.persist_intervention(intervention, requested)
+    await ctx.persist_intervention(
+      intervention,
+      requested,
+      answers=None if answering is None else answering[0].id,
+    )
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),
@@ -727,6 +782,22 @@ async def _replay(
   if include_open and coordinator.round_number == number:
     return coordinator
   return start_round(coordinator, number)
+
+
+async def _directive(
+  ctx: DebateContext,
+  transcript: Sequence[Intervention],
+  party_ids: Sequence[str],
+) -> str | None:
+  """The party the moderator directs next: the target of the latest
+  pending directed question (from the transcript without questions)."""
+  if ctx.questions is None:
+    row = pending_directive(transcript, party_ids)
+    return None if row is None else row.addressed_to[0]
+  question = directive_question(
+    await ctx.questions.pending(ctx.debate_id), party_ids
+  )
+  return None if question is None else question.target_party
 
 
 def _coordinator(state: DebateGraphState) -> CoordinatorState:

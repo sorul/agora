@@ -413,4 +413,72 @@ MIGRATIONS: tuple[str, ...] = (
   DROP TABLE moderator_commands;
   ALTER TABLE moderator_commands_v16 RENAME TO moderator_commands;
   """,
+  # 17: Phase 4.1 directed questions. One row per moderator message
+  # addressed to one participating party, written in the transaction of
+  # its moderator row; it ends `answered` (by one party turn), `cancelled`
+  # (debate stopped or failed) or `unanswerable` (debate finished). The
+  # backfill follows the transcript rule used before: a message counts as
+  # answered by the first later turn of its target; unanswered ones stay
+  # `pending` in a live debate and get their terminal outcome otherwise.
+  """
+  CREATE TABLE directed_questions (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    moderator_intervention_id TEXT NOT NULL UNIQUE
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    target_party TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+      status IN ('pending', 'answered', 'cancelled', 'unanswerable')
+    ),
+    response_intervention_id TEXT REFERENCES interventions (id),
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX directed_questions_debate_status
+    ON directed_questions (debate_id, status);
+  INSERT INTO directed_questions (debate_id, moderator_intervention_id,
+    target_party, status, response_intervention_id, reason, created_at,
+    resolved_at)
+  SELECT q.debate_id, q.id, q.target,
+    CASE
+      WHEN r.id IS NOT NULL THEN 'answered'
+      WHEN q.status = 'finished' THEN 'unanswerable'
+      WHEN q.status IN ('stopped', 'failed') THEN 'cancelled'
+      ELSE 'pending'
+    END,
+    r.id,
+    CASE
+      WHEN r.id IS NOT NULL THEN NULL
+      WHEN q.status = 'finished' THEN 'no_turns_left'
+      WHEN q.status = 'stopped' THEN 'debate_stopped'
+      WHEN q.status = 'failed' THEN 'debate_failed'
+    END,
+    q.created_at,
+    CASE
+      WHEN r.id IS NOT NULL THEN r.created_at
+      WHEN q.status IN ('finished', 'stopped', 'failed')
+        THEN strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+    END
+  FROM (
+    SELECT m.id, m.debate_id, m.sequence, m.created_at, d.status,
+      json_extract(m.addressed_to, '$[0]') AS target
+    FROM interventions m JOIN debates d ON d.id = m.debate_id
+    WHERE m.kind = 'moderator'
+      AND json_valid(m.addressed_to)
+      AND json_array_length(m.addressed_to) = 1
+  ) AS q
+  LEFT JOIN interventions r ON r.id = (
+    SELECT p.id FROM interventions p
+    WHERE p.debate_id = q.debate_id AND p.speaker_id = q.target
+      AND p.sequence > q.sequence
+      AND p.kind NOT IN ('moderator', 'topic_change')
+    ORDER BY p.sequence LIMIT 1
+  )
+  WHERE EXISTS (
+    SELECT 1 FROM debate_participants dp
+    WHERE dp.debate_id = q.debate_id AND dp.party_id = q.target
+  )
+  ORDER BY q.debate_id, q.sequence;
+  """,
 )

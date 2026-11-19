@@ -121,6 +121,17 @@ the new limit and the ledger).
 moderator command with an id and write it in the same transaction as
 the moderator row or the budget change (settling the `pending` record a
 message that cut a turn left first; see `orchestration.commands`).
+
+A message addressed to one party is a directed question (see
+`agora.debate.questions`): it is refused with `question_unanswerable`
+when the target has no possible turn left under the current limits
+(`orchestration.directed_questions.question_feasible`; the limits are
+never raised), and otherwise stored as a `pending` `directed_questions`
+row in the moderator row's transaction, which also re-checks that the
+debate is not terminal, so no question is ever left pending in an ended
+debate. Every terminal status write settles the pending questions in
+its own commit (`stopped`/`failed` → `cancelled`, `finished` →
+`unanswerable`), announced as `question.updated` after the status.
 """
 
 import asyncio
@@ -162,6 +173,10 @@ from agora.debate.models import (
   RoundStatus,
 )
 from agora.debate.moderation import ModeratorInput
+from agora.debate.questions import (
+  QUESTION_UNANSWERABLE,
+  DirectedQuestion,
+)
 from agora.llm.errors import (
   LLMAuthenticationError,
   LLMError,
@@ -170,6 +185,11 @@ from agora.llm.errors import (
 )
 from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
+from agora.orchestration.directed_questions import (
+  publish_question,
+  publish_settled,
+  question_feasible,
+)
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import (
   RoundFactCheckStage,
@@ -196,6 +216,9 @@ from agora.persistence.sqlite.moderator_command_repository import (
   SqliteModeratorCommandRepository,
 )
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.question_repository import (
+  SqliteDirectedQuestionRepository,
+)
 from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
@@ -530,10 +553,17 @@ class DebateRunner:
         and entry.addressed_to not in debate.party_ids
       ):
         raise ModeratorInputRejectedError('invalid_recipient')
+      interventions = await debates.list_interventions(debate_id)
+      if _directed_to(entry) is not None and not question_feasible(
+        debate,
+        await SqliteRoundRepository(conn).list_rounds(debate_id),
+        interventions,
+        entry.addressed_to or '',
+      ):
+        raise ModeratorInputRejectedError(QUESTION_UNANSWERABLE)
       ref = entry.refers_to_intervention_id
       if ref is not None and not any(
-        i.id == ref and i.is_party_turn
-        for i in await debates.list_interventions(debate_id)
+        i.id == ref and i.is_party_turn for i in interventions
       ):
         raise ModeratorInputRejectedError('invalid_reference')
     finally:
@@ -580,7 +610,8 @@ class DebateRunner:
   ) -> Intervention:
     """Append the moderator row at the next free sequence (beyond
     `after`, the sequence reserved for a turn in progress), with the
-    command record in the same transaction, and announce it."""
+    command record and, for a directed question, its `pending` question
+    row in the same transaction, and announce them."""
     conn = await self._connect()
     try:
       debates = SqliteDebateRepository(conn)
@@ -601,11 +632,32 @@ class DebateRunner:
         message_kind=entry.message_kind,
         refers_to_intervention_id=entry.refers_to_intervention_id,
       )
+      target = _directed_to(entry)
+      question: DirectedQuestion | None = None
       async with transaction(conn):
+        if target is not None:
+          # Under the write lock: a terminal status (which settles the
+          # pending questions) cannot land between this check and the
+          # insert.
+          current = await debates.get(debate_id)
+          if current is None:
+            raise DebateNotFoundError(debate_id)
+          _check_moderatable(current)
         await debates.insert_intervention(intervention)
+        if target is not None:
+          question = await SqliteDirectedQuestionRepository(conn).insert(
+            DirectedQuestion(
+              debate_id=debate_id,
+              moderator_intervention_id=intervention.id,
+              target_party=target,
+              created_at=intervention.created_at,
+            )
+          )
         if command is not None:
           await SqliteModeratorCommandRepository(conn).save(_settled(command))
       await publish_intervention(self._sink, debates, intervention)
+      if question is not None:
+        await publish_question(self._sink, question)
     finally:
       await conn.close()
     return intervention
@@ -729,6 +781,8 @@ class DebateRunner:
       debate = await debates.get(debate_id)
       if debate is None or debate.status not in STOPPABLE_WITHOUT_TASK:
         return False
+      questions = SqliteDirectedQuestionRepository(conn)
+      pending = await questions.pending(debate_id)
       rounds = SqliteRoundRepository(conn)
       # A budget pause leaves its round open: stopping closes it.
       for round_ in await rounds.list_rounds(debate_id):
@@ -752,17 +806,19 @@ class DebateRunner:
         )
       except InvalidStatusTransitionError:
         return False
+      await self._sink.publish(
+        'debate.status',
+        debate_id,
+        {
+          'status': DebateStatus.STOPPED.value,
+          'reason': reason,
+          'message': _STOP_MESSAGES[reason],
+        },
+      )
+      # Settled with the status write: announce them after it.
+      await publish_settled(self._sink, questions, pending)
     finally:
       await conn.close()
-    await self._sink.publish(
-      'debate.status',
-      debate_id,
-      {
-        'status': DebateStatus.STOPPED.value,
-        'reason': reason,
-        'message': _STOP_MESSAGES[reason],
-      },
-    )
     return True
 
   async def wait(self, debate_id: str) -> None:
@@ -853,6 +909,7 @@ class DebateRunner:
       documents=documents,
       # The same metered client: verification calls count towards the
       # budget and are recorded in the ledger like interventions.
+      questions=SqliteDirectedQuestionRepository(conn),
       fact_check=RoundFactCheckStage(
         llm=llm,
         verifications=SqliteVerificationRepository(conn),
@@ -1180,6 +1237,14 @@ def _below_committed(committed: Decimal) -> ModeratorInputRejectedError:
 def _settled(command: CommandRecord) -> CommandRecord:
   """The command record as written next to its effect."""
   return command.model_copy(update={'settled_at': utc_now()})
+
+
+def _directed_to(entry: ModeratorInput) -> str | None:
+  """The target of a directed question (a moderator message to one
+  party), else `None`."""
+  if entry.kind is not InterventionKind.MODERATOR:
+    return None
+  return entry.addressed_to
 
 
 def _check_moderatable(debate: Debate) -> None:

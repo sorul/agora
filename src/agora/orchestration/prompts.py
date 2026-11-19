@@ -105,6 +105,9 @@ EVIDENCE_CLOSE = '</documentos>'
 NO_EVIDENCE_LINE = 'No se han recuperado documentos relevantes para este turno.'
 UNVERIFIED = '[sin verificar]'
 PASSAGE_LABEL_MAX_CHARS = 200
+# The directed question quoted in the turn instruction (the full text is
+# in the «Mensajes del moderador» section).
+DIRECTED_QUOTE_MAX_CHARS = 300
 """Filename and section in a passage header (the title and version are
 clipped to their validated maxima by the shared formatter)."""
 PASSAGE_PARTY_MAX_CHARS = 64
@@ -470,9 +473,12 @@ def _turn_instruction(
   if directed is None:
     return instruction
   label = MODERATOR_KIND_LABELS[_message_kind(directed)].lower()
+  # Quoted (neutralized, bounded) so the turn answers exactly the
+  # question it is credited with, even with older ones still pending.
+  quoted = moderator_text(directed.content, DIRECTED_QUOTE_MAX_CHARS)
   return (
     f'{instruction} El moderador se ha dirigido a ti con una {label}: '
-    'respóndela primero y después continúa el debate.'
+    f'«{quoted}». Respóndela primero y después continúa el debate.'
   )
 
 

@@ -19,6 +19,7 @@ from agora.knowledge.runtime import KnowledgeRuntime
 from agora.llm.factory import build_inner_llm
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.commands import ModeratorCommandService
+from agora.orchestration.directed_questions import settle_terminal_questions
 from agora.orchestration.event_bus import EventBus
 from agora.orchestration.recovery import (
   reconcile_interrupted_debates,
@@ -33,6 +34,9 @@ from agora.persistence.sqlite.event_sequence_store import (
   SqliteEventSequenceStore,
 )
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.question_repository import (
+  SqliteDirectedQuestionRepository,
+)
 from agora.persistence.sqlite.recovery_repository import (
   SqliteRecoveryRepository,
 )
@@ -80,6 +84,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       )
       # Then the commands a crash left pending, from those statuses.
       await settle_pending_commands(SqliteRecoveryRepository(database))
+      # And the directed questions left pending in an ended debate.
+      await settle_terminal_questions(
+        SqliteDirectedQuestionRepository(database), bus
+      )
       knowledge = KnowledgeRuntime(
         resolved, SqliteDocumentRepository(database), write_lock
       )

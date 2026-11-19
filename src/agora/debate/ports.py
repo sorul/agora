@@ -1,5 +1,6 @@
 """Ports of the debate feature, implemented by outbound adapters."""
 
+from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
@@ -12,6 +13,7 @@ from agora.debate.models import (
   Round,
   RoundStatus,
 )
+from agora.debate.questions import DirectedQuestion
 
 
 class DebateRepository(Protocol):
@@ -36,7 +38,9 @@ class DebateRepository(Protocol):
 
     The move is checked atomically against the persisted status with
     `agora.debate.lifecycle`: an invalid one raises
-    `InvalidStatusTransitionError` and changes nothing.
+    `InvalidStatusTransitionError` and changes nothing. A terminal
+    status settles the debate's pending directed questions in the same
+    commit (`agora.debate.questions.TERMINAL_OUTCOMES`).
     """
     ...
 
@@ -60,6 +64,37 @@ class DebateRepository(Protocol):
     after_sequence: int | None = None,
     limit: int | None = None,
   ) -> list[Intervention]: ...
+
+
+class DirectedQuestionRepository(Protocol):
+  """Directed moderator questions (see `agora.debate.questions`).
+
+  `insert` and `answer` never commit: they run inside a caller-owned
+  `UnitOfWork.transaction`. Terminal outcomes are written by
+  `DebateRepository.update_status` with the terminal status itself.
+  """
+
+  async def insert(self, question: DirectedQuestion) -> DirectedQuestion:
+    """Store a new question; returns it with its `id`."""
+    ...
+
+  async def answer(
+    self, question_id: int, response_intervention_id: str
+  ) -> DirectedQuestion | None:
+    """Mark a pending question answered; `None` when no longer pending."""
+    ...
+
+  async def list_for_debate(self, debate_id: str) -> list[DirectedQuestion]: ...
+
+  async def pending(self, debate_id: str) -> list[DirectedQuestion]:
+    """Pending questions, oldest first."""
+    ...
+
+  async def get_many(self, ids: Sequence[int]) -> list[DirectedQuestion]: ...
+
+  async def settle_terminal(self) -> list[DirectedQuestion]:
+    """Settle every pending question of a terminal debate (committed)."""
+    ...
 
 
 class UnitOfWork(Protocol):

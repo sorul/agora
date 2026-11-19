@@ -61,6 +61,18 @@ Event types and payload fields:
   `remaining_eur` (`max_cost_eur - committed_eur`, never negative) as
   decimal strings, plus `command_id` (or `None`). The status does not
   change.
+- `question.updated`: a directed moderator question was stored or
+  changed status (see `agora.debate.questions`), published after the
+  commit: `id`, `moderator_intervention_id`, `target_party`, `status`
+  (`pending`|`answered`|`cancelled`|`unanswerable`),
+  `response_intervention_id` (the answering turn, or `None`), `reason`
+  (`debate_stopped`|`debate_failed`|`no_turns_left`, or `None`),
+  `created_at`, `resolved_at` (or `None`). Creation publishes it with
+  `pending` right after the moderator row's `intervention.completed`;
+  an answer, right after the answering turn's `intervention.completed`
+  (and its correction events); terminal outcomes, right after the
+  terminal `debate.status`. The same entries are in later snapshots
+  (`directed_questions`); clients replace by `id`.
 - `error`: `code`, `message` (Spanish).
 
 Connection-only messages (`ConnectionMessageType`) are sent by the
@@ -94,6 +106,7 @@ EventType = Literal[
   'intervention.cancelled',
   'cost.updated',
   'budget.updated',
+  'question.updated',
   'error',
 ]
 
