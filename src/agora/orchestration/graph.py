@@ -113,7 +113,12 @@ from agora.llm.catalog import (
   ModelProfile,
   intervention_max_tokens,
 )
-from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
+from agora.llm.ports import (
+  LLMClient,
+  LLMRequest,
+  StreamCompleted,
+  StreamEvent,
+)
 from agora.orchestration.coordinator import (
   CoordinatorState,
   EndRound,
@@ -594,7 +599,18 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     read_to_end = True
     try:
       async for event in events:
-        if not isinstance(event, TextDelta):
+        if isinstance(event, StreamCompleted):
+          # A provider cut (not our word limit): evidence for tuning the
+          # model profile's token headroom; nothing else changes.
+          if event.response.finish_reason == 'length':
+            logger.warning(
+              'Debate %s round %d: turn of %s cut by the provider at'
+              ' max_tokens=%s',
+              ctx.debate_id,
+              coordinator.round_number,
+              speaker.party.id,
+              request.max_tokens,
+            )
           continue
         await emit(limiter.feed(event.text))
         if limiter.done:

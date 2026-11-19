@@ -171,6 +171,9 @@ export const ATTEMPT_STATUS_LABELS: Record<RoundVerificationStatus, string> = {
 
 const VERIFICATION_ERROR_LABELS: Record<string, string> = {
   invalid_output: 'El verificador devolvió una respuesta no válida.',
+  truncated_output:
+    'La respuesta del verificador se cortó por falta de espacio; ' +
+    'reintenta la verificación.',
   llm_error: 'El modelo de lenguaje del verificador no respondió correctamente.',
   external_source_disabled:
     'La verificación necesitaba una fuente externa y están desactivadas.',

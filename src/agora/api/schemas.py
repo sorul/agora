@@ -472,8 +472,10 @@ class RoundVerificationOut(_Out):
   `not_applicable` (simulation mode or fact-checking disabled: never
   checked) or `skipped` (failed, then the moderator continued without
   it: never verified). `error` is a code such as
-  `invalid_output: fact_check`, `llm_error: …`, `external_source_disabled`,
-  `internal_error`, `timeout`, `budget` or `interrupted`. `cost_eur`
+  `invalid_output: fact_check`, `truncated_output: claim_extraction` (the
+  reply was cut for lack of room even after one larger retry),
+  `llm_error: …`, `external_source_disabled`, `internal_error`,
+  `timeout`, `budget` or `interrupted`. `cost_eur`
   (decimal string) sums the ledger rows of agent `fact_checker` with
   purposes `claim_extraction` and `fact_check` for that round over every
   attempt; `None` when not applicable. `attempt` is the latest attempt

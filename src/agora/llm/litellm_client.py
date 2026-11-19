@@ -72,6 +72,7 @@ class LiteLLMClient:
       content=getattr(message, 'content', None) or '',
       model=getattr(response, 'model', None) or model,
       usage=_usage(getattr(response, 'usage', None)),
+      finish_reason=_finish_reason(response),
     )
 
   async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
@@ -86,6 +87,7 @@ class LiteLLMClient:
 
     parts: list[str] = []
     usage: TokenUsage | None = None
+    finish_reason: str | None = None
     try:
       chunks = aiter(provider_stream)
       while True:
@@ -96,6 +98,7 @@ class LiteLLMClient:
         except Exception as error:
           raise _map_error(error, model) from None
         usage = _usage(getattr(chunk, 'usage', None)) or usage
+        finish_reason = _finish_reason(chunk) or finish_reason
         text = _delta_text(chunk)
         if text:
           parts.append(text)
@@ -106,7 +109,12 @@ class LiteLLMClient:
         await aclose()
 
     yield StreamCompleted(
-      response=LLMResponse(content=''.join(parts), model=model, usage=usage)
+      response=LLMResponse(
+        content=''.join(parts),
+        model=model,
+        usage=usage,
+        finish_reason=finish_reason,
+      )
     )
 
   def _kwargs(self, request: LLMRequest, model: str) -> dict[str, Any]:
@@ -136,6 +144,25 @@ def _delta_text(chunk: Any) -> str | None:
   delta = getattr(choices[0], 'delta', None)
   content = getattr(delta, 'content', None)
   return content if isinstance(content, str) else None
+
+
+# litellm already maps provider reasons to OpenAI's (Gemini `MAX_TOKENS`
+# and Anthropic `max_tokens` become `length`); raw spellings are mapped
+# again here in case a provider path passes them through.
+_LENGTH_REASONS = frozenset({'length', 'max_tokens'})
+
+
+def _finish_reason(raw: Any) -> str | None:
+  """The normalized finish reason of the first choice, if reported."""
+  choices = getattr(raw, 'choices', None) or []
+  if not choices:
+    return None
+  reason = getattr(choices[0], 'finish_reason', None)
+  if not isinstance(reason, str) or not reason:
+    return None
+  if reason.lower() in _LENGTH_REASONS:
+    return 'length'
+  return 'stop' if reason.lower() == 'stop' else reason
 
 
 def _usage(raw: Any) -> TokenUsage | None:

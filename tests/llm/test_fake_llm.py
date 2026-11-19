@@ -3,7 +3,7 @@ import time
 import pytest
 from pydantic import ValidationError
 
-from agora.llm.fake import FakeLLM, FakeLLMExhaustedError
+from agora.llm.fake import FakeLLM, FakeLLMExhaustedError, FakeReply
 from agora.llm.ports import (
   ChatMessage,
   LLMClient,
@@ -142,3 +142,36 @@ async def test_fixed_size_chunks_may_split_words() -> None:
 
   texts = [e.text for e in events if isinstance(e, TextDelta)]
   assert texts == ['Hol', 'a m', 'und', 'o']
+
+
+async def test_finish_reason_defaults_to_stop() -> None:
+  llm = FakeLLM(['uno', 'dos'])
+
+  completed = await llm.complete(make_request())
+  events = [e async for e in llm.stream(make_request())]
+
+  assert completed.finish_reason == 'stop'
+  final = events[-1]
+  assert isinstance(final, StreamCompleted)
+  assert final.response.finish_reason == 'stop'
+
+
+async def test_scripted_reply_can_force_a_length_cut() -> None:
+  llm = FakeLLM([FakeReply('{"claims": [', finish_reason='length'), 'ok'])
+
+  cut = await llm.complete(make_request())
+  whole = await llm.complete(make_request())
+
+  assert cut.content == '{"claims": ['
+  assert cut.finish_reason == 'length'
+  assert whole.finish_reason == 'stop'
+
+
+async def test_responder_replies_use_the_default_finish_reason() -> None:
+  llm = FakeLLM(responder=lambda _: 'hola', finish_reason='length')
+
+  events = [e async for e in llm.stream(make_request())]
+
+  final = events[-1]
+  assert isinstance(final, StreamCompleted)
+  assert final.response.finish_reason == 'length'

@@ -39,13 +39,18 @@ class LLMRequest(BaseModel):
 
 class LLMResponse(BaseModel):
   """A completed generation. `usage` is `None` when the provider did not
-  report token usage; the cost layer then records its estimate."""
+  report token usage; the cost layer then records its estimate.
+
+  `finish_reason` is normalized by the adapter: `'stop'` for a natural
+  end, `'length'` when the provider cut the output at `max_tokens`, any
+  other provider reason as given, or `None` when none was reported."""
 
   model_config = ConfigDict(frozen=True)
 
   content: str
   model: str
   usage: TokenUsage | None
+  finish_reason: str | None = None
 
 
 class TextDelta(BaseModel):

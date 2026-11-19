@@ -222,6 +222,16 @@ from its `ModelProfile`.
   the backend no longer offers keeps its catalog or synthesized profile.
 - Bigger budgets mean bigger worst-case reservations: with a small
   debate budget a real model pauses with `budget_exhausted` sooner.
+- Truncation awareness: `LLMResponse.finish_reason` is normalized by
+  the adapter (`stop`, `length`, other provider reason, or `None`;
+  litellm maps Gemini `MAX_TOKENS` to `length`). A fact-check reply that
+  fails to parse and was cut (`length`, or no reason with JSON open at
+  the end) is retried once in the same attempt with twice the budget
+  (capped at 8192), as an ordinary metered call under the budget guard.
+  A second cut fails the round as `truncated_output: <stage>`; other
+  unparseable replies stay `invalid_output: <stage>` with no retry. A
+  speaker turn cut by the provider only logs a warning (debate, round,
+  speaker, `max_tokens`) to tune profile headrooms.
 
 ### Call ledger and accounting statuses
 
@@ -353,7 +363,7 @@ Its outcome is stored per round:
 | Round verification | When | Debate |
 |--------------------|------|--------|
 | `completed` | Claims extracted and assessed (possibly none) | Continues |
-| `failed` | Invalid JSON or schema, LLM error (`invalid_output: …`, `llm_error: …`), source policy refusal (`external_source_disabled`), longer than `AGORA_FACT_CHECK_TIMEOUT_SECONDS` (`timeout`), unexpected error (`internal_error`), crash (`interrupted`) | `awaiting_verification` |
+| `failed` | Invalid JSON or schema, LLM error (`invalid_output: …`, `llm_error: …`), reply cut twice for lack of room (`truncated_output: …`), source policy refusal (`external_source_disabled`), longer than `AGORA_FACT_CHECK_TIMEOUT_SECONDS` (`timeout`), unexpected error (`internal_error`), crash (`interrupted`) | `awaiting_verification` |
 | `paused` | Budget refusal (`budget`) | `awaiting_verification` |
 | `skipped` | The moderator continued without verifying a `failed`/`paused` round (its error is kept) | Continues; never shown as verified |
 | `cancelled` | Stop or shutdown during the verification | `stopped` |
