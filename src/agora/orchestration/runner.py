@@ -124,14 +124,16 @@ message that cut a turn left first; see `orchestration.commands`).
 
 A message addressed to one party is a directed question (see
 `agora.debate.questions`): it is refused with `question_unanswerable`
-when the target has no possible turn left under the current limits
-(`orchestration.directed_questions.question_feasible`; the limits are
-never raised), and otherwise stored as a `pending` `directed_questions`
-row in the moderator row's transaction, which also re-checks that the
-debate is not terminal, so no question is ever left pending in an ended
-debate. Every terminal status write settles the pending questions in
-its own commit (`stopped`/`failed` → `cancelled`, `finished` →
-`unanswerable`), announced as `question.updated` after the status.
+when it does not fit in the turns left under the current limits next to
+the pending questions (`orchestration.directed_questions.
+question_feasible`; the limits are never raised), and otherwise stored
+as a `pending` `directed_questions` row in the moderator row's
+transaction, which repeats that check on the committed state and also
+re-checks that the debate is not terminal, so no question is ever left
+pending in an ended debate. Every terminal status write settles the
+pending questions in its own commit (`stopped`/`failed` → `cancelled`,
+`finished` → `unanswerable`) and returns them, announced as
+`question.updated` after the status.
 """
 
 import asyncio
@@ -187,7 +189,6 @@ from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
 from agora.orchestration.directed_questions import (
   publish_question,
-  publish_settled,
   question_feasible,
 )
 from agora.orchestration.events import EventSink
@@ -454,7 +455,11 @@ class DebateRunner:
         relaunch = True
       else:
         return await self._store_moderation(
-          debate_id, entry, after=ctx.turn_sequence, command=command
+          debate_id,
+          entry,
+          after=ctx.turn_sequence,
+          command=command,
+          round_closed=ctx.round_ending,
         )
     await self.wait(debate_id)
     return await self._moderate_idle(
@@ -554,11 +559,13 @@ class DebateRunner:
       ):
         raise ModeratorInputRejectedError('invalid_recipient')
       interventions = await debates.list_interventions(debate_id)
+      # Early check for a fast refusal; repeated in the write transaction.
       if _directed_to(entry) is not None and not question_feasible(
         debate,
         await SqliteRoundRepository(conn).list_rounds(debate_id),
         interventions,
         entry.addressed_to or '',
+        await SqliteDirectedQuestionRepository(conn).pending(debate_id),
       ):
         raise ModeratorInputRejectedError(QUESTION_UNANSWERABLE)
       ref = entry.refers_to_intervention_id
@@ -607,45 +614,61 @@ class DebateRunner:
     *,
     after: int | None = None,
     command: CommandRecord | None = None,
+    round_closed: bool = False,
   ) -> Intervention:
     """Append the moderator row at the next free sequence (beyond
     `after`, the sequence reserved for a turn in progress), with the
     command record and, for a directed question, its `pending` question
-    row in the same transaction, and announce them."""
+    row in the same transaction, and announce them.
+
+    A directed question is checked again inside that transaction
+    (`question_feasible` on the committed state; `round_closed` when the
+    run already decided to end the open round) and refused with
+    `question_unanswerable`, writing nothing, if it no longer fits."""
     conn = await self._connect()
     try:
       debates = SqliteDebateRepository(conn)
-      stored = await debates.list_interventions(debate_id)
-      highest = max((i.sequence for i in stored), default=0)
-      rounds = await SqliteRoundRepository(conn).list_rounds(debate_id)
-      intervention = Intervention(
-        id=uuid4().hex,
-        debate_id=debate_id,
-        round_number=max((r.number for r in rounds), default=0),
-        sequence=max(highest, after or 0) + 1,
-        speaker_id=MODERATOR_SPEAKER_ID,
-        kind=entry.kind,
-        content=entry.content,
-        addressed_to=(
-          () if entry.addressed_to is None else (entry.addressed_to,)
-        ),
-        message_kind=entry.message_kind,
-        refers_to_intervention_id=entry.refers_to_intervention_id,
-      )
+      repo = SqliteDirectedQuestionRepository(conn)
       target = _directed_to(entry)
       question: DirectedQuestion | None = None
       async with transaction(conn):
+        # Under the write lock: neither a terminal status (which settles
+        # the pending questions), nor a turn, round end or other question
+        # can land between these reads and the inserts.
+        stored = await debates.list_interventions(debate_id)
+        rounds = await SqliteRoundRepository(conn).list_rounds(debate_id)
         if target is not None:
-          # Under the write lock: a terminal status (which settles the
-          # pending questions) cannot land between this check and the
-          # insert.
           current = await debates.get(debate_id)
           if current is None:
             raise DebateNotFoundError(debate_id)
           _check_moderatable(current)
+          if not question_feasible(
+            current,
+            rounds,
+            stored,
+            target,
+            await repo.pending(debate_id),
+            round_closed=round_closed,
+          ):
+            raise ModeratorInputRejectedError(QUESTION_UNANSWERABLE)
+        highest = max((i.sequence for i in stored), default=0)
+        intervention = Intervention(
+          id=uuid4().hex,
+          debate_id=debate_id,
+          round_number=max((r.number for r in rounds), default=0),
+          sequence=max(highest, after or 0) + 1,
+          speaker_id=MODERATOR_SPEAKER_ID,
+          kind=entry.kind,
+          content=entry.content,
+          addressed_to=(
+            () if entry.addressed_to is None else (entry.addressed_to,)
+          ),
+          message_kind=entry.message_kind,
+          refers_to_intervention_id=entry.refers_to_intervention_id,
+        )
         await debates.insert_intervention(intervention)
         if target is not None:
-          question = await SqliteDirectedQuestionRepository(conn).insert(
+          question = await repo.insert(
             DirectedQuestion(
               debate_id=debate_id,
               moderator_intervention_id=intervention.id,
@@ -781,8 +804,6 @@ class DebateRunner:
       debate = await debates.get(debate_id)
       if debate is None or debate.status not in STOPPABLE_WITHOUT_TASK:
         return False
-      questions = SqliteDirectedQuestionRepository(conn)
-      pending = await questions.pending(debate_id)
       rounds = SqliteRoundRepository(conn)
       # A budget pause leaves its round open: stopping closes it.
       for round_ in await rounds.list_rounds(debate_id):
@@ -801,7 +822,7 @@ class DebateRunner:
           },
         )
       try:
-        await debates.update_status(
+        settled = await debates.update_status(
           debate_id, DebateStatus.STOPPED, reason=reason
         )
       except InvalidStatusTransitionError:
@@ -816,7 +837,8 @@ class DebateRunner:
         },
       )
       # Settled with the status write: announce them after it.
-      await publish_settled(self._sink, questions, pending)
+      for question in settled:
+        await publish_question(self._sink, question)
     finally:
       await conn.close()
     return True

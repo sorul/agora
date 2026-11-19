@@ -63,10 +63,12 @@ Moderator input lives in the transcript (see `agora.debate.moderation`):
 `select_speaker` reads it under `DebateContext.transcript_lock`, with
 the pending directed questions (`DebateContext.questions`, see
 `orchestration.directed_questions`), and derives `moderator_directive`
-(the target of the latest pending question speaks next, through
-`ModeratorPriorityRule`, if it is still under its per-round cap; at the
-cap the directive waits for the next round; older questions surface
-once it is answered) and the next free sequence; `speak` builds its
+(the target of the latest pending question whose target is still under
+its per-round cap speaks next, through `ModeratorPriorityRule`; a
+question whose target is at its cap waits for the next round; older
+questions surface once it is answered) and the next free sequence; an
+end-of-round decision sets `round_ending`, so a question stored from
+then on cannot count on that round's turns; `speak` builds its
 memory from the rows before its own sequence (see
 `orchestration.memory`: current topic, recent turns favoring those after
 a topic change, moderator messages) and fixes, with the prompt, the one
@@ -90,7 +92,6 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from agora.billing.budget import BudgetGuard, max_tokens_for_words
-from agora.debate.lifecycle import TERMINAL_STATUSES
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -132,7 +133,6 @@ from agora.orchestration.corrections import (
 from agora.orchestration.directed_questions import (
   directive_question,
   publish_question,
-  publish_settled,
   question_for_turn,
 )
 from agora.orchestration.events import EventSink
@@ -225,6 +225,9 @@ class DebateContext:
   transcript_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
   # The sequence reserved for the selected speaker, until it is persisted.
   turn_sequence: int | None = None
+  # Set (under `transcript_lock`) once the coordinator decided to end the
+  # open round; cleared when the next round starts or one is reopened.
+  round_ending: bool = False
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -248,10 +251,9 @@ class DebateContext:
     terminal status settles the pending directed questions in the same
     commit; they are announced (`question.updated`) after the status.
     """
-    pending: list[DirectedQuestion] = []
-    if self.questions is not None and status in TERMINAL_STATUSES:
-      pending = await self.questions.pending(self.debate_id)
-    await self.debates.update_status(self.debate_id, status, reason=reason)
+    settled = await self.debates.update_status(
+      self.debate_id, status, reason=reason
+    )
     self.status = status
     self.status_persisted.set()
     await self.sink.publish(
@@ -259,8 +261,8 @@ class DebateContext:
       self.debate_id,
       {'status': status.value, 'reason': reason, 'message': message},
     )
-    if self.questions is not None and pending:
-      await publish_settled(self.sink, self.questions, pending)
+    for question in settled:
+      await publish_question(self.sink, question)
 
   async def feedback_candidates(
     self, round_number: int
@@ -310,7 +312,12 @@ class DebateContext:
             self.fact_check.verifications, intervention, planned
           )
         if self.questions is not None and answers is not None:
-          answered = await self.questions.answer(answers, intervention.id)
+          answered = await self.questions.answer(
+            answers,
+            intervention.id,
+            debate_id=self.debate_id,
+            speaker=intervention.speaker_id,
+          )
     except asyncio.CancelledError:
       # The cancellation wins over any failure to read or announce: the
       # runner's `_close_live` then reports whatever is stored.
@@ -348,6 +355,7 @@ class DebateContext:
       await publish_question(self.sink, answered)
 
   async def begin_round(self, number: int) -> None:
+    self.round_ending = False
     await self.rounds.start_round(self.debate_id, number)
     self.open_round = number
     await self.sink.publish(
@@ -356,6 +364,7 @@ class DebateContext:
 
   async def reopen_round(self, number: int) -> None:
     """Continue a round a pause or crash left open (or cancelled)."""
+    self.round_ending = False
     await self.rounds.reopen_round(self.debate_id, number)
     self.open_round = number
     await self.sink.publish(
@@ -401,9 +410,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       transcript = await ctx.debates.list_interventions(ctx.debate_id)
       coordinator = coordinator.model_copy(
         update={
-          'moderator_directive': await _directive(
-            ctx, transcript, coordinator.party_ids
-          )
+          'moderator_directive': await _directive(ctx, transcript, coordinator)
         }
       )
       next_sequence = max(
@@ -414,6 +421,9 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       ctx.turn_sequence = (
         next_sequence if isinstance(decision, SpeakerSelected) else None
       )
+      # Decided under the lock: a question stored from now on cannot
+      # count on this round's turns (see `question_feasible`).
+      ctx.round_ending = isinstance(decision, EndRound)
     return {
       'coordinator': coordinator.model_dump(mode='json'),
       'decision': decision.model_dump(mode='json'),
@@ -787,15 +797,16 @@ async def _replay(
 async def _directive(
   ctx: DebateContext,
   transcript: Sequence[Intervention],
-  party_ids: Sequence[str],
+  coordinator: CoordinatorState,
 ) -> str | None:
   """The party the moderator directs next: the target of the latest
-  pending directed question (from the transcript without questions)."""
+  pending directed question still below its cap in the round (from the
+  transcript without questions)."""
   if ctx.questions is None:
-    row = pending_directive(transcript, party_ids)
+    row = pending_directive(transcript, coordinator.party_ids)
     return None if row is None else row.addressed_to[0]
   question = directive_question(
-    await ctx.questions.pending(ctx.debate_id), party_ids
+    await ctx.questions.pending(ctx.debate_id), coordinator.eligible()
   )
   return None if question is None else question.target_party
 

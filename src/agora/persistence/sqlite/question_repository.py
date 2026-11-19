@@ -35,25 +35,27 @@ async def settle_pending(
   status: DebateStatus,
   *,
   at: datetime | None = None,
-) -> int:
+) -> list[DirectedQuestion]:
   """Give the debate's pending questions the outcome of the terminal
-  `status`, without committing; the number of rows changed (0 for a
-  non-terminal status)."""
+  `status`, without committing; the questions it settled, read by the
+  same statement (none for a non-terminal status)."""
   outcome = TERMINAL_OUTCOMES.get(status)
   if outcome is None:
-    return 0
+    return []
   question_status, reason = outcome
-  cursor = await conn.execute(
+  async with conn.execute(
     'UPDATE directed_questions SET status = ?, reason = ?, resolved_at = ?'
-    " WHERE debate_id = ? AND status = 'pending'",
+    " WHERE debate_id = ? AND status = 'pending'"
+    f' RETURNING {_COLUMNS}',
     (
       question_status.value,
       reason,
       (at or utc_now()).isoformat(),
       debate_id,
     ),
-  )
-  return cursor.rowcount
+  ) as cursor:
+    rows = await cursor.fetchall()
+  return sorted(map(_question, rows), key=lambda q: q.id or 0)
 
 
 class SqliteDirectedQuestionRepository:
@@ -82,20 +84,29 @@ class SqliteDirectedQuestionRepository:
     return question.model_copy(update={'id': cursor.lastrowid})
 
   async def answer(
-    self, question_id: int, response_intervention_id: str
+    self,
+    question_id: int,
+    response_intervention_id: str,
+    *,
+    debate_id: str,
+    speaker: str,
   ) -> DirectedQuestion | None:
-    """Mark a still pending question answered by the given turn (no
-    commit); the updated question, or `None` when it was no longer
-    pending."""
+    """Mark the question answered by the given turn of `speaker` (no
+    commit), only while it is pending, of `debate_id` and addressed to
+    `speaker`; the updated question, or `None` when nothing matched
+    (nothing else is ever marked)."""
     cursor = await self._conn.execute(
       'UPDATE directed_questions SET status = ?,'
       ' response_intervention_id = ?, resolved_at = ?'
-      " WHERE id = ? AND status = 'pending'",
+      ' WHERE id = ? AND debate_id = ? AND target_party = ?'
+      " AND status = 'pending'",
       (
         DirectedQuestionStatus.ANSWERED.value,
         response_intervention_id,
         utc_now().isoformat(),
         question_id,
+        debate_id,
+        speaker,
       ),
     )
     if cursor.rowcount == 0:
@@ -137,14 +148,15 @@ class SqliteDirectedQuestionRepository:
     if not rows:
       return []
     statuses = {row[1]: DebateStatus(row[2]) for row in rows}
+    settled: list[DirectedQuestion] = []
     try:
       for debate_id, status in statuses.items():
-        await settle_pending(self._conn, debate_id, status)
+        settled += await settle_pending(self._conn, debate_id, status)
     except BaseException:
       await self._conn.rollback()
       raise
     await self._conn.commit()
-    return await self.get_many([row[0] for row in rows])
+    return sorted(settled, key=lambda q: q.id or 0)
 
   async def _select(
     self, where: str, params: Sequence[Any]
@@ -153,17 +165,18 @@ class SqliteDirectedQuestionRepository:
       f'SELECT {_COLUMNS} FROM directed_questions {where}', params
     ) as cursor:
       rows = await cursor.fetchall()
-    return [
-      DirectedQuestion(
-        id=row[0],
-        debate_id=row[1],
-        moderator_intervention_id=row[2],
-        target_party=row[3],
-        status=DirectedQuestionStatus(row[4]),
-        response_intervention_id=row[5],
-        reason=row[6],
-        created_at=datetime.fromisoformat(row[7]),
-        resolved_at=None if row[8] is None else datetime.fromisoformat(row[8]),
-      )
-      for row in rows
-    ]
+    return [_question(row) for row in rows]
+
+
+def _question(row: Sequence[Any]) -> DirectedQuestion:
+  return DirectedQuestion(
+    id=row[0],
+    debate_id=row[1],
+    moderator_intervention_id=row[2],
+    target_party=row[3],
+    status=DirectedQuestionStatus(row[4]),
+    response_intervention_id=row[5],
+    reason=row[6],
+    created_at=datetime.fromisoformat(row[7]),
+    resolved_at=None if row[8] is None else datetime.fromisoformat(row[8]),
+  )

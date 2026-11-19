@@ -33,14 +33,15 @@ class DebateRepository(Protocol):
     status: DebateStatus,
     *,
     reason: str | None = None,
-  ) -> None:
+  ) -> list[DirectedQuestion]:
     """Set the status and replace the reason (cleared when omitted).
 
     The move is checked atomically against the persisted status with
     `agora.debate.lifecycle`: an invalid one raises
     `InvalidStatusTransitionError` and changes nothing. A terminal
     status settles the debate's pending directed questions in the same
-    commit (`agora.debate.questions.TERMINAL_OUTCOMES`).
+    commit (`agora.debate.questions.TERMINAL_OUTCOMES`) and returns
+    exactly those (empty otherwise), for the caller to announce.
     """
     ...
 
@@ -79,9 +80,15 @@ class DirectedQuestionRepository(Protocol):
     ...
 
   async def answer(
-    self, question_id: int, response_intervention_id: str
+    self,
+    question_id: int,
+    response_intervention_id: str,
+    *,
+    debate_id: str,
+    speaker: str,
   ) -> DirectedQuestion | None:
-    """Mark a pending question answered; `None` when no longer pending."""
+    """Mark a pending question of `debate_id` addressed to `speaker`
+    answered; `None` (nothing marked) when no such question matches."""
     ...
 
   async def list_for_debate(self, debate_id: str) -> list[DirectedQuestion]: ...

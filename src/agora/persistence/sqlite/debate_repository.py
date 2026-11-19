@@ -31,6 +31,7 @@ from agora.debate.models import (
   InterventionKind,
   ModeratorMessageKind,
 )
+from agora.debate.questions import DirectedQuestion
 from agora.knowledge.models import Citation
 from agora.persistence.sqlite.question_repository import settle_pending
 
@@ -120,7 +121,7 @@ class SqliteDebateRepository:
     status: DebateStatus,
     *,
     reason: str | None = None,
-  ) -> None:
+  ) -> list[DirectedQuestion]:
     # The guard and the write are one statement: no concurrent writer can
     # slip an incompatible status in between.
     sources = sorted(s.value for s in sources_of(status))
@@ -131,17 +132,19 @@ class SqliteDebateRepository:
       (status.value, reason, debate_id, *sources),
     )
     changed = cursor.rowcount > 0
+    settled: list[DirectedQuestion] = []
     if changed:
       # A terminal status settles the pending directed questions in the
-      # same commit (see `agora.debate.questions`).
+      # same commit (see `agora.debate.questions`); the rows it settled
+      # are returned for the caller to announce.
       try:
-        await settle_pending(self._conn, debate_id, status)
+        settled = await settle_pending(self._conn, debate_id, status)
       except BaseException:
         await self._conn.rollback()
         raise
     await self._conn.commit()
     if changed:
-      return
+      return settled
     async with self._conn.execute(
       'SELECT status FROM debates WHERE id = ?', (debate_id,)
     ) as found:
