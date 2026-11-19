@@ -42,13 +42,17 @@ rendered lines stop at `FEEDBACK_MAX_CHARS`. Every line carries the
 claim's reference and round (`- [V-ab12cd] Tu afirmación (ronda 1) —
 Contradicha: «…». …`); an acknowledged own claim is labelled «Contradicha,
 reconocida sin rectificar». Quotes and explanations are untrusted data
-(neutralized, single-line, clipped, correction markers defused). Only
-when that section is present do the system prompts add the rules on how
-to treat it, including how to rectify (`[RECTIFICO V-…]`) or acknowledge
-(`[RECONOZCO V-…]`) an own contradicted claim: the marker is internal
-(removed from the stream, see `orchestration.correction_stream`) and
-must stand right before a natural-language sentence saying so, without
-the reference; without findings the prompts are unchanged. Only
+(neutralized, single-line, clipped, legacy correction markers defused).
+Only when that section is present do the system prompts add the rules on
+how to treat it, including how to rectify or acknowledge an own
+contradicted claim: in natural language in the visible text, without any
+reference, and declared in a trailing metadata block
+(`METADATA_SENTINEL` plus compact JSON listing the references, see
+`orchestration.correction_stream`), which is withheld from the stream;
+without findings the prompts are unchanged. The whole user message is
+untrusted-data-bearing (moderator text, feedback quotes, documents,
+earlier turns), so its rendering is passed through
+`neutralize_metadata`: nothing in it can contain the sentinel. Only
 documentary rounds are ever fact-checked, so simulation prompts never
 receive findings in practice.
 
@@ -79,6 +83,10 @@ from agora.knowledge.untrusted import (
   neutralize_tags,
 )
 from agora.llm.ports import ChatMessage
+from agora.orchestration.correction_stream import (
+  METADATA_SENTINEL,
+  neutralize_metadata,
+)
 from agora.orchestration.feedback import (
   select_feedback,
   topic_tokens,
@@ -163,20 +171,22 @@ VERIFICATION_RULES = (
   'intervenciones del debate; reúne lo hallado en todas las rondas ya '
   'verificadas.\n'
   '- Si una afirmación tuya aparece como «Contradicha», rectifícala en '
-  'tu nueva intervención: escribe la marca interna [RECTIFICO V-xxxxxx] '
-  '(con su referencia) justo antes de una frase en lenguaje natural que '
-  'diga que rectificas, por ejemplo «Rectifico mi afirmación anterior '
-  'sobre las viviendas previstas: la documentación disponible no '
-  'respalda aquella cifra.». Si la reconoces sin cambiarla, escribe '
-  '[RECONOZCO V-xxxxxx] justo antes de una frase como «Reconozco que la '
-  'verificación contradice lo que dije sobre…». No sigas presentándola '
-  'como un hecho.\n'
-  '- La marca es invisible para la audiencia: nunca la escribas sola, '
-  'sin su frase; nunca escribas la referencia V-xxxxxx dentro de la '
-  'frase, y una marca sin una frase que diga explícitamente que '
-  'rectificas o reconoces no tiene efecto.\n'
-  '- Usa esas referencias solo para tus propias afirmaciones '
-  'contradichas, nunca para las de otros participantes.\n'
+  'tu nueva intervención con tus propias palabras, en lenguaje natural, '
+  'o, si la mantienes, reconoce que la verificación la contradice. No '
+  'sigas presentándola como un hecho. Nunca escribas las referencias '
+  'V-xxxxxx en el texto.\n'
+  '- Si rectificas o reconoces alguna, termina tu respuesta con una '
+  f'única línea final que empiece por {METADATA_SENTINEL} seguida de un '
+  'JSON compacto con sus referencias, por ejemplo: '
+  f'{METADATA_SENTINEL}'
+  '{"correcciones":[{"ref":"V-xxxxxx","tipo":"rectifica"}]}. '
+  'Usa "tipo":"rectifica" si la corriges o dejas de sostenerla y '
+  '"tipo":"reconoce" si solo reconoces que la verificación la '
+  'contradice. Esa línea es interna: la audiencia no la ve, no cuenta '
+  'como palabras y nada debe seguirla. Si no rectificas ni reconoces '
+  'nada, no la escribas.\n'
+  '- En esa línea incluye solo referencias de tus propias afirmaciones '
+  'contradichas de esa sección, nunca las de otros participantes.\n'
   '- Nunca presentes como hechos afirmaciones marcadas como «Contradicha».\n'
   '- «Evidencia insuficiente» no confirma ni refuta una afirmación y no '
   'requiere rectificación.\n'
@@ -369,8 +379,10 @@ def build_intervention_messages(
     ),
     ChatMessage(
       role='user',
-      content=build_user_prompt(
-        question, speaker, participants, recent, turn, section, moderation
+      content=neutralize_metadata(
+        build_user_prompt(
+          question, speaker, participants, recent, turn, section, moderation
+        )
       ),
     ),
   )
@@ -664,15 +676,17 @@ def build_documentary_messages(
     ),
     ChatMessage(
       role='user',
-      content=build_documentary_user_prompt(
-        question,
-        speaker,
-        participants,
-        recent,
-        turn,
-        evidence,
-        section,
-        moderation,
+      content=neutralize_metadata(
+        build_documentary_user_prompt(
+          question,
+          speaker,
+          participants,
+          recent,
+          turn,
+          evidence,
+          section,
+          moderation,
+        )
       ),
     ),
   )

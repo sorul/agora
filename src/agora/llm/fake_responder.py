@@ -21,12 +21,15 @@ nothing and marks its claim `[sin verificar]`.
 
 When the prompt's «Verificación independiente» section lists open own
 contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
-Contradicha:` lines), the answer starts by rectifying them explicitly:
-one internal `[RECTIFICO V-xxxxxx]` marker per listed reference, right
-before a fixed natural-language rectification sentence («Rectifico: …»),
-so offline debates exercise the whole path (the speak node removes the
-markers from the stream and the sentence backs them). Prompts without
-such a line get exactly the output they got before. The fake
+Contradicha:` lines), the answer starts with a fixed natural-language
+correction sentence (`RECTIFICATION_SENTENCE`, deliberately worded
+without any rectifying lexicon: wording decides nothing) and ends, after
+the word limit is applied to the visible text, with the trailing
+metadata block declaring every listed reference as `rectifica` (see
+`orchestration.correction_stream`), so offline debates exercise the
+whole path (the speak node withholds the block from the stream and
+resolves the claims from it). Prompts without such a line get exactly
+the output they got before. The fake
 fact-checker never answers `contradicted`, so this only happens with
 scripted verdicts.
 
@@ -42,6 +45,11 @@ from decimal import Decimal
 
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES, FactCheckResponder
 from agora.llm.ports import LLMRequest
+from agora.orchestration.correction_stream import (
+  CorrectionMarker,
+  format_metadata,
+)
+from agora.verification.models import ClaimResolution
 
 _MENTION = re.compile(r'(?<![\w@])@([A-Z][A-Z0-9]{1,9})(?!\w)')
 _EVIDENCE_OPEN = '<documentos>'
@@ -58,9 +66,9 @@ _OWN_CONTRADICTED = re.compile(
   r'^- \[(V-[0-9a-f]{6,64})\] Tu afirmación \(ronda \d+\) — Contradicha:',
   re.M,
 )
-_RECTIFICATION = (
-  'Rectifico: la verificación independiente contradice una afirmación mía '
-  'anterior y no la mantengo.'
+RECTIFICATION_SENTENCE = (
+  'Vuelvo sobre algo que sostuve antes: la verificación independiente lo '
+  'contradice, así que dejo de sostenerlo.'
 )
 
 _OPENERS = (
@@ -128,12 +136,19 @@ class SpanishDebateResponder:
       body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
       sentences.append(f'{_HYPOTHETICAL} {body}' if offset == 0 else body)
     sentences.append(_CLOSERS[(seed // 11) % len(_CLOSERS)])
-    refs = _OWN_CONTRADICTED.findall(request.messages[-1].content)
+    refs = list(
+      dict.fromkeys(_OWN_CONTRADICTED.findall(request.messages[-1].content))
+    )
     if refs:
-      markers = ' '.join(f'[RECTIFICO {ref}]' for ref in dict.fromkeys(refs))
-      sentences.insert(0, f'{markers} {_RECTIFICATION}')
+      sentences.insert(0, RECTIFICATION_SENTENCE)
     words = ' '.join(sentences).split()
-    return ' '.join(words[: self._max_words(request)])
+    visible = ' '.join(words[: self._max_words(request)])
+    if not refs:
+      return visible
+    block = format_metadata(
+      [CorrectionMarker(ref, ClaimResolution.CORRECTED) for ref in refs]
+    )
+    return f'{visible}\n{block}'
 
   def _seed(self, request: LLMRequest) -> int:
     speaker = request.metadata.get('agent_id', '')

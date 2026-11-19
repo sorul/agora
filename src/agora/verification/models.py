@@ -99,12 +99,12 @@ class RoundVerificationStatus(StrEnum):
 class ClaimResolution(StrEnum):
   """What the responsible speaker did about a `contradicted` claim.
 
-  Only an explicit marker in a later intervention of that speaker, backed
-  by natural-language wording in the same sentence, changes it
-  (`[RECONOZCO V-…]` → `acknowledged`, `[RECTIFICO V-…]` → `corrected`;
-  see `orchestration.corrections`); silence never does, and `corrected`
-  is final. Claims with
-  any other verdict stay `open` and are never resolvable.
+  Only an explicit entry in the trailing correction metadata block of a
+  later intervention of that speaker changes it (`reconoce` →
+  `acknowledged`, `rectifica` → `corrected`; see
+  `orchestration.corrections`); silence never does, and `corrected` is
+  final. Claims with any other verdict stay `open` and are never
+  resolvable.
   """
 
   OPEN = 'open'

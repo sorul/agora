@@ -1,12 +1,13 @@
-"""Deterministic removal of correction markers from a streamed turn."""
+"""Deterministic removal of legacy correction markers from a streamed
+turn (they are recorded, but no longer resolve anything)."""
 
 import pytest
 
 from agora.orchestration.correction_stream import (
   MARKER_MAX_CHARS,
+  CorrectionMarker,
   CorrectionStream,
   MarkerFilter,
-  PositionedMarker,
 )
 from agora.verification.models import ClaimResolution
 
@@ -42,9 +43,7 @@ def test_a_marker_split_across_chunks_is_removed() -> None:
   visible = 'Texto previo. Rectifico mi afirmación anterior.'
   assert ''.join(tokens) == limited.text == visible
   assert not any('[' in t or 'V-' in t for t in tokens)
-  [marker] = limited.markers
-  assert (marker.ref, marker.resolution) == ('V-ab12cd', CORRECTED)
-  assert visible[marker.offset :].lstrip().startswith('Rectifico mi')
+  assert limited.legacy_markers == [CorrectionMarker('V-ab12cd', CORRECTED)]
 
 
 @pytest.mark.parametrize(
@@ -65,7 +64,7 @@ def test_only_well_formed_markers_and_one_space_are_removed(
   for chunks in ([text], by_char(text)):
     tokens, limited = stream(chunks)
     assert ''.join(tokens) == limited.text == visible
-    assert limited.markers
+    assert limited.legacy_markers
 
 
 @pytest.mark.parametrize(
@@ -90,7 +89,7 @@ def test_lookalikes_pass_through_unchanged(text: str) -> None:
   for chunks in ([text], by_char(text)):
     tokens, limited = stream(chunks)
     assert ''.join(tokens) == limited.text == text.strip()
-    assert limited.markers == []
+    assert limited.legacy_markers == []
 
 
 def test_the_buffer_is_bounded() -> None:
@@ -112,7 +111,7 @@ def test_the_word_limit_counts_visible_words_only() -> None:
 
   assert ''.join(tokens) == limited.text == 'uno dos tres'
   assert limited.truncated
-  assert limited.markers == [PositionedMarker('V-abcdef', CORRECTED, 0)]
+  assert limited.legacy_markers == [CorrectionMarker('V-abcdef', CORRECTED)]
 
 
 def test_markers_after_the_word_limit_are_dropped() -> None:
@@ -121,10 +120,10 @@ def test_markers_after_the_word_limit_are_dropped() -> None:
   )
 
   assert limited.text == 'uno dos'
-  assert limited.markers == []
+  assert limited.legacy_markers == []
 
 
-def test_marker_offsets_point_into_the_visible_text() -> None:
+def test_markers_are_recorded_in_order() -> None:
   text = (
     'Uno. [RECONOZCO V-abcdef] Reconozco algo. Dos. [RECTIFICO V-123456] X.'
   )
@@ -132,7 +131,7 @@ def test_marker_offsets_point_into_the_visible_text() -> None:
   _, limited = stream(by_char(text))
 
   assert limited.text == 'Uno. Reconozco algo. Dos. X.'
-  first, second = limited.markers
-  assert first == PositionedMarker('V-abcdef', ACKNOWLEDGED, 4)
-  assert second == PositionedMarker('V-123456', CORRECTED, 25)
-  assert limited.text[second.offset :].strip() == 'X.'
+  assert limited.legacy_markers == [
+    CorrectionMarker('V-abcdef', ACKNOWLEDGED),
+    CorrectionMarker('V-123456', CORRECTED),
+  ]

@@ -1,5 +1,6 @@
-"""Correction markers never reach the audience: the speak path filters
-them out of the stream (FakeLLM, SQLite under `tmp_path`)."""
+"""Correction metadata never reaches the audience: the speak path
+withholds the trailing metadata block and filters legacy inline markers
+out of the stream (FakeLLM, SQLite under `tmp_path`)."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -110,3 +111,59 @@ async def test_cancelling_mid_marker_discards_the_buffer(env: Env) -> None:
   [cancelled] = env.bus.of_type('intervention.cancelled')
   assert tokens_by_intervention(env) == {cancelled.intervention_id: 'Uno dos'}
   assert await SqliteDebateRepository(env.conn).list_interventions('d1') == []
+
+
+SENTINEL = '\u27e6METADATOS\u27e7'
+BLOCK = '{"correcciones":[{"ref":"V-abcdef","tipo":"rectifica"}]}'
+
+
+async def test_the_metadata_block_is_never_streamed_nor_persisted(
+  env: Env,
+) -> None:
+  await env.create(rounds=1, max_interventions_per_round=2)
+  turn = f'Vuelvo sobre aquel dato ⟦raro⟧.\n{SENTINEL}{BLOCK}'
+  # Three-character chunks split the sentinel across deltas.
+  llm = FakeLLM(responder=lambda request: turn, chunk_chars=3)
+  runner = env.runner(llm)
+
+  await runner.start('d1')
+  await runner.wait('d1')
+
+  stored = await SqliteDebateRepository(env.conn).list_interventions('d1')
+  streamed = tokens_by_intervention(env)
+  assert len(stored) == 2
+  for intervention in stored:
+    assert intervention.content == 'Vuelvo sobre aquel dato ⟦raro⟧.'
+    assert streamed[intervention.id] == intervention.content
+
+
+class HangingBlockLLM(FakeLLM):
+  """Streams a turn up to the middle of its metadata block, then hangs."""
+
+  def __init__(self) -> None:
+    super().__init__(responder=lambda request: '')
+    self.holding = asyncio.Event()
+
+  async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
+    self.requests.append(request)
+    yield TextDelta(text='Uno dos.\n⟦METADA')
+    yield TextDelta(text='TOS⟧{"correcciones":[{"ref":"V-ab')
+    self.holding.set()
+    await asyncio.Event().wait()
+    yield TextDelta(text='cdef","tipo":"rectifica"}]}')  # pragma: no cover
+
+
+async def test_cancelling_mid_block_creates_nothing(env: Env) -> None:
+  await env.create(rounds=1, max_interventions_per_round=2)
+  llm = HangingBlockLLM()
+  runner = env.runner(llm)
+
+  await runner.start('d1')
+  await asyncio.wait_for(llm.holding.wait(), 30)
+  assert await runner.pause('d1') is True
+
+  [cancelled] = env.bus.of_type('intervention.cancelled')
+  assert tokens_by_intervention(env) == {cancelled.intervention_id: 'Uno dos.'}
+  assert await SqliteDebateRepository(env.conn).list_interventions('d1') == []
+  assert env.bus.of_type('claim.resolved') == []
+  assert env.bus.of_type('correction.recorded') == []

@@ -1,27 +1,29 @@
 """Explicit corrections of contradicted claims (deterministic, no LLM).
 
-A spokesperson resolves an own contradicted claim with an internal
-marker, `[RECTIFICO V-xxxxxx]` (→ `corrected`) or `[RECONOZCO V-xxxxxx]`
-(→ `acknowledged`), written right before a natural-language sentence
-that says so. The speak path removes the markers from the stream (see
-`orchestration.correction_stream`), so the audience and the persisted
-`content` see only that sentence; the extracted markers, with their
-offsets in the visible text, drive `apply_corrections`.
+A spokesperson corrects an own contradicted claim in natural language in
+its visible text (a prompt rule; the wording is never machine-checked)
+and declares it in the trailing metadata block of its output (see
+`orchestration.correction_stream`): `tipo` `rectifica` → `corrected`,
+`reconoce` → `acknowledged`. The speak path withholds the block from the
+stream, so the audience and the persisted `content` see only the text.
 
-A marker counts only when the sentence it stands in (the visible text
-from the previous sentence end to the next one; a marker right at a
-boundary belongs to the following sentence) contains explicit wording,
-matched as whole words after case and accent folding:
+`parse_metadata` validates the raw block once the stream ended normally
+(a cancelled or abandoned generation is never parsed):
 
-- `corrected` needs rectifying wording (`RECTIFY_WORDING`: «rectifico»,
-  «corrijo», «me corrijo», «retiro», «me equivoqué», «no es correcto lo
-  que dije»…);
-- `acknowledged` accepts acknowledging wording (`ACKNOWLEDGE_WORDING`:
-  «reconozco», «admito», «acepto que»…) or rectifying wording (a
-  rectification also acknowledges).
+- the block, stripped, must be exactly one strict JSON object with the
+  single key `correcciones`, a list of at most `METADATA_MAX_ENTRIES`
+  entries; anything else (malformed or truncated JSON, trailing text,
+  code fences, another top-level shape or key, too many entries) gives
+  no corrections at all;
+- each entry must be an object with exactly the keys `ref` (a claim
+  reference, `V-` plus 6 to 64 hex digits, case-insensitive, normalized to
+  lowercase digits) and `tipo` (`rectifica` | `reconoce`, exact); an
+  invalid entry is skipped on its own (per-entry skip), the valid ones
+  still count;
+- duplicate entries count once, the strongest kind per reference wins.
 
-A marker without such wording is ignored and logged. Among the counted
-markers the strongest per reference wins. It then only applies to a
+Every rejection is logged; the visible text and the intervention are
+never affected. A requested correction then only applies to a
 `contradicted` claim of an earlier round of the same debate, whose
 verification is `completed` and whose `speaker_id` is the intervention's
 speaker; any other (unknown reference, another speaker's claim, an
@@ -29,10 +31,10 @@ speaker; any other (unknown reference, another speaker's claim, an
 Resolutions only move forward (`corrected` is final), the intervention is
 never edited and silence never resolves anything.
 
-The accepted markers are planned (`plan_corrections`) from the stored
-findings before the intervention is persisted. Each one is then written
-as an `intervention_corrections` row (the intervention, the claim, its
-reference and the kind) together with the claim's resolution
+The accepted corrections are planned (`plan_corrections`) from the
+stored findings before the intervention is persisted. Each one is then
+written as an `intervention_corrections` row (the intervention, the
+claim, its reference and the kind) together with the claim's resolution
 (`record_corrections`), in the same transaction as the intervention
 itself: the turn and its corrections are stored together or not at all.
 Only after that commit, and after `intervention.completed`, each moved
@@ -42,14 +44,16 @@ stored for the intervention is announced as `correction.recorded`, also
 when the resolution did not move (a repeated rectification), so live
 clients show it without a reload (`announce_corrections`).
 
-Interventions persisted before the markers were filtered still hold them
-in `content`; `parse_markers` reads that historical text (their claims
-were resolved back then and are left as they are).
+Legacy inline markers (`[RECTIFICO V-…]` / `[RECONOZCO V-…]`) in new
+output are removed from the text but resolve nothing. Interventions
+persisted before markers were filtered still hold them in `content`;
+`parse_markers` reads that historical text (their claims were resolved
+back then and are left as they are).
 """
 
+import json
 import logging
 import re
-import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -59,8 +63,9 @@ from agora.orchestration.correction_stream import (
   ACKNOWLEDGE_MARKER,
   CORRECT_MARKER,
   MARKER,
+  METADATA_KINDS,
+  METADATA_MAX_ENTRIES,
   CorrectionMarker,
-  PositionedMarker,
   marker_of,
 )
 from agora.orchestration.events import EventSink
@@ -76,50 +81,18 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
   'ACKNOWLEDGE_MARKER',
-  'ACKNOWLEDGE_WORDING',
   'CORRECT_MARKER',
-  'RECTIFY_WORDING',
   'CorrectionMarker',
   'PlannedCorrection',
   'announce_corrections',
   'parse_markers',
+  'parse_metadata',
   'plan_corrections',
   'record_corrections',
-  'select_corrections',
 ]
 
-# Folded (lowercase, no accents) phrases; spaces match any whitespace.
-RECTIFY_WORDING = (
-  'rectifico',
-  'rectificar',
-  'corrijo',
-  'corregir',
-  'retiro',
-  'me equivoque',
-  'me he equivocado',
-  'estaba equivocado',
-  'estaba equivocada',
-  'no es correcto lo que dije',
-  'no era correcto',
-  'no es cierto lo que dije',
-)
-ACKNOWLEDGE_WORDING = (
-  'reconozco',
-  'admito',
-  'acepto que',
-)
-
-
-def _lexicon(phrases: Sequence[str]) -> re.Pattern[str]:
-  body = '|'.join(
-    r'\s+'.join(re.escape(w) for w in phrase.split()) for phrase in phrases
-  )
-  return re.compile(rf'(?<!\w)(?:{body})(?!\w)')
-
-
-_RECTIFY = _lexicon(RECTIFY_WORDING)
-_ACKNOWLEDGE = _lexicon(ACKNOWLEDGE_WORDING)
-_SENTENCE_END = re.compile(r'[.!?…]+(?=\s|$)|\n')
+_REF = re.compile(r'[Vv]-([0-9a-fA-F]{6,64})')
+_ENTRY_KEYS = frozenset({'ref', 'tipo'})
 
 
 def parse_markers(text: str) -> list[CorrectionMarker]:
@@ -143,54 +116,53 @@ def _strongest(markers: Iterable[CorrectionMarker]) -> list[CorrectionMarker]:
   return [CorrectionMarker(ref, r) for ref, r in found.items()]
 
 
-def _fold(text: str) -> str:
-  decomposed = unicodedata.normalize('NFKD', text)
-  return ''.join(
-    c for c in decomposed if not unicodedata.combining(c)
-  ).casefold()
+def _reject(value: Any) -> Any:
+  raise ValueError(f'non-standard JSON constant {value}')
 
 
-def marker_sentence(content: str, offset: int) -> str:
-  """The visible sentence a marker at `offset` stands in."""
-  start = 0
-  for match in _SENTENCE_END.finditer(content[:offset]):
-    start = match.end()
-  end_match = _SENTENCE_END.search(content, offset)
-  end = len(content) if end_match is None else end_match.end()
-  return content[start:end].strip()
-
-
-def has_wording(sentence: str, resolution: ClaimResolution) -> bool:
-  folded = _fold(sentence)
-  if _RECTIFY.search(folded):
-    return True
-  return resolution is ClaimResolution.ACKNOWLEDGED and bool(
-    _ACKNOWLEDGE.search(folded)
-  )
-
-
-def select_corrections(
-  content: str, markers: Sequence[PositionedMarker]
-) -> list[CorrectionMarker]:
-  """The markers of a visible `content` backed by explicit wording, one
-  per reference (the strongest wins), in order of first appearance."""
-  backed: list[CorrectionMarker] = []
-  for marker in markers:
-    sentence = marker_sentence(content, marker.offset)
-    if has_wording(sentence, marker.resolution):
-      backed.append(CorrectionMarker(marker.ref, marker.resolution))
+def parse_metadata(block: str | None) -> list[CorrectionMarker]:
+  """The corrections a raw metadata block declares (see the module
+  docstring for the schema and the validation policy)."""
+  if block is None:
+    return []
+  try:
+    data = json.loads(block.strip(), parse_constant=_reject)
+  except ValueError:
+    logger.warning('Correction metadata ignored: not valid JSON')
+    return []
+  if not isinstance(data, dict) or set(data) != {'correcciones'}:
+    logger.warning('Correction metadata ignored: unexpected shape')
+    return []
+  entries = data['correcciones']
+  if not isinstance(entries, list) or len(entries) > METADATA_MAX_ENTRIES:
+    logger.warning('Correction metadata ignored: invalid entry list')
+    return []
+  markers: list[CorrectionMarker] = []
+  for position, entry in enumerate(entries):
+    marker = _entry(entry)
+    if marker is None:
+      logger.info('Correction metadata entry %d ignored: invalid', position)
     else:
-      logger.info(
-        'Correction marker for %s ignored: no explicit %s wording',
-        marker.ref,
-        marker.resolution.value,
-      )
-  return _strongest(backed)
+      markers.append(marker)
+  return _strongest(markers)
+
+
+def _entry(entry: object) -> CorrectionMarker | None:
+  if not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS:
+    return None
+  ref, kind = entry['ref'], entry['tipo']
+  if not isinstance(ref, str) or not isinstance(kind, str):
+    return None
+  match = _REF.fullmatch(ref)
+  resolution = METADATA_KINDS.get(kind)
+  if match is None or resolution is None:
+    return None
+  return CorrectionMarker(f'V-{match.group(1).lower()}', resolution)
 
 
 @dataclass(frozen=True)
 class PlannedCorrection:
-  """An accepted marker and the claim it resolves."""
+  """An accepted correction and the claim it resolves."""
 
   claim_id: str
   marker: CorrectionMarker
@@ -199,12 +171,12 @@ class PlannedCorrection:
 async def plan_corrections(
   repo: VerificationRepository,
   intervention: Intervention,
-  markers: Sequence[PositionedMarker],
+  requested: Sequence[CorrectionMarker],
 ) -> list[PlannedCorrection]:
-  """The corrections `intervention` makes (`markers`: those its stream
-  carried), validated against the stored findings. Read before the
-  intervention's transaction opens; nothing is written."""
-  corrections = select_corrections(intervention.content, markers)
+  """The corrections `intervention` makes (`requested`: those its
+  metadata block declared), validated against the stored findings. Read
+  before the intervention's transaction opens; nothing is written."""
+  corrections = _strongest(requested)
   if not corrections:
     return []
   candidates = await repo.list_feedback_candidates(
@@ -216,7 +188,8 @@ async def plan_corrections(
     claim = by_ref.get(marker.ref)
     if claim is None or claim.claim.speaker_id != intervention.speaker_id:
       logger.info(
-        'Debate %s: intervention %s marker for %s ignored',
+        'Debate %s: intervention %s correction of %s ignored (not an '
+        'own contradicted claim of an earlier verified round)',
         intervention.debate_id,
         intervention.id,
         marker.ref,

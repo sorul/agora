@@ -14,15 +14,20 @@ persisted. `live` is always updated right *after* the matching event is
 published (see `EventBus`), so a snapshot's cursor and live text agree.
 
 The word limit is enforced while streaming: a `CorrectionStream` first
-removes well-formed correction markers from the deltas, then a
-`WordLimiter` cuts the visible text, so no token beyond the last allowed
-visible word is ever published (markers never count as words), and the
-stream is closed as soon as the next word starts (the intervention is
-then marked `truncated`). Whatever the filter still buffers when the
-stream ends is flushed as text; a cancelled turn drops it with the rest
-of its partial text. The persisted content is exactly the published
-text. `max_tokens` keeps some headroom over the word limit so providers
-rarely cut a word in half.
+withholds the trailing correction metadata block and removes legacy
+inline markers from the deltas, then a `WordLimiter` cuts the visible
+text, so no token beyond the last allowed visible word is ever published
+(metadata never counts as words). The stream is closed as soon as the
+next word starts (the intervention is then marked `truncated`), unless
+the speaker has own contradicted claims it may still declare corrected:
+then the stream is read to its end, discarding the extra visible text,
+so a block sent after the limit is still captured, and `max_tokens`
+reserves room for that block (`metadata_token_allowance`). Whatever the
+filters still buffer when the visible text ends is flushed as text; a
+cancelled turn drops it with the rest of its partial text. The
+persisted content is exactly the published text. `max_tokens` keeps
+some headroom over the word limit so providers rarely cut a word in
+half.
 
 In documentary mode the speak node first retrieves evidence for the turn
 (see `orchestration.grounding`), renders it into the documentary prompt
@@ -43,11 +48,11 @@ never regenerated.
 Every later prompt carries the bounded, cumulative findings of all the
 earlier rounds whose verification completed (see
 `orchestration.feedback`); a round whose verification failed, was
-skipped or did not apply gives none. The `[RECTIFICO V-…]` /
-`[RECONOZCO V-…]` markers an intervention's stream carried (never shown
-nor persisted), each backed by explicit natural-language wording in its
-sentence, resolve the speaker's earlier contradicted claims (see
-`orchestration.corrections`): the intervention, its citations and those
+skipped or did not apply gives none. The corrections an intervention's
+metadata block declares (never shown nor persisted; parsed only when the
+stream was read to its end) resolve the speaker's earlier contradicted
+claims (see `orchestration.corrections`; the wording of the visible
+text decides nothing): the intervention, its citations and those
 corrections are written in one short transaction (`DebateContext.
 transactions`, opened after the stream ended), and announced only after
 it commits — `intervention.completed` first, then `claim.resolved` and
@@ -69,6 +74,7 @@ it (see `DebateRunner.moderate`).
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -103,12 +109,14 @@ from agora.orchestration.coordinator import (
   start_round,
 )
 from agora.orchestration.correction_stream import (
+  CorrectionMarker,
   CorrectionStream,
-  PositionedMarker,
+  metadata_token_allowance,
 )
 from agora.orchestration.corrections import (
   PlannedCorrection,
   announce_corrections,
+  parse_metadata,
   plan_corrections,
   record_corrections,
 )
@@ -131,6 +139,8 @@ from agora.orchestration.state import DebateGraphState
 from agora.personas.models import Participant
 from agora.verification.models import VerifiedClaim
 from agora.verification.ports import DocumentLookup
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -240,11 +250,11 @@ class DebateContext:
   async def persist_intervention(
     self,
     intervention: Intervention,
-    markers: Sequence[PositionedMarker],
+    requested: Sequence[CorrectionMarker] = (),
   ) -> None:
-    """Store the intervention and the corrections it makes (`markers`:
-    those its stream carried, already removed from it) in one
-    transaction, then announce them.
+    """Store the intervention and the corrections it makes
+    (`requested`: those its metadata block declared, already withheld
+    from it) in one transaction, then announce them.
 
     A cancellation that arrives while the commit is pending surfaces
     once it has settled (see `transaction`). If the turn was stored
@@ -252,9 +262,9 @@ class DebateContext:
     commit before the cancellation propagates, so a stored turn is
     never reported as cancelled nor its corrections left silent."""
     planned: list[PlannedCorrection] = []
-    if self.fact_check is not None and markers:
+    if self.fact_check is not None and requested:
       planned = await plan_corrections(
-        self.fact_check.verifications, intervention, markers
+        self.fact_check.verifications, intervention, requested
       )
     moved: list[str] = []
     try:
@@ -454,13 +464,22 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         feedback=feedback,
         moderation=moderation,
       )
+    # Own contradicted claims the turn may declare corrected: only then
+    # can a metadata block matter, so only then is it read past the word
+    # limit and given room in `max_tokens`.
+    correctable = sum(
+      1
+      for c in feedback
+      if c.contradicted and c.claim.speaker_id == speaker.party.id
+    )
     request = LLMRequest(
       messages=messages,
       model=speaker.spokesperson.model or ctx.default_model,
       max_tokens=max_tokens_for_words(
         config.max_words_per_intervention,
         ctx.words_to_tokens * ctx.max_tokens_headroom,
-      ),
+      )
+      + metadata_token_allowance(correctable),
       metadata={
         'debate_id': ctx.debate_id,
         'agent_id': speaker.party.id,
@@ -478,7 +497,10 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       intervention_id=live.intervention_id,
     )
     ctx.live = live
-    limiter = CorrectionStream(config.max_words_per_intervention)
+    limiter = CorrectionStream(
+      config.max_words_per_intervention,
+      collect_after_limit=correctable > 0,
+    )
 
     async def emit(text: str) -> None:
       if text:
@@ -491,18 +513,23 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         live.text += text
 
     events = ctx.llm.stream(request)
+    read_to_end = True
     try:
       async for event in events:
         if not isinstance(event, TextDelta):
           continue
         await emit(limiter.feed(event.text))
-        if limiter.truncated:
+        if limiter.done:
+          read_to_end = False
           break
     finally:
       await _close(events)
     if not limiter.truncated:
       await emit(limiter.finish())
     content = limiter.text
+    requested = _requested_corrections(
+      limiter, read_to_end, ctx.debate_id, live.intervention_id
+    )
     addressed_to = parse_mentions(
       content, coordinator.participants, speaker.party.id
     )
@@ -526,7 +553,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       truncated=limiter.truncated,
       **grounding,
     )
-    await ctx.persist_intervention(intervention, limiter.markers)
+    await ctx.persist_intervention(intervention, requested)
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),
@@ -630,6 +657,33 @@ async def publish_intervention(
     intervention_id=intervention.id,
   )
   await debates.set_intervention_event_seq(intervention.id, event.seq)
+
+
+def _requested_corrections(
+  stream: CorrectionStream,
+  read_to_end: bool,
+  debate_id: str,
+  intervention_id: str,
+) -> list[CorrectionMarker]:
+  """The corrections the turn's metadata block declares; none when the
+  stream was abandoned before its end (a partial block is never trusted).
+  Legacy inline markers were only removed from the text: logged."""
+  if stream.legacy_markers:
+    logger.info(
+      'Debate %s: intervention %s legacy correction markers ignored: %s',
+      debate_id,
+      intervention_id,
+      ', '.join(m.ref for m in stream.legacy_markers),
+    )
+  if not read_to_end:
+    if stream.metadata is not None:
+      logger.info(
+        'Debate %s: intervention %s metadata block ignored: stream abandoned',
+        debate_id,
+        intervention_id,
+      )
+    return []
+  return parse_metadata(stream.metadata)
 
 
 async def _close(events: AsyncIterator[StreamEvent]) -> None:

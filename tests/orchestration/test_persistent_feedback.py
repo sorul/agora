@@ -5,6 +5,9 @@ SQLite under `tmp_path`)."""
 import json
 import re
 from collections.abc import Callable
+from typing import Any
+
+import pytest
 
 from agora.api.queries import load_debate_detail
 from agora.api.schemas import DebateDetailOut, InterventionCorrectionOut
@@ -12,7 +15,10 @@ from agora.debate.models import DebateStatus
 from agora.llm.errors import LLMProviderError
 from agora.llm.fake import FakeLLM
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES
-from agora.llm.fake_responder import SpanishDebateResponder
+from agora.llm.fake_responder import (
+  RECTIFICATION_SENTENCE,
+  SpanishDebateResponder,
+)
 from agora.llm.ports import LLMRequest, LLMResponse
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.verification_repository import (
@@ -30,9 +36,12 @@ from tests.orchestration.test_round_fact_check import speaker_requests
 env = documentary.env
 
 _CLAIM_REF = re.compile(r'<afirmacion ref="(A\d+)"')
-_ANY_MARKER = re.compile(r'\[RECTIFICO V-[0-9a-f]+\]\s*')
 _ANY_RAW_MARKER = re.compile(r'\[\s*(RECTIFICO|RECONOZCO)', re.I)
-RECTIFICATION = 'Rectifico mi afirmación anterior: no la mantengo.'
+# The structured protocol's sentinel, spelled out so a regression in the
+# production constant is caught.
+SENTINEL = '\u27e6METADATOS\u27e7'
+# Deliberately free of any rectifying lexicon: wording decides nothing.
+RECTIFICATION = 'Vuelvo sobre lo que sostuve: el dato aquel no se aguanta.'
 _OWN_LINE = re.compile(
   r'^- \[(V-[0-9a-f]+)\] Tu afirmación \(ronda \d+\) — Contradicha', re.M
 )
@@ -47,15 +56,37 @@ Marker = Callable[[str], str]
 
 
 def silent(prompt: str) -> str:
-  """Never writes a correction marker."""
+  """Never corrects anything."""
   return ''
+
+
+def block(refs: list[str], tipo: str = 'rectifica') -> str:
+  """The trailing metadata block listing `refs` (empty without refs)."""
+  if not refs:
+    return ''
+  entries = [{'ref': ref, 'tipo': tipo} for ref in refs]
+  data = json.dumps({'correcciones': entries}, separators=(',', ':'))
+  return f'\n{SENTINEL}{data}'
+
+
+def rectify(prompt: str) -> str:
+  """Rectifies every listed own open contradiction (unusual wording)."""
+  refs = _OWN_LINE.findall(prompt)
+  return f'{RECTIFICATION}{block(refs)}' if refs else ''
+
+
+def own_text(debate_output: str) -> str:
+  """The fake responder's visible text without its own correction."""
+  visible = debate_output.partition(SENTINEL)[0]
+  return visible.replace(RECTIFICATION_SENTENCE, '').strip()
 
 
 class ScriptedLLM(FakeLLM):
   """Claims restate program A; verdicts are `contradicted` in the rounds
   of `contradict`, `insufficient_evidence` in those of `insufficient`, the
   fake fact-checker's otherwise. Debate turns are the
-  fake responder's without its own markers, prefixed by `mark(prompt)`.
+  fake responder's without its own correction, prefixed by the visible
+  part of `mark(prompt)` and followed by its metadata block, if any.
   Fact-check calls of the rounds in `failing` fail at the provider."""
 
   def __init__(
@@ -115,9 +146,13 @@ class ScriptedLLM(FakeLLM):
         )
       if purpose in FACT_CHECK_PURPOSES:
         return debate(request)
-      text = _ANY_MARKER.sub('', debate(request))
-      prefix = mark(request.messages[-1].content)
-      return f'{prefix} {text}' if prefix else text
+      text = own_text(debate(request))
+      visible, sentinel, data = mark(request.messages[-1].content).partition(
+        SENTINEL
+      )
+      visible = visible.strip()
+      out = f'{visible} {text}' if visible else text
+      return f'{out}\n{SENTINEL}{data}' if sentinel else out
 
     super().__init__(responder=respond)
 
@@ -175,11 +210,9 @@ async def test_an_uncorrected_contradiction_stays_in_later_prompts(
   assert env.bus.of_type('claim.resolved') == []
 
 
-async def test_an_explicit_rectification_resolves_the_claim(env: Env) -> None:
-  def rectify(prompt: str) -> str:
-    refs = _OWN_LINE.findall(prompt)
-    return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
-
+async def test_a_structured_rectification_resolves_the_claim(
+  env: Env,
+) -> None:
   await env.create(rounds=3)
   llm = ScriptedLLM(contradict={1}, mark=rectify)
 
@@ -230,7 +263,11 @@ async def test_an_explicit_rectification_resolves_the_claim(env: Env) -> None:
     assert finding.resolved_at is not None
   # Each claim is resolved once, after its intervention is announced.
   assert len(events) == len(env.bus.of_type('claim.resolved'))
-  # Streamed tokens equal the persisted content: no marker in either.
+  # Streamed tokens equal the persisted content: no metadata in either.
+  assert_streamed_is_persisted(env, interventions)
+
+
+def assert_streamed_is_persisted(env: Env, interventions: list[Any]) -> None:
   streamed: dict[str, str] = {}
   for token in env.bus.of_type('intervention.token'):
     key = token.intervention_id or ''
@@ -238,14 +275,15 @@ async def test_an_explicit_rectification_resolves_the_claim(env: Env) -> None:
   for intervention in interventions:
     assert streamed[intervention.id] == intervention.content
     assert not _ANY_RAW_MARKER.search(intervention.content)
+    assert SENTINEL not in intervention.content
+    assert 'correcciones' not in intervention.content
+    assert '\u27e6' not in intervention.content
 
 
 async def test_an_acknowledgement_keeps_the_claim_visible(env: Env) -> None:
   def acknowledge(prompt: str) -> str:
-    return ' '.join(
-      f'[ reconozco  v-{r[2:]} ] Reconozco que la verificación me contradice.'
-      for r in _OWN_LINE.findall(prompt)
-    )
+    refs = [f'v-{r[2:].upper()}' for r in _OWN_LINE.findall(prompt)]
+    return f'Tomo nota de ese reparo.{block(refs, "reconoce")}' if refs else ''
 
   await env.create(rounds=3)
   llm = ScriptedLLM(contradict={1}, mark=acknowledge)
@@ -267,10 +305,8 @@ async def test_every_recorded_correction_is_announced(env: Env) -> None:
   `claim.resolved`) but its row is still announced live."""
 
   def acknowledge(prompt: str) -> str:
-    return ' '.join(
-      f'[RECONOZCO {r}] Reconozco que la verificación me contradice.'
-      for r in _OWN_LINE.findall(prompt)
-    )
+    refs = _OWN_LINE.findall(prompt)
+    return f'Tomo nota de ese reparo.{block(refs, "reconoce")}' if refs else ''
 
   await env.create(rounds=3)
   llm = ScriptedLLM(contradict={1}, mark=acknowledge)
@@ -310,12 +346,12 @@ async def test_every_recorded_correction_is_announced(env: Env) -> None:
     )
 
 
-async def test_markers_for_others_or_unknown_claims_are_ignored(
+async def test_entries_for_others_or_unknown_claims_are_ignored(
   env: Env,
 ) -> None:
   def hijack(prompt: str) -> str:
     refs = [*_OTHER_LINE.findall(prompt), 'V-000000']
-    return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
+    return f'{RECTIFICATION}{block(refs)}'
 
   await env.create(rounds=2)
   llm = ScriptedLLM(contradict={1}, mark=hijack)
@@ -337,7 +373,7 @@ async def test_insufficient_evidence_is_never_a_resolvable_contradiction(
 ) -> None:
   def rectify_all(prompt: str) -> str:
     refs = _INSUFFICIENT_LINE.findall(prompt)
-    return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
+    return f'{RECTIFICATION}{block(refs)}' if refs else ''
 
   await env.create(rounds=2)
   llm = ScriptedLLM(
@@ -361,15 +397,18 @@ async def test_insufficient_evidence_is_never_a_resolvable_contradiction(
   assert env.bus.of_type('claim.resolved') == []
 
 
-async def test_a_marker_without_rectification_wording_resolves_nothing(
-  env: Env,
-) -> None:
-  def bare(prompt: str) -> str:
+async def test_a_legacy_inline_marker_resolves_nothing(env: Env) -> None:
+  """Even backed by explicit wording, an inline marker in new output is
+  only removed from the text: it no longer resolves anything."""
+
+  def legacy(prompt: str) -> str:
     refs = _OWN_LINE.findall(prompt)
-    return ' '.join(f'[RECTIFICO {ref}] Las cifras son otras.' for ref in refs)
+    return ' '.join(
+      f'[RECTIFICO {ref}] Rectifico mi afirmación anterior.' for ref in refs
+    )
 
   await env.create(rounds=3)
-  llm = ScriptedLLM(contradict={1}, mark=bare)
+  llm = ScriptedLLM(contradict={1}, mark=legacy)
 
   await env.run(llm, env.provider)
 
@@ -413,3 +452,105 @@ async def test_feedback_survives_a_restart_through_a_retry(env: Env) -> None:
     prompts = prompts_of(fresh, 3, item.claim.speaker_id)
     assert prompts
     assert all(item.ref in _OWN_LINE.findall(p) for p in prompts)
+
+
+@pytest.mark.parametrize(
+  'tail',
+  [
+    '{"correcciones":[{"ref":"REF","tipo":"rectifica"}',  # truncated
+    '{correcciones: [REF]}',  # not JSON
+    '{"correcciones":[{"ref":"REF","tipo":"rectifica"}],"x":1}',  # schema
+    '{"correcciones":[{"ref":"REF","tipo":"retira"}]}',  # unknown kind
+  ],
+)
+async def test_an_invalid_block_resolves_nothing_and_keeps_the_text(
+  env: Env, tail: str
+) -> None:
+  def broken(prompt: str) -> str:
+    refs = _OWN_LINE.findall(prompt)
+    if not refs:
+      return ''
+    return f'{RECTIFICATION}\n{SENTINEL}{tail.replace("REF", refs[0])}'
+
+  await env.create(rounds=2)
+  llm = ScriptedLLM(contradict={1}, mark=broken)
+
+  interventions = await env.run(llm, env.provider)
+
+  assert env.bus.of_type('claim.resolved') == []
+  assert await repo(env).list_corrections('d1') == []
+  for item in await contradicted(env, 1):
+    assert item.resolution is ClaimResolution.OPEN
+  corrected_turns = [i for i in interventions if RECTIFICATION in i.content]
+  assert corrected_turns
+  assert all(i.round_number == 2 for i in corrected_turns)
+  assert_streamed_is_persisted(env, interventions)
+
+
+async def test_duplicate_entries_resolve_a_claim_once(env: Env) -> None:
+  def twice(prompt: str) -> str:
+    refs = _OWN_LINE.findall(prompt)
+    return f'{RECTIFICATION}{block(refs * 2)}' if refs else ''
+
+  await env.create(rounds=2)
+  llm = ScriptedLLM(contradict={1}, mark=twice)
+
+  await env.run(llm, env.provider)
+
+  resolved = await contradicted(env, 1)
+  assert all(c.resolution is ClaimResolution.CORRECTED for c in resolved)
+  events = [e.payload['claim_id'] for e in env.bus.of_type('claim.resolved')]
+  assert sorted(events) == sorted(c.claim.id for c in resolved)
+  rows = await repo(env).list_corrections('d1')
+  pairs = [(r.intervention_id, r.claim_id) for r in rows]
+  assert len(pairs) == len(set(pairs))
+
+
+async def test_the_block_is_read_after_the_visible_word_limit(
+  env: Env,
+) -> None:
+  long_text = ' '.join(['palabra'] * 40)
+
+  def verbose(prompt: str) -> str:
+    refs = _OWN_LINE.findall(prompt)
+    return f'{long_text}{block(refs)}' if refs else ''
+
+  await env.create(rounds=2, max_words_per_intervention=20)
+  llm = ScriptedLLM(contradict={1}, mark=verbose)
+
+  interventions = await env.run(llm, env.provider)
+
+  resolved = await contradicted(env, 1)
+  assert all(c.resolution is ClaimResolution.CORRECTED for c in resolved)
+  by_id = {i.id: i for i in interventions}
+  for item in resolved:
+    author = by_id[item.resolved_by_intervention_id or '']
+    assert author.truncated is True
+    assert author.content == ' '.join(['palabra'] * 20)
+  assert_streamed_is_persisted(env, interventions)
+
+
+async def test_corrections_survive_a_restart_through_a_retry(env: Env) -> None:
+  await env.create(rounds=3)
+  llm = ScriptedLLM(contradict={1}, mark=rectify)
+  llm.failing = {2}
+  first = env.runner(llm, env.provider)
+  await first.start('d1')
+  await first.wait('d1')
+  debate = await SqliteDebateRepository(env.conn).get('d1')
+  assert debate is not None
+  assert debate.status is DebateStatus.AWAITING_VERIFICATION
+  rows_before = await repo(env).list_corrections('d1')
+  assert rows_before
+
+  # A new runner (as after a restart) with a fresh, silent client.
+  fresh = ScriptedLLM(contradict={1})
+  second = env.runner(fresh, env.provider)
+  await second.retry_verification('d1')
+  await second.wait('d1')
+
+  assert await repo(env).list_corrections('d1') == rows_before
+  for item in await contradicted(env, 1):
+    assert item.resolution is ClaimResolution.CORRECTED
+    for prompt in prompts_of(fresh, 3, item.claim.speaker_id):
+      assert f'- [{item.ref}]' not in prompt

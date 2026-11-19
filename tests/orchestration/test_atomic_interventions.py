@@ -24,9 +24,9 @@ from agora.verification.models import ClaimResolution, VerifiedClaim
 from tests.orchestration import test_persistent_feedback as feedback
 from tests.orchestration.test_documentary_debate import Env
 from tests.orchestration.test_persistent_feedback import (
-  _OWN_LINE,
   RECTIFICATION,
   ScriptedLLM,
+  rectify,
 )
 
 env = feedback.env
@@ -37,11 +37,6 @@ INSERT_CORRECTION = 'INSERT INTO intervention_corrections'
 
 class InjectedFault(Exception):
   """The fault a test injects into one SQL statement."""
-
-
-def rectify(prompt: str) -> str:
-  refs = _OWN_LINE.findall(prompt)
-  return ' '.join(f'[RECTIFICO {ref}] {RECTIFICATION}' for ref in refs)
 
 
 def rectifying_llm() -> ScriptedLLM:
