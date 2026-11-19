@@ -4,6 +4,7 @@ import type {
   DebateDefaults,
   DebateDetail,
   DebateStatus,
+  DirectedQuestion,
   DocumentOut,
   Intervention,
   Party,
@@ -426,5 +427,34 @@ export function cancelled(
     intervention_id: interventionId,
     seq,
     payload: { reason },
+  }
+}
+
+export function directedQuestion(
+  overrides: Partial<DirectedQuestion> = {},
+): DirectedQuestion {
+  return {
+    id: 1,
+    moderator_intervention_id: 'm-1',
+    target_party: 'p-beta',
+    status: 'pending',
+    response_intervention_id: null,
+    reason: null,
+    created_at: '2026-11-17T10:02:00Z',
+    resolved_at: null,
+    ...overrides,
+  }
+}
+
+export function questionUpdated(
+  seq: number,
+  value: DirectedQuestion,
+): ServerEvent {
+  return {
+    type: 'question.updated',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: value,
   }
 }

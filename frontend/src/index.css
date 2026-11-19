@@ -880,6 +880,26 @@ select {
   white-space: pre-wrap;
 }
 
+/* Phase 4.1: outcome of a directed question; the text carries it. */
+.question-status {
+  margin: 0.4rem 0 0;
+  font-size: 0.9rem;
+}
+
+.question-status-label {
+  font-weight: 600;
+}
+
+.question-status-cancelled,
+.question-status-unanswerable {
+  color: var(--muted);
+}
+
+.pending-questions {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+}
+
 .topic-divider {
   display: flex;
   align-items: center;

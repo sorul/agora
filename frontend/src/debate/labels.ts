@@ -4,6 +4,7 @@ import type {
   ClaimKind,
   ClaimResolution,
   DebateStatus,
+  DirectedQuestionStatus,
   DocumentFormat,
   DocumentStatus,
   EvidenceRelation,
@@ -324,3 +325,22 @@ export function resumeHint(
     : 'Puedes reanudarlo con «Reanudar»: continuará desde la última ' +
         'intervención guardada.'
 }
+
+// Status line of a directed moderator question.
+export const QUESTION_STATUS_LABELS: Record<DirectedQuestionStatus, string> = {
+  pending: 'Pendiente de respuesta',
+  answered: 'Respondida',
+  cancelled: 'Cancelada',
+  unanswerable: 'Sin respuesta posible con los límites actuales del debate',
+}
+
+// Why a directed question was cancelled; unknown reasons get the generic
+// `QUESTION_REASON_UNKNOWN`.
+export const QUESTION_REASON_LABELS: Record<string, string> = {
+  debate_stopped: 'el debate se detuvo',
+  debate_failed: 'el debate falló',
+  no_turns_left: 'no quedaban turnos',
+}
+
+export const QUESTION_REASON_UNKNOWN = 'sin motivo indicado'
+

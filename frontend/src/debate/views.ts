@@ -26,6 +26,11 @@ import {
   mentionTargets,
 } from '../ui/richText.ts'
 import type { DebateState } from './debateReducer.ts'
+import {
+  type QuestionStatusView,
+  questionFor,
+  questionStatusView,
+} from './questions.ts'
 
 export interface InterventionView {
   role: 'party'
@@ -72,6 +77,8 @@ export interface ModeratorMessageView {
   recipient: PartyView | null
   // Party intervention the message is about.
   refersTo: string | null
+  // Outcome of a message addressed to one party; `null` otherwise.
+  question: QuestionStatusView | null
 }
 
 export interface TopicChangeView {
@@ -134,6 +141,7 @@ export function interventionViews(state: DebateState): TranscriptView[] {
                 color: recipient?.color ?? NEUTRAL_PARTY_COLOR,
               },
         refersTo: i.refers_to_intervention_id ?? null,
+        question: questionView(state, i.id),
       }
     }
     const party = byId.get(i.speaker_id)
@@ -189,6 +197,14 @@ export function interventionViews(state: DebateState): TranscriptView[] {
 }
 
 // The party streaming right now, if any.
+function questionView(
+  state: DebateState,
+  moderatorInterventionId: string,
+): QuestionStatusView | null {
+  const question = questionFor(state.directedQuestions, moderatorInterventionId)
+  return question === null ? null : questionStatusView(question)
+}
+
 export function speakingParty(state: DebateState): PartyView | null {
   const [live] = Object.values(state.live).sort(
     (a, b) => a.sequence - b.sequence,

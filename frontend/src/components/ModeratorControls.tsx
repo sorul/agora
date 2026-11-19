@@ -36,6 +36,8 @@ interface ModeratorControlsProps {
   onMessage: (payload: ModeratorMessagePayload) => string | null
   onChangeTopic: (topic: string) => string | null
   onSetBudget: (maxCostEur: number) => string | null
+  // Directed questions still waiting for their answer.
+  pendingQuestions?: number
 }
 
 const TEXT_MAX_LENGTH = 2000
@@ -96,6 +98,7 @@ export function ModeratorControls({
   onMessage,
   onChangeTopic,
   onSetBudget,
+  pendingQuestions = 0,
 }: ModeratorControlsProps) {
   return (
     <section className="moderator-controls" aria-label="Controles del moderador">
@@ -110,6 +113,11 @@ export function ModeratorControls({
       <p className="command-feedback" role="status">
         {feedback(pending, lastCommand)}
       </p>
+      {pendingQuestions > 0 && (
+        <p className="pending-questions">
+          {`Preguntas pendientes: ${pendingQuestions}`}
+        </p>
+      )}
       <MessageForm
         enabled={availability.message}
         pending={pending.message}

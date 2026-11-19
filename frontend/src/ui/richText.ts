@@ -1,6 +1,7 @@
 // Splits intervention text into plain text, `@HANDLE` mentions of the
 // debate participants, the `[sin verificar]` / `[hipotético]` labels and
-// the `[RECTIFICO V-…]` / `[RECONOZCO V-…]` resolution markers.
+// the `[RECTIFICO V-…]` / `[RECONOZCO V-…]` resolution markers, plus bare
+// `V-…` finding references left in historical content.
 
 import type { Party } from '../api/types.ts'
 
@@ -22,12 +23,16 @@ export type ContentToken =
       resolution: 'corrected' | 'acknowledged'
       ref: string
     }
+  // A bare finding reference; `ref` is normalized like above.
+  | { kind: 'findingRef'; text: string; ref: string }
 
 const LABELS = /(\[sin verificar\]|\[hipotético\])/i
 // Mirrors `orchestration/corrections.py` (case-insensitive, spaces
 // tolerated inside the brackets).
 const RESOLUTION_MARKER =
   /\[\s*(RECTIFICO|RECONOZCO)\s+V\s*-\s*([0-9a-f]{6,64})\s*\]/gi
+// A whole `V-<hex>` token, not part of a word.
+const FINDING_REF = /(?<![\p{L}\p{N}_-])V-([0-9a-f]{6,64})(?![\p{L}\p{N}_-])/giu
 // Mirrors the backend: a case-sensitive whole token, not part of a word
 // or of an e-mail address.
 const MENTION = /(?<![\p{L}\p{N}_@])@([A-Z][A-Z0-9]{1,9})(?![\p{L}\p{N}_])/gu
@@ -74,6 +79,24 @@ function tokenizeMentions(
   pushText(tokens, text.slice(cursor))
 }
 
+function tokenizeRefs(
+  tokens: ContentToken[],
+  text: string,
+  targets: Map<string, MentionTarget>,
+) {
+  let cursor = 0
+  for (const match of text.matchAll(FINDING_REF)) {
+    tokenizeMentions(tokens, text.slice(cursor, match.index), targets)
+    tokens.push({
+      kind: 'findingRef',
+      text: match[0],
+      ref: `V-${match[1].toLowerCase()}`,
+    })
+    cursor = match.index + match[0].length
+  }
+  tokenizeMentions(tokens, text.slice(cursor), targets)
+}
+
 function tokenizeMarkers(
   tokens: ContentToken[],
   text: string,
@@ -81,7 +104,7 @@ function tokenizeMarkers(
 ) {
   let cursor = 0
   for (const match of text.matchAll(RESOLUTION_MARKER)) {
-    tokenizeMentions(tokens, text.slice(cursor, match.index), targets)
+    tokenizeRefs(tokens, text.slice(cursor, match.index), targets)
     tokens.push({
       kind: 'resolution',
       text: match[0],
@@ -91,7 +114,7 @@ function tokenizeMarkers(
     })
     cursor = match.index + match[0].length
   }
-  tokenizeMentions(tokens, text.slice(cursor), targets)
+  tokenizeRefs(tokens, text.slice(cursor), targets)
 }
 
 export function tokenizeContent(

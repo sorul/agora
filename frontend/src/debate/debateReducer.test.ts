@@ -19,7 +19,10 @@ import {
   rejected,
   budgetUpdated,
   cancelled,
+  directedQuestion,
+  questionUpdated,
 } from '../test/fixtures.ts'
+import type { DirectedQuestion } from '../api/types.ts'
 import {
   type DebateState,
   debateReducer,
@@ -836,6 +839,8 @@ describe('debateReducer moderator rows and topics', () => {
         messageKind: 'challenge',
         recipient: { name: 'Partido Beta', acronym: 'PBE', color: '#B3261E' },
         refersTo: 'i-1',
+        // No directed question stored for it yet.
+        question: null,
       },
     ])
   })
@@ -976,5 +981,91 @@ describe('debateReducer corrections', () => {
     ])
 
     expect(interventionViews(state)[0]).toMatchObject({ corrections: [] })
+  })
+
+  describe('directed questions', () => {
+    it('loads them from the snapshot, ordered and unique by id', () => {
+      const state = apply([
+        snapshot(1, {
+          directed_questions: [
+            directedQuestion({ id: 3, created_at: '2026-11-17T10:05:00Z' }),
+            directedQuestion({ id: 1, created_at: '2026-11-17T10:02:00Z' }),
+            directedQuestion({ id: 2, created_at: '2026-11-17T10:02:00Z' }),
+            directedQuestion({ id: 1, status: 'answered' }),
+          ],
+        }),
+      ])
+
+      expect(state.directedQuestions.map((q) => q.id)).toEqual([1, 2, 3])
+      expect(state.directedQuestions[0].status).toBe('pending')
+    })
+
+    it('starts empty for servers without directed questions', () => {
+      expect(apply([snapshot(1)]).directedQuestions).toEqual([])
+    })
+
+    it('upserts question.updated by id', () => {
+      const created = apply([
+        snapshot(1),
+        questionUpdated(2, directedQuestion({ id: 5 })),
+      ])
+      expect(created.directedQuestions).toEqual([directedQuestion({ id: 5 })])
+
+      const answered = directedQuestion({
+        id: 5,
+        status: 'answered',
+        response_intervention_id: 'i-7',
+        resolved_at: '2026-11-17T10:09:00Z',
+      })
+      const state = apply(
+        [
+          questionUpdated(
+            3,
+            directedQuestion({ id: 4, created_at: '2026-11-17T10:00:00Z' }),
+          ),
+          questionUpdated(4, answered),
+        ],
+        created,
+      )
+      expect(state.directedQuestions.map((q) => q.id)).toEqual([4, 5])
+      expect(state.directedQuestions[1]).toEqual(answered)
+      // A replay already reflected by the cursor changes nothing.
+      expect(apply([questionUpdated(4, directedQuestion({ id: 5 }))], state))
+        .toBe(state)
+    })
+
+    it('replaces the questions on a later snapshot', () => {
+      const stopped = directedQuestion({
+        id: 5,
+        status: 'cancelled',
+        reason: 'debate_stopped',
+      })
+      const live = apply([
+        snapshot(1),
+        questionUpdated(2, directedQuestion({ id: 5 })),
+      ])
+      const state = apply(
+        [
+          snapshot(3, {
+            directed_questions: [
+              stopped,
+            ],
+          }),
+        ],
+        live,
+      )
+      expect(state.directedQuestions).toEqual([
+        stopped,
+      ])
+    })
+
+    it('keeps a question with an unknown status without failing', () => {
+      const odd = {
+        ...directedQuestion({ id: 8 }),
+        status: 'archived',
+      } as unknown as DirectedQuestion
+      const state = apply([snapshot(1), questionUpdated(2, odd)])
+      expect(state.directedQuestions).toEqual([odd])
+    })
   })
 })

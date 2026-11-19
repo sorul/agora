@@ -7,6 +7,7 @@ import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { ModeratorControls } from '../components/ModeratorControls.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
+import { pendingQuestionCount } from '../debate/questions.ts'
 import {
   isTerminal,
   moderatorAvailability,
@@ -154,6 +155,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
               onMessage={sendModeratorMessage}
               onChangeTopic={changeTopic}
               onSetBudget={setBudget}
+              pendingQuestions={pendingQuestionCount(state.directedQuestions)}
             />
           )}
           {state.verifications.length > 0 && (

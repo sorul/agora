@@ -192,6 +192,30 @@ export interface DebateDetail {
   current_topic?: string | null
   // Moderator budget changes, oldest first.
   budget_changes?: BudgetChange[]
+  // Directed moderator questions, oldest first. Absent before Phase 4.1.
+  directed_questions?: DirectedQuestion[]
+}
+
+export type DirectedQuestionStatus =
+  | 'pending'
+  | 'answered'
+  | 'cancelled'
+  | 'unanswerable'
+
+// One moderator message addressed to one party, with its outcome. Same
+// shape as the `question.updated` event payload.
+export interface DirectedQuestion {
+  id: number
+  moderator_intervention_id: string
+  target_party: string
+  status: DirectedQuestionStatus
+  // The answering turn, once `answered`.
+  response_intervention_id: string | null
+  // `debate_stopped` | `debate_failed` | `no_turns_left` for terminal
+  // outcomes; other values may appear.
+  reason: string | null
+  created_at: string
+  resolved_at: string | null
 }
 
 // One accepted `set_budget`.

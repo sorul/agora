@@ -1,5 +1,6 @@
 import type { ModeratorMessageKind } from '../api/types.ts'
 import { MESSAGE_KIND_LABELS } from '../debate/labels.ts'
+import type { QuestionStatusView } from '../debate/questions.ts'
 import { type PartyView, interventionAnchor } from '../debate/views.ts'
 import { NEUTRAL_PARTY_COLOR, partyColorVars } from '../ui/partyColor.ts'
 
@@ -11,6 +12,8 @@ interface ModeratorMessageCardProps {
   // `null` when addressed to every party.
   recipient: PartyView | null
   refersTo: string | null
+  // Outcome of a message addressed to one party.
+  question?: QuestionStatusView | null
 }
 
 // Neutral style, never a party color except on the recipient chip, which
@@ -22,6 +25,7 @@ export function ModeratorMessageCard({
   messageKind,
   recipient,
   refersTo,
+  question = null,
 }: ModeratorMessageCardProps) {
   return (
     <article id={anchorId} className="moderator-message">
@@ -45,7 +49,26 @@ export function ModeratorMessageCard({
           </a>
         </p>
       )}
+      {question !== null && <QuestionStatusLine question={question} />}
     </article>
+  )
+}
+
+// Text carries the status; the class only adds emphasis.
+function QuestionStatusLine({ question }: { question: QuestionStatusView }) {
+  return (
+    <p className={`question-status question-status-${question.status}`}>
+      <span className="question-status-label">{question.label}</span>
+      {question.detail !== null && `: ${question.detail}`}
+      {question.responseId !== null && (
+        <>
+          {' · '}
+          <a href={`#${interventionAnchor(question.responseId)}`}>
+            Ver respuesta
+          </a>
+        </>
+      )}
+    </p>
   )
 }
 

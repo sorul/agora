@@ -29,11 +29,16 @@
 //   same intervention and claim is never added twice.
 // - `cost.updated` replaces the figures but keeps `max_budget_cap_eur`,
 //   which only snapshots carry.
+// - Directed questions come from the snapshot (which replaces them) and
+//   `question.updated` replaces the entry with the same id; they stay
+//   unique by id, ordered by `created_at` then id. Unknown statuses are
+//   kept as received (the views decide what to show).
 
 import type {
   BudgetChange,
   Costs,
   Debate,
+  DirectedQuestion,
   Intervention,
   InterventionCorrection,
   Party,
@@ -78,6 +83,8 @@ export interface DebateState {
   budgetChanges: BudgetChange[]
   // Latest topic change, else the question; `null` before the snapshot.
   currentTopic: string | null
+  // Oldest first, unique by id.
+  directedQuestions: DirectedQuestion[]
 }
 
 export interface CommandOutcome {
@@ -111,6 +118,7 @@ export const initialDebateState: DebateState = {
   lastCommand: null,
   budgetChanges: [],
   currentTopic: null,
+  directedQuestions: [],
 }
 
 export function debateReducer(
@@ -213,6 +221,7 @@ function fromSnapshot(
     verifications: sortVerifications(payload.verifications ?? []),
     budgetChanges: payload.budget_changes ?? [],
     currentTopic: payload.current_topic ?? payload.debate.question,
+    directedQuestions: sortQuestions(payload.directed_questions ?? []),
   }
 }
 
@@ -388,6 +397,16 @@ function applyLive(
         ? state
         : { ...state, interventions }
     }
+    case 'question.updated': {
+      const value = event.payload
+      return {
+        ...state,
+        directedQuestions: sortQuestions([
+          ...state.directedQuestions.filter((q) => q.id !== value.id),
+          value,
+        ]),
+      }
+    }
     case 'budget.updated': {
       const value = event.payload
       const change: BudgetChange = {
@@ -478,4 +497,15 @@ function sortInterventions(values: Intervention[]): Intervention[] {
 
 function sortVerifications(values: RoundVerification[]): RoundVerification[] {
   return [...values].sort((a, b) => a.round_number - b.round_number)
+}
+
+// Unique by id (the first one wins), by creation time then id.
+function sortQuestions(values: DirectedQuestion[]): DirectedQuestion[] {
+  const unique = new Map<number, DirectedQuestion>()
+  for (const value of values) {
+    if (!unique.has(value.id)) unique.set(value.id, value)
+  }
+  return [...unique.values()].sort(
+    (a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id,
+  )
 }

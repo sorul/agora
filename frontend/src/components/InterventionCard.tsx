@@ -56,7 +56,8 @@ const NO_REFS = new Map<string, string>()
 const NO_CORRECTIONS: CorrectionView[] = []
 
 // Mentions keep their `@HANDLE` text; labels keep their own text too.
-// Resolution markers become chips; the raw marker stays in `title`.
+// Resolution markers become chips; the raw marker stays in `title`. Bare
+// finding refs become the finding's label (a link when it is known).
 function renderContent(
   content: string,
   targets: Map<string, MentionTarget>,
@@ -94,6 +95,23 @@ function renderContent(
             href={`#${findingAnchor(claimId)}`}
           >
             {label}
+          </a>
+        )
+      }
+      case 'findingRef': {
+        // Same label as the finding in the verification panel.
+        const claimId = refs.get(token.ref)
+        return claimId === undefined ? (
+          <span key={index} className="finding-ref">
+            {token.ref}
+          </span>
+        ) : (
+          <a
+            key={index}
+            className="finding-ref"
+            href={`#${findingAnchor(claimId)}`}
+          >
+            {token.ref}
           </a>
         )
       }

@@ -7,6 +7,7 @@ import type {
   Costs,
   DebateDetail,
   DebateStatus,
+  DirectedQuestion,
   Intervention,
   InterventionKind,
   ModeratorMessageKind,
@@ -120,6 +121,13 @@ export type CorrectionRecordedEvent = Envelope<
   }
 >
 
+// A directed moderator question was stored or changed status; clients
+// replace the entry by `id`. Also present in later snapshots.
+export type QuestionUpdatedEvent = Envelope<
+  'question.updated',
+  DirectedQuestion
+>
+
 // Replies to one client carry `seq: null`: they are not bus events.
 interface ReplyEnvelope<Type extends string, Payload> {
   type: Type
@@ -171,6 +179,7 @@ export type ServerEvent =
   | BudgetUpdatedEvent
   | ClaimResolvedEvent
   | CorrectionRecordedEvent
+  | QuestionUpdatedEvent
   | CommandAcceptedEvent
   | CommandRejectedEvent
   | ErrorEvent
@@ -236,6 +245,7 @@ const SERVER_EVENT_TYPES = new Set<string>([
   'budget.updated',
   'claim.resolved',
   'correction.recorded',
+  'question.updated',
   'command.accepted',
   'command.rejected',
   'error',
