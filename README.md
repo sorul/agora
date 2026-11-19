@@ -41,7 +41,10 @@ cd frontend && npm install
 
 ## Run
 
-Two terminals, from the repository root:
+From the repository root, `make dev` starts the backend and the frontend
+in one terminal (Ctrl+C stops both); `make help` lists the other
+commands (`install`, `back`, `front`, `test`, `check`). Equivalent manual
+commands, in two terminals:
 
 ```bash
 # 1. Backend on http://127.0.0.1:8000 (fake LLM, visible streaming)
@@ -217,8 +220,11 @@ AGORA_RUN_MODEL_TESTS=1 AGORA_TEST_MODELS_DIR=<cache-dir> \
 
 Settings come from `AGORA_*` environment variables or a local `.env`
 (never committed). Use `AGORA_LLM_BACKEND=litellm` plus a provider key
-(e.g. `OPENAI_API_KEY`) only when you intend real, paid calls; every call
-is budget-guarded per debate. Start from the template:
+(e.g. `OPENAI_API_KEY`, `GEMINI_API_KEY`) only when you intend real, paid
+calls; every call is budget-guarded per debate. Provider keys are read by
+litellm from the process environment, which Agora's settings do not fill
+from `.env`: `make dev` / `make back` export `.env` for you; when starting
+uvicorn by hand, run `set -a; source .env; set +a` first. Start from the template:
 `cp .env.example .env`.
 
 Phase 2 and 2.1 settings (all optional):
