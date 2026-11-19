@@ -17,6 +17,7 @@ import {
   errorEvent,
   finding,
   intervention,
+  models,
   rejected,
   accepted,
   budgetUpdated,
@@ -75,6 +76,48 @@ describe('DebateContainer', () => {
       { type: 'start', expected_status: 'created' },
     ])
     expect(socket.sent).toHaveLength(1)
+  })
+
+  it('names the debate model from the catalog', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify(models))),
+    )
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    const base = detail().debate
+    socket.receive(
+      snapshot(0, {
+        debate: {
+          ...base,
+          status: 'running',
+          config: { ...base.config, model: 'gemini/gemini-flash-latest' },
+        },
+      }),
+    )
+
+    expect(
+      await screen.findByText('Gemini Flash (recomendado)'),
+    ).toBeDefined()
+  })
+
+  it('falls back to the model id when the catalog is unavailable', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    const base = detail().debate
+    socket.receive(
+      snapshot(0, {
+        debate: {
+          ...base,
+          status: 'running',
+          config: { ...base.config, model: 'gemini/old-model' },
+        },
+      }),
+    )
+
+    expect(screen.getByText('gemini/old-model')).toBeDefined()
   })
 
   it('does not start a debate that is already running', () => {

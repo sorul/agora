@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
-import { debateDefaults, parties } from './test/fixtures.ts'
+import { debateDefaults, models, parties } from './test/fixtures.ts'
 
 beforeEach(() => {
   // The setup view loads the catalog; keep it pending for these checks.
@@ -29,7 +29,13 @@ describe('App', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) =>
-        Response.json(url === '/api/parties' ? parties : debateDefaults),
+        Response.json(
+          url === '/api/parties'
+            ? parties
+            : url === '/api/models'
+              ? models
+              : debateDefaults,
+        ),
       ),
     )
     render(<App />)

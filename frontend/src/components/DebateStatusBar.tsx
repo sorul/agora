@@ -22,6 +22,8 @@ interface DebateStatusBarProps {
   currentTopic?: string | null
   // The party streaming right now.
   speaking?: PartyView | null
+  // Label (or id) of the model every speaker uses.
+  model?: string | null
 }
 
 // Statuses whose outcome is always explained to the moderator.
@@ -53,6 +55,7 @@ export function DebateStatusBar({
   participants = [],
   currentTopic = null,
   speaking = null,
+  model = null,
 }: DebateStatusBarProps) {
   // `pausing` carries the pause reason; its own explanation says more.
   const explanation = !EXPLAINED.includes(status)
@@ -82,6 +85,12 @@ export function DebateStatusBar({
           <div>
             <dt>Presupuesto restante</dt>
             <dd>{formatEur(costs.remaining_eur)}</dd>
+          </div>
+        )}
+        {model !== null && (
+          <div>
+            <dt>Modelo</dt>
+            <dd>{model}</dd>
           </div>
         )}
         {speaking !== null && (

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { models } from '../test/fixtures.ts'
 import {
   ApiError,
+  createDebate,
   deleteDocument,
+  fetchModels,
   getChunk,
   listDocuments,
   reindexDocument,
@@ -194,5 +197,36 @@ describe('document metadata client', () => {
     expect(error.messages).toContain(
       'Fecha no válida: usa el formato AAAA-MM-DD.',
     )
+  })
+})
+
+describe('models client', () => {
+  it('lists the models a debate may choose', async () => {
+    const fetchMock = stubFetch(() => json(200, models))
+
+    await expect(fetchModels()).resolves.toEqual(models)
+    expect(fetchMock).toHaveBeenCalledWith('/api/models', undefined)
+  })
+
+  it('maps nested config errors to a dotted field', async () => {
+    stubFetch(() =>
+      json(422, {
+        detail: [
+          {
+            loc: ['body', 'config', 'model'],
+            msg: 'El modelo seleccionado no está disponible.',
+            type: 'value_error',
+          },
+        ],
+      }),
+    )
+
+    const error = await rejection(
+      createDebate({ question: '¿P?', party_ids: [], config: {} }),
+    )
+
+    expect(error.fieldErrors).toEqual({
+      'config.model': 'El modelo seleccionado no está disponible.',
+    })
   })
 })

@@ -89,6 +89,22 @@ export interface DebateConfig {
   memory_recent_interventions: number
   // Independent per-round fact-check; only applies to documentary mode.
   fact_check_enabled: boolean
+  // Catalog id of the model every speaker uses; absent on older servers.
+  model?: string | null
+}
+
+// A model a new debate may choose (`GET /api/models`). Prices are EUR
+// per 1000 tokens as decimal strings, `null` when unknown.
+export interface ModelProfile {
+  id: string
+  label: string
+  reasoning: boolean
+  min_words: number
+  max_words: number
+  default_words: number
+  price_in_eur_per_1k: string | null
+  price_out_eur_per_1k: string | null
+  default: boolean
 }
 
 // `GET /api/debates/defaults` also lists the selectable modes.
@@ -97,6 +113,8 @@ export interface DebateDefaults extends DebateConfig {
   // Server cap on any budget (`AGORA_MAX_BUDGET_EUR`); absent on older
   // servers.
   max_budget_cap_eur?: string | null
+  // Default model id; its profile sets `max_words_per_intervention`.
+  model?: string | null
 }
 
 export interface DebateConfigInput {
@@ -106,6 +124,7 @@ export interface DebateConfigInput {
   max_cost_eur?: string
   grounding_mode?: GroundingMode
   fact_check_enabled?: boolean
+  model?: string
 }
 
 export interface DebateCreateInput {

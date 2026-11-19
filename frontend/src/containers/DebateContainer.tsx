@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, getChunk } from '../api/client.ts'
-import type { Citation } from '../api/types.ts'
+import { ApiError, fetchModels, getChunk } from '../api/client.ts'
+import type { Citation, ModelProfile } from '../api/types.ts'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { ModeratorControls } from '../components/ModeratorControls.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
+import { modelLabel } from '../debate/models.ts'
 import { pendingQuestionCount } from '../debate/questions.ts'
 import {
   isTerminal,
@@ -47,6 +48,23 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
   const startSent = useRef(false)
   const status = state.debate?.status
   const [passages, setPassages] = useState<Record<string, PassageState>>({})
+  const modelId = state.debate?.config.model ?? null
+  const [models, setModels] = useState<ModelProfile[]>([])
+
+  // The catalog only names the model; without it the id is shown.
+  useEffect(() => {
+    if (modelId === null) return
+    let active = true
+    fetchModels().then(
+      (listed) => {
+        if (active && Array.isArray(listed)) setModels(listed)
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [modelId])
 
   // Cited passages are read from the local index only when expanded.
   const requestPassage = useCallback(async (citation: Citation) => {
@@ -128,6 +146,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
                 : null
             }
             speaking={speakingParty(state)}
+            model={modelId === null ? null : modelLabel(models, modelId)}
           />
           {!isTerminal(state.debate.status) && (
             <ModeratorControls

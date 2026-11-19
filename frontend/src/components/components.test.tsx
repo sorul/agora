@@ -58,6 +58,23 @@ describe('SimulationNotice', () => {
 })
 
 describe('DebateStatusBar', () => {
+  it('shows the debate model when it is known', () => {
+    render(
+      <DebateStatusBar
+        status="running"
+        reason={null}
+        message={null}
+        currentRound={1}
+        totalRounds={3}
+        costs={costs}
+        model="Gemini Flash (recomendado)"
+      />,
+    )
+
+    expect(screen.getByText('Modelo')).toBeDefined()
+    expect(screen.getByText('Gemini Flash (recomendado)')).toBeDefined()
+  })
+
   it('shows the status, round and cost in Spanish', () => {
     render(
       <DebateStatusBar

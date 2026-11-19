@@ -7,6 +7,7 @@ import type {
   DirectedQuestion,
   DocumentOut,
   Intervention,
+  ModelProfile,
   Party,
   RoundVerification,
   VerificationAttempt,
@@ -36,7 +37,34 @@ export const defaults: DebateConfig = {
 export const debateDefaults: DebateDefaults = {
   ...defaults,
   grounding_modes: ['simulation', 'documentary'],
+  model: 'fake/debate',
 }
+
+// `GET /api/models`: the default profile first, one priced profile.
+export const models: ModelProfile[] = [
+  {
+    id: 'fake/debate',
+    label: 'Simulado (sin coste)',
+    reasoning: false,
+    min_words: 20,
+    max_words: 2000,
+    default_words: 300,
+    price_in_eur_per_1k: null,
+    price_out_eur_per_1k: null,
+    default: true,
+  },
+  {
+    id: 'gemini/gemini-flash-latest',
+    label: 'Gemini Flash (recomendado)',
+    reasoning: true,
+    min_words: 60,
+    max_words: 400,
+    default_words: 200,
+    price_in_eur_per_1k: '0.00028',
+    price_out_eur_per_1k: '0.0023',
+    default: false,
+  },
+]
 
 function party(
   id: string,
