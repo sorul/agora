@@ -1,4 +1,4 @@
-# Agora architecture (Phase 4.1)
+# Agora architecture (Phase 4.2)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -83,6 +83,19 @@ new features):
 | Corrections declared in a trailing metadata block, not by fixed Spanish wording | [Structured corrections](#structured-corrections) |
 | Migrations 16–17, `directed_questions`, `question.updated`, new rejection codes | [Migrations](#migrations), [HTTP API](#http-api), [WebSocket protocol](#websocket-protocol-wsdebatesid) |
 | `AGORA_MAX_BUDGET_EUR` in `.env.example` | [Settings](#settings), [`.env.example`](#envexample) |
+
+Phase 4.2 fixes two problems seen with a real provider (Gemini): a party
+never retrieving its own programme, and reasoning models truncating
+turns and the verifier's JSON:
+
+| Change | Where to read |
+|--------|---------------|
+| A share of each turn's passages (and of its character budget) is reserved for the speaker's party | [Retrieval](#retrieval) |
+| Each debate picks a model from a curated catalog; the server enforces its word range | [Model catalog](#model-catalog) |
+| `max_tokens`, reasoning effort and fact-check budgets derived from the model profile | [Token derivation](#token-derivation) |
+| A cut verifier reply is detected and retried once with more room | [Truncated output](#truncated-output) |
+| `GET /api/models`, `config.model`, Spanish 422 messages | [HTTP API](#http-api) |
+| `AGORA_RETRIEVAL_OWN_PARTY_SHARE`, catalog per backend | [Settings](#settings) |
 
 ## Quick path
 
@@ -198,15 +211,21 @@ from its `ModelProfile`.
 
 | Profile | Label | Words (min-max, default) | Effort | Temp. | Reasoning headroom | Fact-check extraction / verification |
 |---------|-------|--------------------------|--------|-------|--------------------|--------------------------------------|
-| `fake/debate` | Simulado (sin coste) | 20-2000, 300 | none | client default | 0 | 1500 / 2000 |
-| `gemini/gemini-flash-lite-latest` | Gemini Flash-Lite (económico) | 60-350, 180 | `low` | 0.7 | 1024 | 2524 / 3024 |
-| `gemini/gemini-flash-latest` | Gemini Flash (recomendado) | 60-400, 200 | `low` | 0.7 | 1536 | 3036 / 3536 |
-| `gemini/gemini-pro-latest` | Gemini Pro (máxima calidad) | 60-500, 250 | `low` | 0.7 | 2048 | 3548 / 4048 |
+| `fake/debate` | Simulado (sin coste) | 20-2000, 300 | none | settings | 0 | 1500 / 2000 |
+| `gemini/gemini-flash-lite-latest` | Gemini Flash-Lite (económico) | 60-350, 180 | `low` | settings | 1024 | 2524 / 3024 |
+| `gemini/gemini-flash-latest` | Gemini Flash (recomendado) | 60-400, 200 | `low` | settings | 1536 | 3036 / 3536 |
+| `gemini/gemini-pro-latest` | Gemini Pro (máxima calidad) | 60-500, 250 | `low` | settings | 2048 | 3548 / 4048 |
 
 - Offered models: backend `fake` -> only `fake/debate`; `litellm` -> the
-  Gemini profiles. An `AGORA_DEFAULT_MODEL` outside the catalog gets a
-  synthesized profile (label = id, 20-2000 words, default 300, no
-  effort, headroom 0, 1500 / 2000) listed first, so older setups work.
+  Gemini profiles. An `AGORA_DEFAULT_MODEL` the backend does not offer
+  is listed first: with its catalog profile when it has one (e.g. a
+  Gemini default with the `fake` backend keeps its 60-400 range, the
+  same profile the runtime applies), else a synthesized profile (label
+  = id, 20-2000 words, default 300, no effort, headroom 0, 1500 / 2000),
+  so older setups work.
+- Temperature ("settings"): no profile sets one, so the client applies
+  `AGORA_LLM_TEMPERATURE` (Gemini accepts it with reasoning on). The
+  fact-checker always sends `0.0`.
 - Why these numbers: with gemini-flash-latest at its default reasoning a
   ~300-word turn used 1218-1481 completion tokens for ~600 tokens of
   text, and claim extraction used 1496/1500 tokens (truncated JSON).
@@ -222,16 +241,44 @@ from its `ModelProfile`.
   the backend no longer offers keeps its catalog or synthesized profile.
 - Bigger budgets mean bigger worst-case reservations: with a small
   debate budget a real model pauses with `budget_exhausted` sooner.
-- Truncation awareness: `LLMResponse.finish_reason` is normalized by
-  the adapter (`stop`, `length`, other provider reason, or `None`;
-  litellm maps Gemini `MAX_TOKENS` to `length`). A fact-check reply that
-  fails to parse and was cut (`length`, or no reason with JSON open at
-  the end) is retried once in the same attempt with twice the budget
-  (capped at 8192), as an ordinary metered call under the budget guard.
-  A second cut fails the round as `truncated_output: <stage>`; other
-  unparseable replies stay `invalid_output: <stage>` with no retry. A
-  speaker turn cut by the provider only logs a warning (debate, round,
-  speaker, `max_tokens`) to tune profile headrooms.
+
+### Token derivation
+
+Nobody sets tokens by hand; the profile and two settings decide them.
+
+| Call | `max_tokens` | Reasoning effort |
+|------|--------------|------------------|
+| Speaker turn | `ceil(words x AGORA_WORDS_TO_TOKENS_FACTOR x AGORA_MAX_TOKENS_HEADROOM_FACTOR)` + `reasoning_headroom_tokens` (+ the metadata allowance when own claims are correctable) | The profile's, sent only when set |
+| Claim extraction | `fact_check_extraction_tokens` (1500 + headroom for Gemini) | The fact-check profile's |
+| Verification | `fact_check_verification_tokens` (2000 + headroom for Gemini) | The fact-check profile's |
+| Resume precheck | The speaker formula above, at the debate model's price | - |
+
+Example: 200 words with Gemini Flash -> `ceil(200 x 1.6 x 1.25)` = 400
+visible-text tokens + 1536 headroom = 1936.
+
+### Truncated output
+
+`LLMResponse.finish_reason` is normalized by the adapter: `stop`,
+`length` (cut at `max_tokens`; litellm maps Gemini `MAX_TOKENS` to it,
+streamed or not), another provider reason as given, or `None`.
+
+| Reply | Outcome |
+|-------|---------|
+| Fact-check reply parses | Used as is |
+| Unparseable and cut (`length`, or no reason with JSON still open) | Retried once in the same attempt with twice the budget (capped at 8192), an ordinary metered call under the budget guard |
+| The retry is cut again, or the budget is already at the cap | Round `failed`, error `truncated_output: <stage>` |
+| Unparseable, not cut (also the retry) | Round `failed`, error `invalid_output: <stage>`; no retry |
+| Speaker turn cut by the provider | A warning log (debate, round, speaker, `max_tokens`) to tune headrooms; the turn is kept |
+
+- The retry runs inside the attempt's wall-clock limit
+  (`AGORA_FACT_CHECK_TIMEOUT_SECONDS`): a slow retry can still end the
+  round as `timeout`. A pause or stop cuts it off like any verifier call
+  (`paused` with `moderator_pause`, or `cancelled`), its ledger row
+  `incomplete`.
+- Both calls land in the ledger: a verified round after a cut shows two
+  `claim_extraction` (or `fact_check`) rows.
+- litellm turns unknown or missing provider reasons into `stop`, so the
+  open-JSON heuristic mostly serves adapters that report no reason.
 
 ### Call ledger and accounting statuses
 
@@ -1005,7 +1052,9 @@ A plain global ranking can still starve a party of its own programme:
 in a real debate every passage for both PSOE and PP came from
 `psoe.pdf`. `search_for_party` therefore reserves
 `ceil(top_k * AGORA_RETRIEVAL_OWN_PARTY_SHARE)` slots (3 of 6 by
-default) for the speaker's party. It embeds the query once and runs, in
+default; the product is rounded to 9 decimals first, so float error such
+as `25 x 0.28 = 7.000000000000001` never adds a slot) for the speaker's
+party. It embeds the query once and runs, in
 one worker thread, a search filtered to that party (limit = the
 reserved slots) and the global search (limit = `top_k`). Merge: the
 party's passages above the min score first, by score, then global
@@ -1013,6 +1062,14 @@ passages by score; deduplicated by chunk id, at most `top_k`, same
 skip-not-truncate character budget. A party without documents gets the
 global result; a share of `0` is the plain global search. The
 fact-checker keeps the plain search.
+
+The own passages also keep to the same share of
+`AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` (2000 of 4000 by default), so a few
+long own passages cannot crowd out the global ones; the room they leave
+goes to the global ranking. The best own passage is always admitted when
+it fits the whole budget, so a small share never empties the reserved
+part just because chunks are long. In the prompt, `F1..Fk` are the
+own-party block (by score), then the global block.
 
 #### Threshold calibration
 
@@ -1056,7 +1113,8 @@ In documentary mode the speak node does, per turn:
 3. **Log** one `retrieval_logs` row for the merged result: query sha256
    and length, result count, top score (best of both searches), chunk
    ids, latency. No query or passage text.
-4. **Prompt**: passages numbered `[F1]..[Fn]` in rank order inside a
+4. **Prompt**: passages numbered `[F1]..[Fn]` in retrieval order (the
+   speaker party's block first, then the global block) inside a
    `<documentos>` block marked as untrusted data. Inside passages `<`/`>`
    become `‹`/`›` and `[F..]` becomes `(F..)`, so a document cannot close
    the block or forge a marker. Rules: cite with `[Fn]`, separate evidence
@@ -1485,12 +1543,12 @@ All settings are environment variables (or `.env`, never committed).
 |----------|---------|---------|
 | `AGORA_DATA_DIR` | `data` | Holds `agora.db` (app) and `checkpoints.db` (LangGraph). |
 | `AGORA_LOG_LEVEL` | `INFO` | Logging level. |
-| `AGORA_LLM_BACKEND` | `fake` | `fake` (no keys, no network) or `litellm`. |
-| `AGORA_DEFAULT_MODEL` | `fake/debate` | Default debate model (the default of `GET /api/models`); used by debates stored without a model. |
+| `AGORA_LLM_BACKEND` | `fake` | `fake` (no keys, no network; offers only `fake/debate`) or `litellm` (offers the curated Gemini profiles). |
+| `AGORA_DEFAULT_MODEL` | `fake/debate` | Default debate model (the default of `GET /api/models`, listed first when the backend does not offer it); used by debates stored without a model. |
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
-| `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature. |
+| `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature of speaker turns, every catalog model included (the fact-checker uses `0.0`). |
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
-| `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included; exceeding it fails the round with error `timeout`. |
+| `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included (a truncation retry too); exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |
 | `AGORA_MAX_BUDGET_EUR` | `100` | Highest `max_cost_eur` a `set_budget` command may set (`Decimal` > 0); exposed as `max_budget_cap_eur`. Listed in `.env.example` since Phase 4.1. |
@@ -1508,7 +1566,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_RETRIEVAL_TOP_K` | `6` | Passages per turn, at most. |
 | `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
 | `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
-| `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` reserved for the speaker's party in documentary turns (rounded up, 0–1; `0` disables). |
+| `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` (rounded up) and of the character budget reserved for the speaker's party in documentary turns (0–1; `0` disables). |
 | `AGORA_WEB_SEARCH_ENABLED` | `false` | `true` is rejected at startup. |
 
 Derived paths under `AGORA_DATA_DIR`: `models/` (model cache),
@@ -1722,7 +1780,12 @@ interventions read 'Intervención recortada al límite de palabras'.
 | User-supplied dates | Dates and versions are never inferred: undated documents stay undated until edited. |
 | Exact quotes | An extracted claim whose quote does not match the intervention verbatim is dropped. |
 | Retrieval-bound quality | The verifier sees only passages above `AGORA_RETRIEVAL_MIN_SCORE` and within the per-claim top-k/character limits; missing passages give `insufficient_evidence`. |
-| Catalog is static | Profiles and their numbers live in code; the Gemini headrooms are estimates from one debate's ledger. A temperature of `None` falls back to `AGORA_LLM_TEMPERATURE` rather than omitting the field. |
+| Catalog is static | Profiles and their numbers live in code; the Gemini headrooms are estimates from one debate's ledger. |
+| Bigger reservations | Reasoning headrooms raise the worst-case estimate of every call, so a small debate budget pauses with `budget_exhausted` sooner with a Gemini model. |
+| Truncation heuristic | Without a provider reason, "cut" is guessed from unbalanced brackets over the whole reply, so a reply quoting brackets can be misjudged; litellm reports unknown reasons as `stop`, so this path rarely runs there. |
+| Retry inside the timeout | A truncation retry shares the attempt's `AGORA_FACT_CHECK_TIMEOUT_SECONDS`; a slow provider may end the round as `timeout` instead. |
+| Previous turn in the query | The retrieval query still includes the previous speaker's turn, so the global block leans towards that speaker's party; the reserved share only guarantees a floor for the current one. |
+| Own char share skips | An own passage that would exceed the own share of the character budget is skipped (never truncated) after the first one, even if the whole budget had room. |
 | Party attribution | Relies on the explicit `party_id` given at upload; unattributed documents never prove a party position. |
 
 ### `.env.example`
