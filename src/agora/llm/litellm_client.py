@@ -124,6 +124,8 @@ class LiteLLMClient:
     )
     if temperature is not None:
       kwargs['temperature'] = temperature
+    if request.reasoning_effort is not None:
+      kwargs['reasoning_effort'] = request.reasoning_effort
     return kwargs
 
 

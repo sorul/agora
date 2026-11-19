@@ -153,7 +153,6 @@ from agora.billing.budget import (
   BudgetExceededError,
   BudgetGuard,
   cost_eur,
-  max_tokens_for_words,
 )
 from agora.billing.metered import CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
@@ -179,6 +178,7 @@ from agora.debate.questions import (
   QUESTION_UNANSWERABLE,
   DirectedQuestion,
 )
+from agora.llm.catalog import ModelProfile, intervention_max_tokens, profile_for
 from agora.llm.errors import (
   LLMAuthenticationError,
   LLMError,
@@ -915,6 +915,8 @@ class DebateRunner:
       observer=publish_cost,
     )
     documents = SqliteDocumentRepository(conn)
+    profile = self._debate_profile(debate)
+    checker = profile_for(self._settings.fact_check_model or profile.id)
     return DebateContext(
       debate=debate,
       participants=participants,
@@ -923,9 +925,10 @@ class DebateRunner:
       transactions=SqliteUnitOfWork(conn),
       llm=llm,
       sink=self._sink,
-      default_model=self._settings.default_model,
+      default_model=profile.id,
       words_to_tokens=self._settings.words_to_tokens_factor,
       max_tokens_headroom=self._settings.max_tokens_headroom_factor,
+      model_profile=profile,
       retrieval=self._retrieval,
       retrieval_logs=SqliteRetrievalLogRepository(conn),
       documents=documents,
@@ -939,12 +942,20 @@ class DebateRunner:
         costs=costs,
         sink=self._sink,
         retrieval=self._retrieval,
-        model=self._settings.resolved_fact_check_model,
+        model=checker.id,
         timeout_seconds=self._settings.fact_check_timeout_seconds,
+        extraction_max_tokens=checker.fact_check_extraction_tokens,
+        verification_max_tokens=checker.fact_check_verification_tokens,
+        reasoning_effort=checker.reasoning_effort,
       ),
       status=debate.status,
       budget=budget,
     )
+
+  def _debate_profile(self, debate: Debate) -> ModelProfile:
+    """The debate's model profile; configs stored before Phase 4.2 have
+    no model and use `AGORA_DEFAULT_MODEL`."""
+    return profile_for(debate.config.model or self._settings.default_model)
 
   def _ensure_budget(
     self,
@@ -955,31 +966,30 @@ class DebateRunner:
     """Refuse a resume the guard would refuse at its first call.
 
     The exact estimate depends on the next prompt, so this uses its lower
-    bound: the output tokens of one intervention, at the cheapest known
-    price among the participants' models. A resume that passes may still
-    pause again with `budget_exhausted` at that first call.
+    bound: the output tokens of one intervention (reasoning headroom
+    included) at the price of the debate's model, which every speaker
+    uses. A resume that passes may still pause again with
+    `budget_exhausted` at that first call.
     """
     remaining = budget.remaining
-    config = debate.config
-    max_tokens = max_tokens_for_words(
-      config.max_words_per_intervention,
+    profile = self._debate_profile(debate)
+    max_tokens = intervention_max_tokens(
+      profile,
+      debate.config.max_words_per_intervention,
       self._settings.words_to_tokens_factor
       * self._settings.max_tokens_headroom_factor,
     )
-    pricing = build_pricing(self._settings)
-    models = {
-      p.spokesperson.model or self._settings.default_model for p in participants
-    }
-    floors = [
-      cost_eur(
+    price = build_pricing(self._settings).price_for(profile.id)
+    floor = (
+      None
+      if price is None
+      else cost_eur(
         price,
         TokenUsage(prompt_tokens=0, completion_tokens=max_tokens),
         fx_usd_to_eur=self._settings.usd_to_eur_rate,
       )
-      for price in map(pricing.price_for, models)
-      if price is not None
-    ]
-    if remaining <= 0 or (floors and min(floors) > remaining):
+    )
+    if remaining <= 0 or (floor is not None and floor > remaining):
       raise DebateBudgetExhaustedError(debate.id, remaining)
 
   async def _run(

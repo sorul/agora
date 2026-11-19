@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
 
 from agora.api.dependencies import (
+  get_app_settings,
   get_database,
   get_runner,
   get_write_lock,
@@ -20,9 +21,11 @@ from agora.api.schemas import (
   DebateDetailOut,
   DebateOut,
 )
+from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
 from agora.debate.models import Debate, DebateConfig
 from agora.knowledge.models import DocumentStatus
+from agora.llm.catalog import ModelProfile, default_profile, find_available
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
@@ -36,6 +39,11 @@ router = APIRouter(prefix='/api/debates', tags=['debates'])
 
 NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
 INACTIVE_PARTY = 'Partido no disponible: {}'
+UNAVAILABLE_MODEL = 'El modelo seleccionado no está disponible.'
+WORDS_OUT_OF_RANGE = (
+  'Con {label}, las palabras por intervención deben estar entre'
+  ' {min_words} y {max_words}.'
+)
 
 
 def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
@@ -48,10 +56,48 @@ def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
 @router.get('/defaults')
 async def debate_defaults(
   runner: Annotated[DebateRunner, Depends(get_runner)],
+  settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> DebateDefaultsOut:
+  profile = default_profile(settings)
   return DebateDefaultsOut.of(
-    DebateConfig(), max_budget_cap_eur=runner.max_budget_eur
+    DebateConfig(
+      model=profile.id, max_words_per_intervention=profile.default_words
+    ),
+    max_budget_cap_eur=runner.max_budget_eur,
   )
+
+
+def _model_overrides(
+  overrides: dict[str, Any], settings: Settings
+) -> dict[str, Any]:
+  """Resolve the debate's model and check the words against its range.
+
+  The chosen (or default) model is stored explicitly, and omitted words
+  take its default. Done here, not in `DebateConfig`, so stored configs
+  outside a model's range keep loading.
+  """
+  profile: ModelProfile | None
+  if 'model' in overrides:
+    profile = find_available(settings, overrides['model'])
+    if profile is None:
+      raise _unprocessable(['body', 'config', 'model'], UNAVAILABLE_MODEL)
+  else:
+    profile = default_profile(settings)
+  words = overrides.get('max_words_per_intervention', profile.default_words)
+  if not profile.allows_words(words):
+    raise _unprocessable(
+      ['body', 'config', 'max_words_per_intervention'],
+      WORDS_OUT_OF_RANGE.format(
+        label=profile.label,
+        min_words=profile.min_words,
+        max_words=profile.max_words,
+      ),
+    )
+  return {
+    **overrides,
+    'model': profile.id,
+    'max_words_per_intervention': words,
+  }
 
 
 @router.post('', status_code=status.HTTP_201_CREATED)
@@ -59,6 +105,7 @@ async def create_debate(
   body: DebateCreateIn,
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
   write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
+  settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> DebateOut:
   """New debates only take catalog parties; stored debates with legacy
   parties stay readable."""
@@ -68,6 +115,7 @@ async def create_debate(
       ['body', 'config', 'web_search_enabled'],
       'La búsqueda web todavía no está disponible.',
     )
+  overrides = _model_overrides(overrides, settings)
   try:
     config = DebateConfig(**overrides)
   except ValidationError as error:

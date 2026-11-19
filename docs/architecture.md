@@ -171,8 +171,9 @@ calls count towards the debate budget and appear in the ledger:
 | `agent_id` | `fact_checker` |
 | `purpose` | `claim_extraction` (one batched call per round) or `fact_check` (one batched call per round, only when some claim needs it) |
 | `round_number` | The verified round |
-| Model | `AGORA_FACT_CHECK_MODEL`, else `AGORA_DEFAULT_MODEL` |
+| Model | `AGORA_FACT_CHECK_MODEL`, else the debate's model |
 | Temperature | `0.0` |
+| Budgets / reasoning | Extraction and verification `max_tokens` and reasoning effort from that model's profile (see [Model catalog](#model-catalog)) |
 
 The pre-call guard applies before each verification call: a refusal
 records the round verification `paused` (error `budget`) and the debate
@@ -184,7 +185,43 @@ The LiteLLM adapter forces the local price map
 litellm logging, maps timeouts/auth/rate-limit/API errors to
 `agora.llm.errors` with safe messages, and never logs credentials.
 Word limits become `max_tokens` via `AGORA_WORDS_TO_TOKENS_FACTOR`, times
-`AGORA_MAX_TOKENS_HEADROOM_FACTOR` (see [Word limit](#word-limit)).
+`AGORA_MAX_TOKENS_HEADROOM_FACTOR`, plus the model's reasoning headroom
+(see [Word limit](#word-limit) and [Model catalog](#model-catalog)).
+`LLMRequest.reasoning_effort` (`low`/`medium`/`high`) is sent to litellm
+only when set; `FakeLLM` ignores it.
+
+### Model catalog
+
+Users never tune tokens or reasoning: each debate picks a model from a
+curated catalog (`agora/llm/catalog.py`), and Agora derives the rest
+from its `ModelProfile`.
+
+| Profile | Label | Words (min-max, default) | Effort | Temp. | Reasoning headroom | Fact-check extraction / verification |
+|---------|-------|--------------------------|--------|-------|--------------------|--------------------------------------|
+| `fake/debate` | Simulado (sin coste) | 20-2000, 300 | none | client default | 0 | 1500 / 2000 |
+| `gemini/gemini-flash-lite-latest` | Gemini Flash-Lite (económico) | 60-350, 180 | `low` | 0.7 | 1024 | 2524 / 3024 |
+| `gemini/gemini-flash-latest` | Gemini Flash (recomendado) | 60-400, 200 | `low` | 0.7 | 1536 | 3036 / 3536 |
+| `gemini/gemini-pro-latest` | Gemini Pro (máxima calidad) | 60-500, 250 | `low` | 0.7 | 2048 | 3548 / 4048 |
+
+- Offered models: backend `fake` -> only `fake/debate`; `litellm` -> the
+  Gemini profiles. An `AGORA_DEFAULT_MODEL` outside the catalog gets a
+  synthesized profile (label = id, 20-2000 words, default 300, no
+  effort, headroom 0, 1500 / 2000) listed first, so older setups work.
+- Why these numbers: with gemini-flash-latest at its default reasoning a
+  ~300-word turn used 1218-1481 completion tokens for ~600 tokens of
+  text, and claim extraction used 1496/1500 tokens (truncated JSON).
+  Profiles ask for `low` effort, shorter turns and a headroom on top.
+- Speaker `max_tokens` = `ceil(words x 1.6 x 1.25)` + reasoning headroom
+  (+ the metadata allowance when own claims are correctable). Every
+  speaker uses the debate's model: `Spokesperson.model` is ignored.
+- The resume precheck (`_ensure_budget`) uses the same model and formula.
+- Fact-checker: the debate's profile, or the profile of
+  `AGORA_FACT_CHECK_MODEL` when set (synthesized if outside the catalog).
+- `DebateConfig.model` stores the model; `None` (configs before Phase
+  4.2) resolves to `AGORA_DEFAULT_MODEL` at run time, and a stored model
+  the backend no longer offers keeps its catalog or synthesized profile.
+- Bigger budgets mean bigger worst-case reservations: with a small
+  debate budget a real model pauses with `budget_exhausted` sooner.
 
 ### Call ledger and accounting statuses
 
@@ -212,7 +249,7 @@ twice.
 
 | Layer | Behaviour |
 |-------|-----------|
-| Prevention | The prompt states the limit; `max_tokens` gets `AGORA_MAX_TOKENS_HEADROOM_FACTOR` (1.25) so the provider does not cut mid-word. |
+| Prevention | The prompt states the limit; `max_tokens` gets `AGORA_MAX_TOKENS_HEADROOM_FACTOR` (1.25) so the provider does not cut mid-word, plus the model profile's reasoning headroom. |
 | Enforcement | `orchestration/word_limit.WordLimiter` filters deltas in the speak node. Words are Unicode `\S+`; punctuation stays attached. |
 | On overflow | When word N+1 starts, the node stops, closes the stream (ledger `incomplete`, or `actual` if usage arrived) and marks the intervention `truncated`. |
 
@@ -1325,8 +1362,9 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 |--------|------|--------|
 | `GET` | `/api/health` | `{"status":"ok"}` |
 | `GET` | `/api/parties` | Catalog parties in order, with `color` and their simulated spokesperson |
-| `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes` |
-| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, web search enabled, or documentary mode without an indexed document |
+| `GET` | `/api/models` | Offered models in order: `id`, `label`, `reasoning`, `min_words`, `max_words`, `default_words`, `price_in_eur_per_1k`, `price_out_eur_per_1k` (decimal strings, `null` when unknown), `default` |
+| `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes`; `model` and `max_words_per_intervention` come from the default model's profile |
+| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, web search enabled, or documentary mode without an indexed document |
 | `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
 | `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?`, `publication_date?`, `effective_date?`, `document_version?`, `source_title?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party or invalid metadata, `503` knowledge unavailable |
 | `PATCH` | `/api/documents/{id}/metadata` | JSON with any of the four metadata fields (`null` clears; unknown fields rejected) -> `200` document; `404` unknown; `422` invalid value (`loc ['body', field]`, Spanish message) |
@@ -1373,6 +1411,20 @@ Phase 4.1 additions:
 | Object | New fields |
 |--------|------------|
 | Debate detail | `directed_questions` (oldest first): `id`, `moderator_intervention_id`, `target_party`, `status` (`pending`\|`answered`\|`cancelled`\|`unanswerable`), `response_intervention_id`, `reason` (`debate_stopped`\|`debate_failed`\|`no_turns_left` or `null`), `created_at`, `resolved_at`; `[]` for debates without directed messages |
+
+Phase 4.2 additions:
+
+| Object | New fields |
+|--------|------------|
+| Debate config (create, detail, defaults) | `model` (`null` for older debates: `AGORA_DEFAULT_MODEL` applies) |
+
+Creation resolves the model (`config.model`, else the default) and
+stores it explicitly; omitted words take the model's `default_words`.
+Errors (`loc ['body', 'config', field]`): `model` -> «El modelo
+seleccionado no está disponible.»; `max_words_per_intervention` ->
+«Con <label>, las palabras por intervención deben estar entre <min> y
+<max>.». The check lives in the route, not in `DebateConfig`, so stored
+configurations outside a range keep loading.
 
 Pending contradictions have no endpoint: they are the findings with
 `status == 'contradicted'` and `resolution != 'corrected'` in rounds
@@ -1424,10 +1476,10 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_DATA_DIR` | `data` | Holds `agora.db` (app) and `checkpoints.db` (LangGraph). |
 | `AGORA_LOG_LEVEL` | `INFO` | Logging level. |
 | `AGORA_LLM_BACKEND` | `fake` | `fake` (no keys, no network) or `litellm`. |
-| `AGORA_DEFAULT_MODEL` | `fake/debate` | Model when a spokesperson has no override. |
+| `AGORA_DEFAULT_MODEL` | `fake/debate` | Default debate model (the default of `GET /api/models`); used by debates stored without a model. |
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
 | `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature. |
-| `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model; falls back to `AGORA_DEFAULT_MODEL`. |
+| `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
 | `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included; exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |
@@ -1660,6 +1712,7 @@ interventions read 'Intervención recortada al límite de palabras'.
 | User-supplied dates | Dates and versions are never inferred: undated documents stay undated until edited. |
 | Exact quotes | An extracted claim whose quote does not match the intervention verbatim is dropped. |
 | Retrieval-bound quality | The verifier sees only passages above `AGORA_RETRIEVAL_MIN_SCORE` and within the per-claim top-k/character limits; missing passages give `insufficient_evidence`. |
+| Catalog is static | Profiles and their numbers live in code; the Gemini headrooms are estimates from one debate's ledger. A temperature of `None` falls back to `AGORA_LLM_TEMPERATURE` rather than omitting the field. |
 | Party attribution | Relies on the explicit `party_id` given at upload; unattributed documents never prove a party position. |
 
 ### `.env.example`

@@ -81,6 +81,12 @@ class DebateConfig(BaseModel):
   `fact_check_enabled` in configurations stored before Phase 3) take
   their default. `fact_check_enabled` only has an effect in documentary
   mode: simulation rounds are never fact-checked.
+
+  `model` is the debate's LLM model for every speaker and, unless
+  `AGORA_FACT_CHECK_MODEL` is set, the fact-checker. `None` (configs
+  stored before Phase 4.2) resolves to `AGORA_DEFAULT_MODEL` at run time.
+  The model's word range is enforced when a debate is created, not
+  here, so stored configurations keep loading.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -95,6 +101,7 @@ class DebateConfig(BaseModel):
   memory_recent_interventions: Annotated[int, Field(ge=1)] = 10
   memory_summary_enabled: bool = True
   max_cost_eur: Annotated[Decimal, Field(gt=0)] = Decimal('1.0')
+  model: str | None = None
 
 
 def _unique_parties(party_ids: tuple[str, ...]) -> tuple[str, ...]:

@@ -50,7 +50,7 @@ from agora.billing.budget import BudgetExceededError
 from agora.billing.ports import CostRepository
 from agora.debate.models import Debate, Intervention
 from agora.knowledge.errors import ExternalSourceDisabledError
-from agora.llm.ports import LLMClient
+from agora.llm.ports import LLMClient, ReasoningEffort
 from agora.orchestration.events import EventSink
 from agora.orchestration.grounding import RetrievalProvider
 from agora.personas.models import Participant
@@ -130,6 +130,9 @@ class RoundFactCheckStage:
     retrieval: RetrievalProvider | None,
     model: str,
     timeout_seconds: float | None = None,
+    extraction_max_tokens: int = 1500,
+    verification_max_tokens: int = 2000,
+    reasoning_effort: ReasoningEffort | None = None,
   ) -> None:
     self._llm = llm
     self._repo = verifications
@@ -139,6 +142,10 @@ class RoundFactCheckStage:
     self._retrieval = retrieval
     self._model = model
     self._timeout = timeout_seconds
+    # From the fact-check model's profile (see `agora.llm.catalog`).
+    self._extraction_tokens = extraction_max_tokens
+    self._verification_tokens = verification_max_tokens
+    self._reasoning_effort = reasoning_effort
     self._pausing = False
 
   def cancel_as_pause(self) -> None:
@@ -312,6 +319,9 @@ class RoundFactCheckStage:
         retrieval=self._retrieval,
         model=self._model,
         web_search_enabled=debate.config.web_search_enabled,
+        extraction_max_tokens=self._extraction_tokens,
+        verification_max_tokens=self._verification_tokens,
+        reasoning_effort=self._reasoning_effort,
       )
       await asyncio.wait_for(
         checker.verify_round(

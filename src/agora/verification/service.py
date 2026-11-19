@@ -54,7 +54,12 @@ from agora.knowledge.models import (
   citation_excerpt,
 )
 from agora.knowledge.retrieval import RetrievalService
-from agora.llm.ports import ChatMessage, LLMClient, LLMRequest
+from agora.llm.ports import (
+  ChatMessage,
+  LLMClient,
+  LLMRequest,
+  ReasoningEffort,
+)
 from agora.personas.models import Participant
 from agora.shared.types import utc_now
 from agora.verification.errors import VerificationFailedError
@@ -179,6 +184,7 @@ class FactChecker:
     max_passage_chars: int = 3000,
     extraction_max_tokens: int = 1500,
     verification_max_tokens: int = 2000,
+    reasoning_effort: ReasoningEffort | None = None,
   ) -> None:
     if web_search_enabled:
       raise ExternalSourceDisabledError(
@@ -199,6 +205,7 @@ class FactChecker:
     self._max_chars = max_passage_chars
     self._extraction_tokens = extraction_max_tokens
     self._verification_tokens = verification_max_tokens
+    self._reasoning_effort = reasoning_effort
 
   @property
   def model(self) -> str:
@@ -333,6 +340,7 @@ class _Run:
       model=self._c._model,
       max_tokens=tokens,
       temperature=0.0,
+      reasoning_effort=self._c._reasoning_effort,
       metadata={
         'debate_id': self._debate_id,
         'agent_id': FACT_CHECKER_AGENT_ID,

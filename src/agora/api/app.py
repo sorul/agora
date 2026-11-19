@@ -12,6 +12,7 @@ from agora.api.routes import (
   debates,
   documents,
   health,
+  models,
   parties,
 )
 from agora.config import Settings, get_settings
@@ -119,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   app.include_router(health.router)
   app.include_router(parties.router)
   app.include_router(debates.router)
+  app.include_router(models.router)
   app.include_router(documents.router)
   app.include_router(debate_socket.router)
   return app

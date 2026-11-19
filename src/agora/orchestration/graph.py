@@ -92,7 +92,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from agora.billing.budget import BudgetGuard, max_tokens_for_words
+from agora.billing.budget import BudgetGuard
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -108,6 +108,11 @@ from agora.debate.ports import (
 )
 from agora.debate.questions import DirectedQuestion
 from agora.knowledge.ports import RetrievalLogRepository
+from agora.llm.catalog import (
+  FAKE_PROFILE,
+  ModelProfile,
+  intervention_max_tokens,
+)
 from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
 from agora.orchestration.coordinator import (
   CoordinatorState,
@@ -204,9 +209,12 @@ class DebateContext:
   transactions: UnitOfWork
   llm: LLMClient
   sink: EventSink
+  # The debate's model: every speaker uses it (`Spokesperson.model` is
+  # ignored); `model_profile` gives its reasoning effort and headroom.
   default_model: str
   words_to_tokens: Decimal
   max_tokens_headroom: Decimal = Decimal('1.25')
+  model_profile: ModelProfile = FAKE_PROFILE
   retrieval: RetrievalProvider | None = None
   retrieval_logs: RetrievalLogRepository | None = None
   documents: DocumentLookup | None = None
@@ -538,14 +546,18 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       and c.claim.speaker_id == speaker.party.id
       and c.resolution is not ClaimResolution.CORRECTED
     )
+    profile = ctx.model_profile
     request = LLMRequest(
       messages=messages,
-      model=speaker.spokesperson.model or ctx.default_model,
-      max_tokens=max_tokens_for_words(
+      model=ctx.default_model,
+      max_tokens=intervention_max_tokens(
+        profile,
         config.max_words_per_intervention,
         ctx.words_to_tokens * ctx.max_tokens_headroom,
       )
       + metadata_token_allowance(correctable),
+      temperature=profile.temperature,
+      reasoning_effort=profile.reasoning_effort,
       metadata={
         'debate_id': ctx.debate_id,
         'agent_id': speaker.party.id,

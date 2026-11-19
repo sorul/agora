@@ -151,6 +151,26 @@ async def test_request_model_and_temperature_override_defaults(
   assert recorder.calls[0]['temperature'] == 1.1
 
 
+def test_reasoning_effort_is_sent_only_when_set() -> None:
+  client = make_client()
+
+  with_effort = client._kwargs(
+    make_request(reasoning_effort='low'), 'gemini/gemini-flash-latest'
+  )
+  without = client._kwargs(make_request(), 'openai/default')
+
+  assert with_effort['reasoning_effort'] == 'low'
+  assert 'reasoning_effort' not in without
+
+
+def test_reasoning_effort_passes_through_the_metered_copy() -> None:
+  request = make_request(reasoning_effort='high')
+
+  copied = request.model_copy(update={'model': 'm', 'max_tokens': 9})
+
+  assert copied.reasoning_effort == 'high'
+
+
 async def test_missing_usage_becomes_none(
   monkeypatch: pytest.MonkeyPatch,
 ) -> None:

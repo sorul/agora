@@ -107,6 +107,7 @@ class DebateConfigOut(_Out):
   grounding_mode: str
   memory_recent_interventions: int
   fact_check_enabled: bool = True
+  model: str | None = None
 
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
@@ -119,6 +120,7 @@ class DebateConfigOut(_Out):
       fact_check_enabled=config.fact_check_enabled,
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
+      model=config.model,
     )
 
 
@@ -158,6 +160,7 @@ class DebateConfigIn(BaseModel):
   grounding_mode: str | None = None
   memory_recent_interventions: int | None = None
   fact_check_enabled: bool | None = None
+  model: str | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -167,6 +170,23 @@ def _unique(values: list[str]) -> list[str]:
   if len(set(values)) != len(values):
     raise ValueError('party_ids must be unique')
   return values
+
+
+class ModelOut(_Out):
+  """A model a new debate may choose (`GET /api/models`).
+
+  Prices are EUR per 1k tokens as decimal strings, `None` when unknown.
+  """
+
+  id: str
+  label: str
+  reasoning: bool
+  min_words: int
+  max_words: int
+  default_words: int
+  price_in_eur_per_1k: str | None
+  price_out_eur_per_1k: str | None
+  default: bool
 
 
 class DebateCreateIn(BaseModel):
