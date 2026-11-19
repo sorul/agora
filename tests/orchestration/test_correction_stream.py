@@ -72,15 +72,10 @@ def test_only_well_formed_markers_and_one_space_are_removed(
   [
     'Según [F1] y [E2], [sin verificar].',
     '[RECTIFICO V-ab12] demasiado corto.',
-    '[CORRIJO V-ab12cd] otro verbo.',
     '[RECTIFICO ab12cd] sin prefijo.',
-    'RECTIFICO V-ab12cd sin corchetes.',
     '[RECTIFICO V-abcdefg] no hexadecimal.',
     '[RECTIFICOV-abcdef] sin espacio.',
     f'[RECTIFICO V-{"a" * 65}] demasiado largo.',
-    '[RECTIFICO V-abcdef sin cierre.',
-    'Hola [RECTIFICO V-abcdef',
-    '[V-abcdef] referencia suelta.',
     '[',
     '[[[ ]]]',
   ],
@@ -89,6 +84,25 @@ def test_lookalikes_pass_through_unchanged(text: str) -> None:
   for chunks in ([text], by_char(text)):
     tokens, limited = stream(chunks)
     assert ''.join(tokens) == limited.text == text.strip()
+    assert limited.legacy_markers == []
+
+
+@pytest.mark.parametrize(
+  ('text', 'visible'),
+  [
+    ('[CORRIJO V-ab12cd] otro verbo.', '[CORRIJO] otro verbo.'),
+    ('RECTIFICO V-ab12cd sin corchetes.', 'RECTIFICO sin corchetes.'),
+    ('[RECTIFICO V-abcdef sin cierre.', '[RECTIFICO sin cierre.'),
+    ('Hola [RECTIFICO V-abcdef', 'Hola [RECTIFICO'),
+    ('[V-abcdef] referencia suelta.', 'referencia suelta.'),
+  ],
+)
+def test_lookalikes_still_lose_their_claim_references(
+  text: str, visible: str
+) -> None:
+  for chunks in ([text], by_char(text)):
+    tokens, limited = stream(chunks)
+    assert ''.join(tokens) == limited.text == visible
     assert limited.legacy_markers == []
 
 

@@ -70,7 +70,7 @@ def test_the_sentinel_may_follow_the_text_on_the_same_line() -> None:
     'Con espacio ⟦ METADATOS⟧ tampoco.',
     'Doble ⟦⟦METADATO y fin',
     'Al final ⟦METADATOS',
-    '[METADATOS]{"correcciones":[]}',
+    '[METADATOS] sin bloque',
   ],
 )
 def test_sentinel_like_text_passes_through(text: str) -> None:

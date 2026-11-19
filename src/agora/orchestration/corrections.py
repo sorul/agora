@@ -10,11 +10,16 @@ stream, so the audience and the persisted `content` see only the text.
 `parse_metadata` validates the raw block once the stream ended normally
 (a cancelled or abandoned generation is never parsed):
 
-- the block, stripped, must be exactly one strict JSON object with the
-  single key `correcciones`, a list of at most `METADATA_MAX_ENTRIES`
-  entries; anything else (malformed or truncated JSON, trailing text,
-  code fences, another top-level shape or key, too many entries) gives
-  no corrections at all;
+- the block, stripped and without one optional opening code fence
+  (three backticks and an optional tag such as `json`) and one optional
+  closing fence, must be exactly one strict JSON object with the single
+  key `correcciones`, a list of at most `METADATA_MAX_ENTRIES` entries;
+  anything else (malformed or truncated JSON, a duplicate key in any
+  object, `NaN`/`Infinity`, another top-level shape or key, too many
+  entries) gives no corrections at all;
+- text after the JSON object (the sentinel was put mid-text) gives no
+  corrections either and is logged as a warning; that text was already
+  withheld from the stream like the rest of the block;
 - each entry must be an object with exactly the keys `ref` (a claim
   reference, `V-` plus 6 to 64 hex digits, case-insensitive, normalized to
   lowercase digits) and `tipo` (`rectifica` | `reconoce`, exact); an
@@ -116,8 +121,29 @@ def _strongest(markers: Iterable[CorrectionMarker]) -> list[CorrectionMarker]:
   return [CorrectionMarker(ref, r) for ref, r in found.items()]
 
 
+_OPENING_FENCE = re.compile(r'\A```[0-9A-Za-z]*')
+_CLOSING_FENCE = '```'
+
+
 def _reject(value: Any) -> Any:
   raise ValueError(f'non-standard JSON constant {value}')
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+  data = dict(pairs)
+  if len(data) != len(pairs):
+    raise ValueError('duplicate JSON object key')
+  return data
+
+
+_DECODER = json.JSONDecoder(
+  parse_constant=_reject, object_pairs_hook=_unique_keys
+)
+
+
+def _unfenced(block: str) -> str:
+  text = _OPENING_FENCE.sub('', block.strip(), count=1).strip()
+  return text.removesuffix(_CLOSING_FENCE).strip()
 
 
 def parse_metadata(block: str | None) -> list[CorrectionMarker]:
@@ -125,10 +151,17 @@ def parse_metadata(block: str | None) -> list[CorrectionMarker]:
   docstring for the schema and the validation policy)."""
   if block is None:
     return []
+  text = _unfenced(block)
   try:
-    data = json.loads(block.strip(), parse_constant=_reject)
+    data, end = _DECODER.raw_decode(text)
   except ValueError:
-    logger.warning('Correction metadata ignored: not valid JSON')
+    logger.warning('Correction metadata ignored: not valid strict JSON')
+    return []
+  if text[end:].strip():
+    logger.warning(
+      'Correction metadata ignored: text after the block (sentinel in '
+      'mid-text; that text was dropped from the visible output)'
+    )
     return []
   if not isinstance(data, dict) or set(data) != {'correcciones'}:
     logger.warning('Correction metadata ignored: unexpected shape')
