@@ -4,7 +4,8 @@ the SQL statements and at the event sink, over the real local stack
 (FakeLLM, Qdrant local mode and SQLite under `tmp_path`)."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
 import aiosqlite
@@ -91,6 +92,53 @@ def faults(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[SqlFault]]:
 
   monkeypatch.setattr(aiosqlite.Connection, 'execute', execute)
   yield installed
+
+
+class HeldCommit:
+  """Holds the connection's worker thread right before the commit of
+  the first transaction that wrote a correction row, so the commit stays
+  queued (aiosqlite runs it anyway once released)."""
+
+  def __init__(self) -> None:
+    self.gate = threading.Event()
+    self.hit = asyncio.Event()
+    self.corrected = False
+    self.held: asyncio.Future[Any] | None = None
+
+  async def release(self) -> None:
+    self.gate.set()
+    if self.held is not None:
+      await self.held
+
+
+@pytest.fixture
+async def held_commit(
+  monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[HeldCommit]:
+  held = HeldCommit()
+  execute = aiosqlite.Connection.execute
+  commit = aiosqlite.Connection.commit
+
+  def watching(
+    self: aiosqlite.Connection, sql: str, parameters: Any = None
+  ) -> Any:
+    if sql.lstrip().startswith(INSERT_CORRECTION):
+      held.corrected = True
+    return execute(self, sql, parameters)
+
+  async def holding(self: aiosqlite.Connection) -> None:
+    if held.corrected and held.held is None:
+      await self.create_function('agora_hold', 0, lambda: held.gate.wait(30))
+      held.held = asyncio.ensure_future(execute(self, 'SELECT agora_hold()'))
+      await asyncio.sleep(0)
+      # Set right before the commit is queued (synchronously, on await).
+      held.hit.set()
+    await commit(self)
+
+  monkeypatch.setattr(aiosqlite.Connection, 'execute', watching)
+  monkeypatch.setattr(aiosqlite.Connection, 'commit', holding)
+  yield held
+  await held.release()
 
 
 async def stored(env: Env) -> list[Intervention]:
@@ -269,6 +317,41 @@ async def test_a_cancel_inside_the_transaction_keeps_nothing(
   await assert_nothing_of(env, fault.parameters[1])
   [cancelled] = env.bus.of_type('intervention.cancelled')
   assert cancelled.intervention_id == fault.parameters[1]
+
+
+async def test_a_cancel_while_committing_announces_the_stored_turn(
+  env: Env, held_commit: HeldCommit
+) -> None:
+  await env.create(rounds=2)
+  runner = env.runner(rectifying_llm(), env.provider)
+
+  await runner.start('d1')
+  await asyncio.wait_for(held_commit.hit.wait(), 60)
+  # The turn's commit is queued; `stop` cancels the run meanwhile.
+  stopping = asyncio.create_task(runner.stop('d1'))
+  for _ in range(10):
+    await asyncio.sleep(0)
+  await held_commit.release()
+  assert await stopping is True
+
+  assert await status(env) is DebateStatus.STOPPED
+  rows = await SqliteVerificationRepository(env.conn).list_corrections('d1')
+  assert rows
+  [author] = {r.intervention_id for r in rows}
+  assert author in {i.id for i in await stored(env)}
+  # A stored turn is announced as completed, never as cancelled.
+  cancelled = {
+    e.intervention_id for e in env.bus.of_type('intervention.cancelled')
+  }
+  assert author not in cancelled
+  completed = [
+    e.intervention_id for e in env.bus.of_type('intervention.completed')
+  ]
+  assert completed.count(author) == 1
+  # Its corrections are announced after it, as after a normal commit.
+  resolved = {e.intervention_id for e in env.bus.of_type('claim.resolved')}
+  recorded = {e.intervention_id for e in env.bus.of_type('correction.recorded')}
+  assert author in resolved and author in recorded
 
 
 async def test_a_crash_inside_the_transaction_recovers_consistently(

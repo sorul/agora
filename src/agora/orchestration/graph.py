@@ -68,6 +68,7 @@ it (see `DebateRunner.moderate`).
 """
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -243,19 +244,47 @@ class DebateContext:
   ) -> None:
     """Store the intervention and the corrections it makes (`markers`:
     those its stream carried, already removed from it) in one
-    transaction, then announce them."""
+    transaction, then announce them.
+
+    A cancellation that arrives while the commit is pending surfaces
+    once it has settled (see `transaction`). If the turn was stored
+    anyway, it and its corrections are announced as after a normal
+    commit before the cancellation propagates, so a stored turn is
+    never reported as cancelled nor its corrections left silent."""
     planned: list[PlannedCorrection] = []
     if self.fact_check is not None and markers:
       planned = await plan_corrections(
         self.fact_check.verifications, intervention, markers
       )
     moved: list[str] = []
-    async with self.transactions.transaction():
-      await self.debates.insert_intervention(intervention)
-      if self.fact_check is not None and planned:
-        moved = await record_corrections(
-          self.fact_check.verifications, intervention, planned
-        )
+    try:
+      async with self.transactions.transaction():
+        await self.debates.insert_intervention(intervention)
+        if self.fact_check is not None and planned:
+          moved = await record_corrections(
+            self.fact_check.verifications, intervention, planned
+          )
+    except asyncio.CancelledError:
+      # The cancellation wins over any failure to read or announce: the
+      # runner's `_close_live` then reports whatever is stored.
+      with contextlib.suppress(Exception):
+        if await self._is_stored(intervention):
+          await self._announce_stored(intervention, planned, moved)
+      raise
+    await self._announce_stored(intervention, planned, moved)
+
+  async def _is_stored(self, intervention: Intervention) -> bool:
+    stored = await self.debates.list_interventions(
+      self.debate_id, after_sequence=intervention.sequence - 1, limit=1
+    )
+    return bool(stored) and stored[0].id == intervention.id
+
+  async def _announce_stored(
+    self,
+    intervention: Intervention,
+    planned: Sequence[PlannedCorrection],
+    moved: Sequence[str],
+  ) -> None:
     self.turn_sequence = None
     await announce_intervention(self, intervention)
     self.live = None
