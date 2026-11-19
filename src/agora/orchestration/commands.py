@@ -61,14 +61,24 @@ service only orders, validates, deduplicates and records commands.
   A crash before a pending command settles leaves it pending; startup
   recovery settles it from the persisted debate state
   (`orchestration.recovery.settle_pending_commands`) before any command
-  is served, so a duplicate after the restart replays that outcome. A
-  pending record seen outside recovery (an effect that raised in this
-  process) is never applied again: the duplicate is answered
-  `command_interrupted` without storing anything.
+  is served, so a duplicate after the restart replays that outcome.
+- Cancellation: each command runs in a task held by the service, so
+  cancelling the caller (a client that disconnects while its command
+  waits for the effect) only stops waiting for the ack; the command
+  still settles, and a resent id replays that outcome. An effect that
+  raises (or a task cancelled at shutdown, see `shutdown`) settles its
+  pending record with the recovery rule
+  (`orchestration.recovery.settled_command`) before the error goes on.
+  A pending record seen under the lock has no task left in this process
+  (that settle write failed too): it is settled there with the same
+  rule and stored, never applied again, so an id never gets two
+  different answers.
+- A debate deleted before its command settles is answered
+  `debate_not_found` (its records went with it), never `accepted`.
 """
 
 import asyncio
-import contextlib
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
@@ -89,6 +99,7 @@ from agora.debate.errors import (
   ModeratorInputRejectedError,
 )
 from agora.debate.moderation import parse_moderator_message, parse_topic_change
+from agora.orchestration.recovery import settled_command
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
   DebateBudgetExhaustedError,
@@ -103,7 +114,12 @@ from agora.persistence.sqlite.moderator_command_repository import (
 )
 from agora.shared.types import utc_now
 
+logger = logging.getLogger(__name__)
+
 Connect = Callable[[], Awaitable[aiosqlite.Connection]]
+
+# How long shutdown waits for the commands in flight before cancelling.
+SHUTDOWN_TIMEOUT_S = 5.0
 
 # Commands whose effect runs (or cancels) a task: recorded pending first.
 TASK_COMMANDS: frozenset[CommandType] = frozenset(
@@ -163,8 +179,39 @@ class ModeratorCommandService:
     self._runner = runner
     self._connect = connect
     self._locks: dict[str, asyncio.Lock] = {}
+    # Strong references: a running command is never garbage-collected.
+    self._in_flight: set[asyncio.Task[CommandRecord]] = set()
 
   async def handle(
+    self, debate_id: str, command: ModeratorCommand
+  ) -> CommandRecord:
+    """Apply the command and return its settled record. Cancelling the
+    caller only stops waiting: the command still runs and settles."""
+    task = asyncio.create_task(self._run(debate_id, command))
+    self._in_flight.add(task)
+    task.add_done_callback(self._finished)
+    return await asyncio.shield(task)
+
+  async def shutdown(self, *, timeout: float = SHUTDOWN_TIMEOUT_S) -> None:
+    """Wait up to `timeout` seconds for the commands in flight, then
+    cancel the rest; each settles its pending record (see the module
+    docstring) before it ends, or leaves it to startup recovery."""
+    if not self._in_flight:
+      return
+    _, late = await asyncio.wait(set(self._in_flight), timeout=timeout)
+    for task in late:
+      task.cancel()
+    await asyncio.gather(*late, return_exceptions=True)
+
+  def _finished(self, task: asyncio.Task[CommandRecord]) -> None:
+    self._in_flight.discard(task)
+    if task.cancelled():
+      return
+    error = task.exception()
+    if error is not None:
+      logger.error('Moderator command failed', exc_info=error)
+
+  async def _run(
     self, debate_id: str, command: ModeratorCommand
   ) -> CommandRecord:
     lock = self._locks.setdefault(debate_id, asyncio.Lock())
@@ -188,8 +235,10 @@ class ModeratorCommandService:
       stored = await commands.get(debate_id, command_id)
       if stored is not None:
         return stored
-      if await commands.pending(debate_id, command_id) is not None:
-        return _record(debate_id, command, received, COMMAND_INTERRUPTED)
+      leftover = await commands.pending(debate_id, command_id)
+      if leftover is not None:
+        # Under the lock no task of this process still owns it.
+        return await self._settle_leftover(conn, commands, leftover)
     debate = await SqliteDebateRepository(conn).get(debate_id)
     if debate is None:
       return _record(debate_id, command, received, 'debate_not_found')
@@ -200,7 +249,6 @@ class ModeratorCommandService:
       return await self._settle(
         commands, _record(debate_id, command, received, 'stale_command')
       )
-    accepted = _record(debate_id, command, received, None)
     pending = command_id is not None and (
       command.type in TASK_COMMANDS
       or (
@@ -208,18 +256,43 @@ class ModeratorCommandService:
         and self._runner.is_running(debate_id)
       )
     )
-    if pending:
-      assert command_id is not None
-      await commands.insert_pending(
-        PendingCommand(
-          debate_id=debate_id,
-          command_id=command_id,
-          type=command.type,
-          payload=command.payload,
-          observed_status=debate.status,
-          created_at=received,
+    if not pending:
+      return await self._effect(commands, debate_id, command, received)
+    assert command_id is not None
+    recorded = PendingCommand(
+      debate_id=debate_id,
+      command_id=command_id,
+      type=command.type,
+      payload=command.payload,
+      observed_status=debate.status,
+      created_at=received,
+    )
+    await commands.insert_pending(recorded)
+    try:
+      return await self._effect(commands, debate_id, command, received)
+    except BaseException:
+      # Raised or cancelled (shutdown): settle it as recovery would.
+      try:
+        await self._settle_leftover(conn, commands, recorded)
+      except Exception:
+        logger.exception(
+          'Debate %s: %s command %s left pending for startup recovery',
+          debate_id,
+          command.type,
+          command_id,
         )
-      )
+      raise
+
+  async def _effect(
+    self,
+    commands: SqliteModeratorCommandRepository,
+    debate_id: str,
+    command: ModeratorCommand,
+    received: datetime,
+  ) -> CommandRecord:
+    """Apply the validated command and settle its outcome."""
+    command_id = command.command_id
+    accepted = _record(debate_id, command, received, None)
     # Recorded by the runner in the effect's transaction when accepted.
     in_effect = None if command_id is None else accepted
     message: str | None = None
@@ -246,13 +319,38 @@ class ModeratorCommandService:
   async def _settle(
     self, commands: SqliteModeratorCommandRepository, record: CommandRecord
   ) -> CommandRecord:
-    """Store the outcome (or settle its pending record) and return it."""
-    if record.command_id is not None:
-      # The lock rules out a concurrent duplicate of this service; a
-      # second process would lose the race here and keep its own ack.
-      with contextlib.suppress(DuplicateCommandError, DebateNotFoundError):
-        await commands.add(record)
+    """Store the outcome (or settle its pending record) and return it:
+    the stored one when the id is already settled, `debate_not_found`
+    when the debate (and so every record of it) is gone."""
+    if record.command_id is None:
+      return record
+    try:
+      await commands.add(record)
+    except DuplicateCommandError:
+      # The lock rules out a duplicate of this service: another process.
+      stored = await commands.get(record.debate_id, record.command_id)
+      return record if stored is None else stored
+    except DebateNotFoundError:
+      return record.model_copy(
+        update={
+          'status': 'rejected',
+          'code': 'debate_not_found',
+          'message': REJECTION_MESSAGES['debate_not_found'],
+        }
+      )
     return record
+
+  async def _settle_leftover(
+    self,
+    conn: aiosqlite.Connection,
+    commands: SqliteModeratorCommandRepository,
+    pending: PendingCommand,
+  ) -> CommandRecord:
+    """Settle a pending record whose effect is no longer awaited, from
+    the persisted debate status (the startup recovery rule)."""
+    debate = await SqliteDebateRepository(conn).get(pending.debate_id)
+    status = None if debate is None else debate.status
+    return await self._settle(commands, settled_command(pending, status))
 
   async def _moderate(
     self,

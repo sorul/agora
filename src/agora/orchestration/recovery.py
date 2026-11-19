@@ -194,6 +194,28 @@ def command_took_effect(pending: PendingCommand, status: DebateStatus) -> bool:
   return sources is not None and observed in sources and status is not observed
 
 
+def settled_command(
+  pending: PendingCommand, status: DebateStatus | None
+) -> CommandRecord:
+  """The outcome of a pending command whose effect can no longer be
+  awaited, from the persisted debate `status` (`None`: no debate):
+  `accepted` when `command_took_effect`, else `command_interrupted`.
+  Shared by startup recovery and `ModeratorCommandService`, so one id
+  never gets two different answers."""
+  accepted = status is not None and command_took_effect(pending, status)
+  return CommandRecord(
+    debate_id=pending.debate_id,
+    command_id=pending.command_id,
+    type=pending.type,
+    payload=pending.payload,
+    status='accepted' if accepted else 'rejected',
+    code=None if accepted else COMMAND_INTERRUPTED,
+    message=None if accepted else COMMAND_INTERRUPTED_MESSAGE,
+    created_at=pending.created_at,
+    settled_at=utc_now(),
+  )
+
+
 async def settle_pending_commands(
   store: CommandRecoveryStore,
 ) -> list[CommandRecord]:
@@ -202,18 +224,7 @@ async def settle_pending_commands(
   settled: list[CommandRecord] = []
   for pending in await store.pending_commands():
     status = await store.debate_status(pending.debate_id)
-    accepted = status is not None and command_took_effect(pending, status)
-    record = CommandRecord(
-      debate_id=pending.debate_id,
-      command_id=pending.command_id,
-      type=pending.type,
-      payload=pending.payload,
-      status='accepted' if accepted else 'rejected',
-      code=None if accepted else COMMAND_INTERRUPTED,
-      message=None if accepted else COMMAND_INTERRUPTED_MESSAGE,
-      created_at=pending.created_at,
-      settled_at=utc_now(),
-    )
+    record = settled_command(pending, status)
     if not await store.settle_command(record):
       continue
     logger.warning(

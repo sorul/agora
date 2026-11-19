@@ -18,7 +18,8 @@ failed round verification, or continue without it); in any other status
 they answer `not_awaiting_verification`. `stop` also ends a debate that
 waits for the moderator without a task (`paused`,
 `awaiting_verification`, `interrupted`). Disconnecting only unsubscribes;
-the debate keeps running.
+the debate keeps running, and a command already received still settles
+(a resent `command_id` replays its outcome).
 
 Command protocol (see `orchestration.commands`): a message may also carry
 `command_id` (1-64 characters of `[A-Za-z0-9_-]`), an optional `payload`

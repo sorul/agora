@@ -49,7 +49,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   termination left `running` (they become `interrupted`, see
   `orchestration.recovery`), builds the debate runner and creates the
   knowledge runtime without initializing it (the embedding model loads on
-  first document use, see `knowledge.runtime`). Shutdown stops running
+  first document use, see `knowledge.runtime`). Shutdown lets in-flight
+  moderator commands settle (bounded, see
+  `ModeratorCommandService.shutdown`), stops running
   debates (reason `server_shutdown`), closes the knowledge runtime (which
   releases the Qdrant directory lock) and then the checkpointer and the
   database.
@@ -94,6 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         runner=runner,
         connect=lambda: open_database(resolved.database_path),
       )
+      # Runs before the runner's shutdown: in-flight commands settle first.
+      stack.push_async_callback(commands.shutdown)
       app.state.settings = resolved
       app.state.database = database
       app.state.database_write_lock = write_lock
