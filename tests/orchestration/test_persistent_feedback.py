@@ -554,3 +554,63 @@ async def test_corrections_survive_a_restart_through_a_retry(env: Env) -> None:
     assert item.resolution is ClaimResolution.CORRECTED
     for prompt in prompts_of(fresh, 3, item.claim.speaker_id):
       assert f'- [{item.ref}]' not in prompt
+
+
+def max_tokens_of(llm: FakeLLM, round_number: int) -> dict[str, list[int]]:
+  found: dict[str, list[int]] = {}
+  for r in speaker_requests(llm, round_number):
+    assert r.max_tokens is not None
+    found.setdefault(r.metadata['agent_id'], []).append(r.max_tokens)
+  return found
+
+
+async def test_the_token_allowance_covers_only_correctable_claims(
+  env: Env,
+) -> None:
+  await env.create(rounds=3)
+  llm = ScriptedLLM(contradict={1}, mark=rectify)
+
+  await env.run(llm, env.provider)
+
+  resolved = await contradicted(env, 1)
+  assert all(c.resolution is ClaimResolution.CORRECTED for c in resolved)
+  # Round 1 has no feedback: the plain word-limit budget.
+  [plain] = {t for ts in max_tokens_of(llm, 1).values() for t in ts}
+  speakers = {c.claim.speaker_id for c in resolved}
+  second = max_tokens_of(llm, 2)
+  # The first round-2 turn sees its own claims still open: room for the
+  # metadata block. Once it rectified them, later turns get none.
+  for speaker in speakers:
+    first, *later = second[speaker]
+    assert first > plain
+    assert later == [plain] * len(later)
+  # Round 3: the claims are corrected (final), nothing is correctable.
+  assert {t for ts in max_tokens_of(llm, 3).values() for t in ts} == {plain}
+
+
+async def test_an_overflowing_block_ends_the_turn_without_corrections(
+  env: Env,
+) -> None:
+  def overflowing(prompt: str) -> str:
+    refs = _OWN_LINE.findall(prompt)
+    if not refs:
+      return ''
+    # Valid JSON padded past the block size limit.
+    return f'{RECTIFICATION}{block(refs)}' + ' ' * 3000 + '\n'
+
+  await env.create(rounds=2)
+  llm = ScriptedLLM(contradict={1}, mark=overflowing)
+
+  interventions = await env.run(llm, env.provider)
+
+  for item in await contradicted(env, 1):
+    assert item.resolution is ClaimResolution.OPEN
+  assert await repo(env).list_corrections('d1') == []
+  assert env.bus.of_type('claim.resolved') == []
+  assert env.bus.of_type('correction.recorded') == []
+  rectifying = [i for i in interventions if RECTIFICATION in i.content]
+  assert rectifying
+  for intervention in rectifying:
+    assert SENTINEL not in intervention.content
+    assert 'correcciones' not in intervention.content
+  assert_streamed_is_persisted(env, interventions)

@@ -19,7 +19,8 @@ inline markers from the deltas, then a `WordLimiter` cuts the visible
 text, so no token beyond the last allowed visible word is ever published
 (metadata never counts as words). The stream is closed as soon as the
 next word starts (the intervention is then marked `truncated`), unless
-the speaker has own contradicted claims it may still declare corrected:
+the speaker has own contradicted claims it may still declare corrected
+(not yet `corrected`, which is final):
 then the stream is read to its end, discarding the extra visible text,
 so a block sent after the limit is still captured, and `max_tokens`
 reserves room for that block (`metadata_token_allowance`). Whatever the
@@ -156,7 +157,7 @@ from agora.orchestration.prompts import (
 )
 from agora.orchestration.state import DebateGraphState
 from agora.personas.models import Participant
-from agora.verification.models import VerifiedClaim
+from agora.verification.models import ClaimResolution, VerifiedClaim
 from agora.verification.ports import DocumentLookup
 
 logger = logging.getLogger(__name__)
@@ -525,13 +526,16 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         feedback=feedback,
         moderation=moderation,
       )
-    # Own contradicted claims the turn may declare corrected: only then
-    # can a metadata block matter, so only then is it read past the word
-    # limit and given room in `max_tokens`.
+    # Own contradicted claims whose resolution can still move forward
+    # (`open`, or `acknowledged` → `corrected`; `corrected` is final):
+    # only then can a metadata block matter, so only then is it read past
+    # the word limit and given room in `max_tokens`.
     correctable = sum(
       1
       for c in feedback
-      if c.contradicted and c.claim.speaker_id == speaker.party.id
+      if c.contradicted
+      and c.claim.speaker_id == speaker.party.id
+      and c.resolution is not ClaimResolution.CORRECTED
     )
     request = LLMRequest(
       messages=messages,

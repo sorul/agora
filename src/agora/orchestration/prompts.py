@@ -52,7 +52,11 @@ reference, and declared in a trailing metadata block
 without findings the prompts are unchanged. The whole user message is
 untrusted-data-bearing (moderator text, feedback quotes, documents,
 earlier turns), so its rendering is passed through
-`neutralize_metadata`: nothing in it can contain the sentinel. Only
+`neutralize_metadata`: nothing in it can contain the sentinel. The
+operator-configured persona fields of the system prompts (party name
+and description, spokesperson name, communication style, traits, the
+roster) are neutralized the same way, so only the trusted rules can
+ever carry the sentinel. Only
 documentary rounds are ever fact-checked, so simulation prompts never
 receive findings in practice.
 
@@ -261,7 +265,7 @@ def _identity(speaker: Participant) -> str:
   )
   kind = 'del partido ficticio' if party.is_fictional else 'de'
   description = party.description or 'Sin descripción adicional.'
-  return (
+  return neutralize_metadata(
     f'Eres {who} {kind} {party.name} (@{party.acronym}) en un debate '
     f'político en español. {SIMULATED_SPOKESPERSON} {description}'
   )
@@ -270,7 +274,7 @@ def _identity(speaker: Participant) -> str:
 def _style(speaker: Participant) -> str:
   spokesperson = speaker.spokesperson
   traits = ', '.join(spokesperson.rhetorical_traits) or 'sin rasgos definidos'
-  return (
+  return neutralize_metadata(
     f'Estilo de comunicación: {spokesperson.communication_style}\n'
     f'Rasgos retóricos: {traits}.'
   )
@@ -280,7 +284,7 @@ def _roster(participants: Sequence[Participant]) -> str:
   roster = '\n'.join(
     f'- @{p.party.acronym} — {p.party.name}' for p in participants
   )
-  return f'Participantes del debate:\n{roster}'
+  return f'Participantes del debate:\n{neutralize_metadata(roster)}'
 
 
 def build_system_prompt(
@@ -520,7 +524,7 @@ def build_documentary_system_prompt(
   fact_check_feedback: bool = False,
   moderation: bool = False,
 ) -> str:
-  name = speaker.party.name
+  name = neutralize_metadata(speaker.party.name)
   moderator = MODERATOR_RULES if moderation else ''
   verification = (
     VERIFICATION_RULES
