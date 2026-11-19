@@ -400,12 +400,14 @@ class VerificationFindingOut(_Out):
   `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
   the debate) shown to the speakers. `resolution` (`open`,
   `acknowledged`, `corrected`) is what the responsible speaker did about
-  a `contradicted` claim, set only by an explicit `[RECONOZCO V-…]` /
-  `[RECTIFICO V-…]` in a later intervention of theirs
-  (`resolved_by_intervention_id`, `resolved_at`); any other verdict stays
-  `open`. The debate's pending contradictions are derived from these
-  findings: `status == 'contradicted'` and `resolution != 'corrected'` in
-  rounds whose verification is `completed`.
+  a `contradicted` claim, set only by an explicit entry (`reconoce` /
+  `rectifica`) in the trailing correction metadata block of a later
+  intervention of theirs (`resolved_by_intervention_id`, `resolved_at`;
+  see `orchestration.correction_stream`); historical rows may have been
+  resolved by the legacy inline markers. Any other verdict stays `open`.
+  The debate's pending contradictions are derived from these findings:
+  `status == 'contradicted'` and `resolution != 'corrected'` in rounds
+  whose verification is `completed`.
   """
 
   claim_id: str

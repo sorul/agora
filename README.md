@@ -106,7 +106,22 @@ and get a `command.accepted` / `command.rejected` reply (see
 ```
 
 The highest budget a command may set is `AGORA_MAX_BUDGET_EUR`
-(default `100`).
+(default `100`, listed in `.env.example`).
+
+Since Phase 4.1:
+
+- Resending a `command_id` (after a disconnect or a restart) replays the
+  stored reply; the command is never applied twice.
+- A message with `addressed_to` is a directed question that always ends
+  `answered`, `cancelled` (debate stopped or failed) or `unanswerable`
+  (debate finished). One the party can no longer answer within the
+  debate's limits is refused at once with `question_unanswerable`. The
+  debate detail lists them in `directed_questions` and the socket sends
+  `question.updated`.
+- A speaker's correction of its own contradicted claim is written in
+  plain words; it counts only through a trailing metadata block that is
+  never shown nor stored in the text. A turn and its corrections are
+  stored together, so a crash never leaves one without the other.
 
 ## Run a documentary debate
 
