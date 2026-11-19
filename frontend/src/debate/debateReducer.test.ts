@@ -15,14 +15,20 @@ import {
   statusEvent,
   token,
   verified,
-  errorEvent,
+  accepted,
+  rejected,
+  budgetUpdated,
+  cancelled,
+  directedQuestion,
+  questionUpdated,
 } from '../test/fixtures.ts'
+import type { DirectedQuestion } from '../api/types.ts'
 import {
   type DebateState,
   debateReducer,
   initialDebateState,
 } from './debateReducer.ts'
-import type { ServerEvent } from './protocol.ts'
+import type { CommandType, ServerEvent } from './protocol.ts'
 import { contradictionViews, interventionViews } from './views.ts'
 
 function apply(events: ServerEvent[], state = initialDebateState) {
@@ -451,27 +457,178 @@ describe('debateReducer verification failures', () => {
     ])
     expect(state.verifications[0].cost_eur).toBe('0.0020')
   })
+})
 
-  it('keeps a decision pending until the server answers', () => {
-    const awaiting = apply([
+function sent(state: DebateState, commandId: string, command: CommandType) {
+  return debateReducer(state, { type: 'commandSent', commandId, command })
+}
+
+describe('debateReducer commands', () => {
+  const runningState = () =>
+    apply([
+      snapshot(1, { debate: { ...detail().debate, status: 'running' } }),
+    ])
+
+  it('keeps a command pending until its ack, without moving the cursor', () => {
+    const pending = sent(runningState(), 'c-1', 'pause')
+    expect(pending.pendingCommands).toEqual({ 'c-1': 'pause' })
+
+    // A status change alone does not settle the command.
+    const pausing = apply([statusEvent(2, 'pausing', 'moderator_pause')], pending)
+    expect(pausing.debate?.status).toBe('pausing')
+    expect(pausing.pendingCommands).toEqual({ 'c-1': 'pause' })
+
+    const done = apply([accepted('c-1', 'pause')], pausing)
+    expect(done.pendingCommands).toEqual({})
+    expect(done.cursor).toBe(2)
+    expect(done.lastCommand).toMatchObject({
+      commandId: 'c-1',
+      type: 'pause',
+      outcome: 'accepted',
+    })
+    expect(done.error).toBeNull()
+  })
+
+  it('shows a rejected command with its Spanish message', () => {
+    const pending = sent(runningState(), 'c-2', 'resume')
+    const state = apply(
+      [rejected('c-2', 'resume', 'not_resumable', 'No se puede reanudar.')],
+      pending,
+    )
+
+    expect(state.pendingCommands).toEqual({})
+    expect(state.error).toEqual({
+      code: 'not_resumable',
+      message: 'No se puede reanudar.',
+    })
+    expect(state.lastCommand).toMatchObject({
+      commandId: 'c-2',
+      outcome: 'rejected',
+      message: 'No se puede reanudar.',
+    })
+  })
+
+  it('ignores a duplicate or unknown ack', () => {
+    const done = apply([accepted('c-1', 'pause')], sent(runningState(), 'c-1', 'pause'))
+
+    expect(apply([accepted('c-1', 'pause')], done)).toBe(done)
+    expect(
+      apply([rejected('c-9', 'stop', 'not_running', 'No está en marcha.')], done),
+    ).toBe(done)
+  })
+
+  it('marks unacknowledged commands unknown when a snapshot rebuilds the state', () => {
+    let state = apply(
+      [
+        completed(2, intervention('i-1', 'Hola.')),
+        started(3, 'i-2', 'p-beta'),
+      ],
+      runningState(),
+    )
+    state = sent(sent(state, 'c-1', 'pause'), 'c-2', 'set_budget')
+
+    const rebuilt = apply(
+      [
+        snapshot(9, {
+          debate: { ...detail().debate, status: 'paused' },
+          interventions: [
+            intervention('i-1', 'Hola.'),
+            intervention('i-1', 'Hola.'),
+          ],
+        }),
+      ],
+      state,
+    )
+
+    expect(rebuilt.pendingCommands).toEqual({})
+    expect(rebuilt.lastCommand).toMatchObject({
+      commandId: null,
+      outcome: 'unknown',
+    })
+    expect(rebuilt.lastCommand?.message).toMatch(/2 órdenes/)
+    expect(rebuilt.interventions.map((i) => i.id)).toEqual(['i-1'])
+    expect(rebuilt.live).toEqual({})
+    // A late ack from the old connection changes nothing.
+    expect(apply([accepted('c-1', 'pause')], rebuilt)).toBe(rebuilt)
+  })
+
+  it('applies a budget change to the costs, the config and the history', () => {
+    const state = apply(
+      [
+        budgetUpdated(2, {
+          max_cost_eur: '2.5',
+          previous_eur: '1',
+          committed_eur: '0.4',
+          remaining_eur: '2.1',
+          command_id: 'c-3',
+        }),
+      ],
+      runningState(),
+    )
+
+    expect(state.costs?.max_cost_eur).toBe('2.5')
+    expect(state.costs?.remaining_eur).toBe('2.1')
+    expect(state.debate?.config.max_cost_eur).toBe('2.5')
+    expect(state.budgetChanges).toMatchObject([
+      { previous_eur: '1', new_eur: '2.5', committed_eur: '0.4', command_id: 'c-3' },
+    ])
+    expect(state.cursor).toBe(2)
+  })
+
+  it('keeps the server cap and takes the live committed amount', () => {
+    const base = apply([
       snapshot(1, {
-        debate: { ...detail().debate, status: 'awaiting_verification' },
+        costs: {
+          ...detail().costs,
+          committed_eur: '0',
+          max_budget_cap_eur: '100',
+        },
       }),
     ])
-    const sent = debateReducer(awaiting, {
-      type: 'decisionSent',
-      decision: 'retry_verification',
-    })
-    expect(sent.decisionPending).toBe('retry_verification')
+    const costs = apply(
+      [
+        {
+          type: 'cost.updated',
+          debate_id: DEBATE_ID,
+          intervention_id: 'i-1',
+          seq: 2,
+          payload: {
+            ...detail().costs,
+            total_eur: '0.4',
+            committed_eur: '0.65',
+            remaining_eur: '0.35',
+          },
+        },
+      ],
+      base,
+    )
+    expect(costs.costs?.committed_eur).toBe('0.65')
+    expect(costs.costs?.max_budget_cap_eur).toBe('100')
 
-    expect(apply([statusEvent(2, 'running')], sent).decisionPending).toBeNull()
-    expect(
-      apply(
-        [errorEvent(null, 'not_awaiting_verification', 'No espera.')],
-        sent,
-      ).decisionPending,
-    ).toBeNull()
-    expect(apply([snapshot(5)], sent).decisionPending).toBeNull()
+    const budget = apply(
+      [budgetUpdated(3, { max_cost_eur: '2', committed_eur: '0.7' })],
+      costs,
+    )
+    expect(budget.costs?.committed_eur).toBe('0.7')
+    expect(budget.costs?.max_budget_cap_eur).toBe('100')
+  })
+
+  it('loads the budget history from the snapshot', () => {
+    const state = apply([
+      snapshot(1, {
+        budget_changes: [
+          {
+            previous_eur: '1',
+            new_eur: '3',
+            committed_eur: '0.2',
+            command_id: 'c-1',
+            created_at: '2026-11-17T10:00:00Z',
+          },
+        ],
+      }),
+    ])
+
+    expect(state.budgetChanges.map((c) => c.new_eur)).toEqual(['3'])
   })
 })
 
@@ -628,5 +785,287 @@ describe('contradictionViews', () => {
     expect(view.pending.map((c) => [c.ref, c.resolution])).toEqual([
       [null, 'open'],
     ])
+  })
+})
+
+describe('debateReducer moderator rows and topics', () => {
+  const moderatorRow = (id: string, overrides = {}) =>
+    intervention(id, '¿Cómo se financia?', {
+      speaker_id: 'moderator',
+      kind: 'moderator',
+      sequence: 5,
+      message_kind: 'challenge',
+      addressed_to: ['p-beta'],
+      refers_to_intervention_id: 'i-1',
+      ...overrides,
+    })
+
+  it('takes the current topic from the snapshot, else the question', () => {
+    expect(apply([snapshot(1)]).currentTopic).toBe(
+      '¿Debe ampliarse el transporte público?',
+    )
+    expect(apply([snapshot(1, { current_topic: 'Vivienda' })]).currentTopic)
+      .toBe('Vivienda')
+  })
+
+  it('follows topic changes announced live', () => {
+    const state = apply([
+      snapshot(1),
+      completed(
+        2,
+        intervention('t-1', 'Vivienda', {
+          speaker_id: 'moderator',
+          kind: 'topic_change',
+          sequence: 3,
+        }),
+      ),
+    ])
+
+    expect(state.currentTopic).toBe('Vivienda')
+    expect(interventionViews(state)).toEqual([
+      { role: 'topic', id: 't-1', roundNumber: 1, topic: 'Vivienda' },
+    ])
+  })
+
+  it('maps a moderator message to its own view with the recipient', () => {
+    const state = apply([snapshot(1), completed(2, moderatorRow('m-1'))])
+
+    expect(interventionViews(state)).toEqual([
+      {
+        role: 'moderator',
+        id: 'm-1',
+        roundNumber: 1,
+        content: '¿Cómo se financia?',
+        messageKind: 'challenge',
+        recipient: { name: 'Partido Beta', acronym: 'PBE', color: '#B3261E' },
+        refersTo: 'i-1',
+        // No directed question stored for it yet.
+        question: null,
+      },
+    ])
+  })
+
+  it('addresses a message without recipient to everyone', () => {
+    const state = apply([
+      snapshot(1, {
+        interventions: [
+          moderatorRow('m-1', {
+            addressed_to: [],
+            message_kind: null,
+            refers_to_intervention_id: null,
+          }),
+        ],
+      }),
+    ])
+
+    expect(interventionViews(state)[0]).toMatchObject({
+      role: 'moderator',
+      recipient: null,
+      messageKind: 'question',
+      refersTo: null,
+    })
+  })
+
+  it('removes a live turn cut by a moderator message', () => {
+    const state = apply([
+      snapshot(1, { debate: { ...detail().debate, status: 'running' } }),
+      started(2, 'i-1'),
+      token(3, 'i-1', 'Buenos'),
+      cancelled(4, 'i-1', 'moderator_message'),
+      completed(5, moderatorRow('m-1')),
+    ])
+
+    expect(state.live).toEqual({})
+    expect(state.interventions.map((i) => i.id)).toEqual(['m-1'])
+    expect(state.debate?.status).toBe('running')
+  })
+})
+
+describe('debateReducer corrections', () => {
+  it('lists the corrections of new interventions as views', () => {
+    const state = apply([
+      snapshot(1, {
+        interventions: [
+          intervention('i-2', 'Rectifico: el metro no es gratis.', {
+            corrections: [
+              { claim_id: 'c-1', ref: 'V-abc123', kind: 'corrected' },
+            ],
+          }),
+        ],
+      }),
+    ])
+
+    expect(interventionViews(state)[0]).toMatchObject({
+      role: 'party',
+      content: 'Rectifico: el metro no es gratis.',
+      corrections: [{ claimId: 'c-1', ref: 'V-abc123', kind: 'corrected' }],
+    })
+  })
+
+  it('adds a live resolution to the resolving intervention once', () => {
+    const base = apply([
+      snapshot(1, {
+        verifications: [
+          roundVerification(1, {
+            findings: [finding('c-1', { status: 'contradicted', ref: 'V-aaaaaa' })],
+          }),
+        ],
+      }),
+      completed(2, intervention('i-9', 'Rectifico lo dicho.', { sequence: 4 })),
+    ])
+    const state = apply([resolved(3, 'c-1'), resolved(4, 'c-1')], base)
+
+    expect(state.interventions[0].corrections).toEqual([
+      { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'corrected' },
+    ])
+  })
+
+  it('adds a recorded correction once, even without a resolution', () => {
+    const recorded = (seq: number): ServerEvent => ({
+      type: 'correction.recorded',
+      debate_id: DEBATE_ID,
+      intervention_id: 'i-9',
+      seq,
+      payload: {
+        intervention_id: 'i-9',
+        claim_id: 'c-1',
+        ref: 'V-aaaaaa',
+        kind: 'acknowledged',
+      },
+    })
+    const base = apply([
+      snapshot(1),
+      completed(2, intervention('i-9', 'Reconozco el error.', { sequence: 4 })),
+    ])
+    const state = apply([recorded(3), recorded(4)], base)
+
+    expect(state.interventions[0].corrections).toEqual([
+      { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'acknowledged' },
+    ])
+    expect(interventionViews(state)[0]).toMatchObject({
+      corrections: [{ claimId: 'c-1', ref: 'V-aaaaaa', kind: 'acknowledged' }],
+    })
+    // After `claim.resolved` for the same pair, nothing is repeated.
+    const both = apply([resolved(3, 'c-1'), recorded(4)], base)
+    expect(both.interventions[0].corrections).toHaveLength(1)
+    // Already in the snapshot: unchanged.
+    const fromSnapshot = apply(
+      [
+        snapshot(5, {
+          interventions: [
+            intervention('i-9', 'Reconozco el error.', {
+              sequence: 4,
+              corrections: [
+                { claim_id: 'c-1', ref: 'V-aaaaaa', kind: 'acknowledged' },
+              ],
+            }),
+          ],
+        }),
+        recorded(6),
+      ],
+    )
+    expect(fromSnapshot.interventions[0].corrections).toHaveLength(1)
+  })
+
+  it('does not repeat as a chip a correction already shown as a marker', () => {
+    const state = apply([
+      snapshot(1, {
+        interventions: [
+          intervention('i-2', 'Me corrijo [RECTIFICO V-abc123].', {
+            corrections: [
+              { claim_id: 'c-1', ref: 'V-abc123', kind: 'corrected' },
+            ],
+          }),
+        ],
+      }),
+    ])
+
+    expect(interventionViews(state)[0]).toMatchObject({ corrections: [] })
+  })
+
+  describe('directed questions', () => {
+    it('loads them from the snapshot, ordered and unique by id', () => {
+      const state = apply([
+        snapshot(1, {
+          directed_questions: [
+            directedQuestion({ id: 3, created_at: '2026-11-17T10:05:00Z' }),
+            directedQuestion({ id: 1, created_at: '2026-11-17T10:02:00Z' }),
+            directedQuestion({ id: 2, created_at: '2026-11-17T10:02:00Z' }),
+            directedQuestion({ id: 1, status: 'answered' }),
+          ],
+        }),
+      ])
+
+      expect(state.directedQuestions.map((q) => q.id)).toEqual([1, 2, 3])
+      expect(state.directedQuestions[0].status).toBe('pending')
+    })
+
+    it('starts empty for servers without directed questions', () => {
+      expect(apply([snapshot(1)]).directedQuestions).toEqual([])
+    })
+
+    it('upserts question.updated by id', () => {
+      const created = apply([
+        snapshot(1),
+        questionUpdated(2, directedQuestion({ id: 5 })),
+      ])
+      expect(created.directedQuestions).toEqual([directedQuestion({ id: 5 })])
+
+      const answered = directedQuestion({
+        id: 5,
+        status: 'answered',
+        response_intervention_id: 'i-7',
+        resolved_at: '2026-11-17T10:09:00Z',
+      })
+      const state = apply(
+        [
+          questionUpdated(
+            3,
+            directedQuestion({ id: 4, created_at: '2026-11-17T10:00:00Z' }),
+          ),
+          questionUpdated(4, answered),
+        ],
+        created,
+      )
+      expect(state.directedQuestions.map((q) => q.id)).toEqual([4, 5])
+      expect(state.directedQuestions[1]).toEqual(answered)
+      // A replay already reflected by the cursor changes nothing.
+      expect(apply([questionUpdated(4, directedQuestion({ id: 5 }))], state))
+        .toBe(state)
+    })
+
+    it('replaces the questions on a later snapshot', () => {
+      const stopped = directedQuestion({
+        id: 5,
+        status: 'cancelled',
+        reason: 'debate_stopped',
+      })
+      const live = apply([
+        snapshot(1),
+        questionUpdated(2, directedQuestion({ id: 5 })),
+      ])
+      const state = apply(
+        [
+          snapshot(3, {
+            directed_questions: [
+              stopped,
+            ],
+          }),
+        ],
+        live,
+      )
+      expect(state.directedQuestions).toEqual([
+        stopped,
+      ])
+    })
+
+    it('keeps a question with an unknown status without failing', () => {
+      const odd = {
+        ...directedQuestion({ id: 8 }),
+        status: 'archived',
+      } as unknown as DirectedQuestion
+      const state = apply([snapshot(1), questionUpdated(2, odd)])
+      expect(state.directedQuestions).toEqual([odd])
+    })
   })
 })

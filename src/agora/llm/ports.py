@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from agora.billing.models import TokenUsage
 
 Role = Literal['system', 'user', 'assistant']
+# Hidden reasoning a model may spend before answering; `None` = not sent.
+ReasoningEffort = Literal['low', 'medium', 'high']
 
 
 class ChatMessage(BaseModel):
@@ -21,7 +23,8 @@ class LLMRequest(BaseModel):
   """A chat completion request.
 
   `metadata` carries attribution such as `agent_id` or `purpose`, used by
-  the cost gateway to account for spend.
+  the cost gateway to account for spend. `reasoning_effort` is forwarded
+  only when set; adapters without reasoning support ignore it.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -30,18 +33,24 @@ class LLMRequest(BaseModel):
   model: str | None = None
   max_tokens: Annotated[int, Field(ge=1)] | None = None
   temperature: Annotated[float, Field(ge=0, le=2)] | None = None
+  reasoning_effort: ReasoningEffort | None = None
   metadata: dict[str, str] = Field(default_factory=dict)
 
 
 class LLMResponse(BaseModel):
   """A completed generation. `usage` is `None` when the provider did not
-  report token usage; the cost layer then records its estimate."""
+  report token usage; the cost layer then records its estimate.
+
+  `finish_reason` is normalized by the adapter: `'stop'` for a natural
+  end, `'length'` when the provider cut the output at `max_tokens`, any
+  other provider reason as given, or `None` when none was reported."""
 
   model_config = ConfigDict(frozen=True)
 
   content: str
   model: str
   usage: TokenUsage | None
+  finish_reason: str | None = None
 
 
 class TextDelta(BaseModel):

@@ -11,22 +11,48 @@
 //   replays and older events are dropped by the `seq` cursor.
 // - `claim.resolved` updates the matching finding by claim id; applying
 //   it twice gives the same state.
-// - A verification decision (retry / skip) sent by the moderator stays
-//   pending until the server answers with a status change, an error or a
-//   snapshot, so it cannot be sent twice.
+// - A moderator command written to the socket stays pending, keyed by
+//   its `command_id`, until its `command.accepted` / `command.rejected`
+//   ack. Acks carry `seq: null` and never move the cursor; an ack for an
+//   id that is not pending (a duplicate, or one from a previous
+//   connection) is ignored. A status change never settles a command.
+// - A snapshot (every reconnect) drops pending commands: their acks were
+//   lost with the connection, so they are reported as unknown and the
+//   snapshot shows their outcome.
+// - `budget.updated` replaces the limit and the remaining budget.
+// - The current topic is the snapshot's `current_topic` (else the
+//   question) and follows live `topic_change` moderator rows.
+// - `claim.resolved` also records the correction on the resolving
+//   intervention (`corrections` arrive after `intervention.completed`).
+// - `correction.recorded` adds a correction row to its intervention (also
+//   when the resolution did not move); a correction already listed for the
+//   same intervention and claim is never added twice.
+// - `cost.updated` replaces the figures but keeps `max_budget_cap_eur`,
+//   which only snapshots carry.
+// - Directed questions come from the snapshot (which replaces them) and
+//   `question.updated` replaces the entry with the same id; they stay
+//   unique by id, ordered by `created_at` then id. Unknown statuses are
+//   kept as received (the views decide what to show).
 
 import type {
+  BudgetChange,
   Costs,
   Debate,
+  DirectedQuestion,
   Intervention,
+  InterventionCorrection,
   Party,
   Round,
   RoundVerification,
 } from '../api/types.ts'
+import {
+  commandAcceptedMessage,
+  commandsUnknownMessage,
+} from './labels.ts'
 import type {
+  CommandType,
   LiveInterventionPayload,
   ServerEvent,
-  VerificationDecision,
 } from './protocol.ts'
 
 export type LiveIntervention = LiveInterventionPayload
@@ -48,15 +74,33 @@ export interface DebateState {
   // Latest server or client error. Cleared by `dismissError`, by the next
   // snapshot and by the next status change (see `alerts.ts`).
   error: { code: string; message: string } | null
-  // Decision written to the socket and not answered yet.
-  decisionPending: VerificationDecision | null
+  // Commands written to the socket and not acknowledged yet, by id.
+  pendingCommands: Record<string, CommandType>
+  // Outcome of the latest settled command (or of the commands lost with
+  // a connection), announced to the moderator.
+  lastCommand: CommandOutcome | null
+  // Oldest first.
+  budgetChanges: BudgetChange[]
+  // Latest topic change, else the question; `null` before the snapshot.
+  currentTopic: string | null
+  // Oldest first, unique by id.
+  directedQuestions: DirectedQuestion[]
+}
+
+export interface CommandOutcome {
+  // `null` for commands lost with the connection.
+  commandId: string | null
+  type: CommandType | null
+  outcome: 'accepted' | 'rejected' | 'unknown'
+  // Spanish.
+  message: string
 }
 
 export type DebateAction =
   | { type: 'event'; event: ServerEvent }
   | { type: 'error'; code: string; message: string }
   | { type: 'dismissError' }
-  | { type: 'decisionSent'; decision: VerificationDecision }
+  | { type: 'commandSent'; commandId: string; command: CommandType }
 
 export const initialDebateState: DebateState = {
   cursor: null,
@@ -70,7 +114,11 @@ export const initialDebateState: DebateState = {
   verifications: [],
   statusMessage: null,
   error: null,
-  decisionPending: null,
+  pendingCommands: {},
+  lastCommand: null,
+  budgetChanges: [],
+  currentTopic: null,
+  directedQuestions: [],
 }
 
 export function debateReducer(
@@ -78,14 +126,16 @@ export function debateReducer(
   action: DebateAction,
 ): DebateState {
   if (action.type === 'error') {
+    return { ...state, error: { code: action.code, message: action.message } }
+  }
+  if (action.type === 'commandSent') {
     return {
       ...state,
-      error: { code: action.code, message: action.message },
-      decisionPending: null,
+      pendingCommands: {
+        ...state.pendingCommands,
+        [action.commandId]: action.command,
+      },
     }
-  }
-  if (action.type === 'decisionSent') {
-    return { ...state, decisionPending: action.decision }
   }
   if (action.type === 'dismissError') {
     return state.error === null ? state : { ...state, error: null }
@@ -93,10 +143,13 @@ export function debateReducer(
   const { event } = action
   if (event.type === 'error') {
     const { code, message } = event.payload
-    return { ...state, error: { code, message }, decisionPending: null }
+    return { ...state, error: { code, message } }
+  }
+  if (event.type === 'command.accepted' || event.type === 'command.rejected') {
+    return settleCommand(state, event)
   }
   if (event.type === 'debate.snapshot') {
-    return fromSnapshot(event.payload, event.seq)
+    return fromSnapshot(event.payload, event.seq, state)
   }
   if (state.cursor === null || event.seq <= state.cursor) {
     return state
@@ -104,13 +157,58 @@ export function debateReducer(
   return { ...applyLive(state, event), cursor: event.seq }
 }
 
+function settleCommand(
+  state: DebateState,
+  event: Extract<
+    ServerEvent,
+    { type: 'command.accepted' | 'command.rejected' }
+  >,
+): DebateState {
+  const { command_id: commandId, type } = event.payload
+  if (!(commandId in state.pendingCommands)) {
+    return state
+  }
+  const pendingCommands = { ...state.pendingCommands }
+  delete pendingCommands[commandId]
+  if (event.type === 'command.accepted') {
+    return {
+      ...state,
+      pendingCommands,
+      lastCommand: {
+        commandId,
+        type,
+        outcome: 'accepted',
+        message: commandAcceptedMessage(type),
+      },
+    }
+  }
+  const { code, message } = event.payload
+  return {
+    ...state,
+    pendingCommands,
+    error: { code, message },
+    lastCommand: { commandId, type, outcome: 'rejected', message },
+  }
+}
+
 function fromSnapshot(
   payload: Extract<ServerEvent, { type: 'debate.snapshot' }>['payload'],
   seq: number,
+  previous: DebateState,
 ): DebateState {
   const live = payload.live_intervention
+  const lost = Object.keys(previous.pendingCommands).length
   return {
     ...initialDebateState,
+    lastCommand:
+      lost === 0
+        ? previous.lastCommand
+        : {
+            commandId: null,
+            type: null,
+            outcome: 'unknown',
+            message: commandsUnknownMessage(lost),
+          },
     cursor: seq,
     debate: payload.debate,
     participants: payload.participants,
@@ -121,12 +219,24 @@ function fromSnapshot(
     costs: payload.costs,
     // Absent in payloads from servers older than Phase 3.
     verifications: sortVerifications(payload.verifications ?? []),
+    budgetChanges: payload.budget_changes ?? [],
+    currentTopic: payload.current_topic ?? payload.debate.question,
+    directedQuestions: sortQuestions(payload.directed_questions ?? []),
   }
 }
 
 function applyLive(
   state: DebateState,
-  event: Exclude<ServerEvent, { type: 'debate.snapshot' | 'error' }>,
+  event: Exclude<
+    ServerEvent,
+    {
+      type:
+        | 'debate.snapshot'
+        | 'error'
+        | 'command.accepted'
+        | 'command.rejected'
+    }
+  >,
 ): DebateState {
   switch (event.type) {
     case 'debate.status': {
@@ -140,7 +250,6 @@ function applyLive(
         statusMessage: message,
         // The debate moved on, so an earlier command error is stale.
         error: null,
-        decisionPending: null,
       }
     }
     case 'round.started': {
@@ -204,6 +313,10 @@ function applyLive(
         interventions: known
           ? state.interventions
           : sortInterventions([...state.interventions, value]),
+        currentTopic:
+          !known && value.kind === 'topic_change'
+            ? value.content
+            : state.currentTopic,
       }
     }
     case 'intervention.cancelled': {
@@ -224,14 +337,29 @@ function applyLive(
     }
     case 'claim.resolved': {
       const value = event.payload
+      const interventions =
+        value.resolution === 'open'
+          ? state.interventions
+          : withCorrection(
+              state.interventions,
+              value.resolved_by_intervention_id,
+              {
+                claim_id: value.claim_id,
+                ref: value.ref,
+                kind: value.resolution,
+              },
+            )
       const known = state.verifications.some((v) =>
         v.findings.some((f) => f.claim_id === value.claim_id),
       )
       if (!known) {
-        return state
+        return interventions === state.interventions
+          ? state
+          : { ...state, interventions }
       }
       return {
         ...state,
+        interventions,
         verifications: state.verifications.map((v) => ({
           ...v,
           findings: v.findings.map((f) =>
@@ -249,8 +377,92 @@ function applyLive(
       }
     }
     case 'cost.updated':
-      return { ...state, costs: event.payload }
+      return {
+        ...state,
+        costs: {
+          ...event.payload,
+          max_budget_cap_eur:
+            event.payload.max_budget_cap_eur ??
+            state.costs?.max_budget_cap_eur,
+        },
+      }
+    case 'correction.recorded': {
+      const value = event.payload
+      const interventions = withCorrection(
+        state.interventions,
+        value.intervention_id,
+        { claim_id: value.claim_id, ref: value.ref, kind: value.kind },
+      )
+      return interventions === state.interventions
+        ? state
+        : { ...state, interventions }
+    }
+    case 'question.updated': {
+      const value = event.payload
+      return {
+        ...state,
+        directedQuestions: sortQuestions([
+          ...state.directedQuestions.filter((q) => q.id !== value.id),
+          value,
+        ]),
+      }
+    }
+    case 'budget.updated': {
+      const value = event.payload
+      const change: BudgetChange = {
+        previous_eur: value.previous_eur,
+        new_eur: value.max_cost_eur,
+        committed_eur: value.committed_eur,
+        command_id: value.command_id,
+        created_at: new Date().toISOString(),
+      }
+      return {
+        ...state,
+        debate:
+          state.debate === null
+            ? null
+            : {
+                ...state.debate,
+                config: {
+                  ...state.debate.config,
+                  max_cost_eur: value.max_cost_eur,
+                },
+              },
+        costs:
+          state.costs === null
+            ? null
+            : {
+                ...state.costs,
+                max_cost_eur: value.max_cost_eur,
+                remaining_eur: value.remaining_eur,
+                committed_eur: value.committed_eur,
+              },
+        budgetChanges: [...state.budgetChanges, change],
+      }
+    }
   }
+}
+
+// The intervention gains the correction once (by claim id).
+function withCorrection(
+  interventions: Intervention[],
+  interventionId: string,
+  correction: InterventionCorrection,
+): Intervention[] {
+  const target = interventions.find((i) => i.id === interventionId)
+  if (
+    target === undefined ||
+    (target.corrections ?? []).some(
+      (c) => c.claim_id === correction.claim_id,
+    )
+  ) {
+    return interventions
+  }
+  return interventions.map((i) =>
+    i === target
+      ? { ...i, corrections: [...(i.corrections ?? []), correction] }
+      : i,
+  )
 }
 
 function without(
@@ -272,12 +484,28 @@ function latestRound(rounds: Round[]): number | null {
   )
 }
 
+// Unique by id (the first one wins), in transcript order.
 function sortInterventions(values: Intervention[]): Intervention[] {
-  return [...values].sort(
+  const unique = new Map<string, Intervention>()
+  for (const value of values) {
+    if (!unique.has(value.id)) unique.set(value.id, value)
+  }
+  return [...unique.values()].sort(
     (a, b) => a.round_number - b.round_number || a.sequence - b.sequence,
   )
 }
 
 function sortVerifications(values: RoundVerification[]): RoundVerification[] {
   return [...values].sort((a, b) => a.round_number - b.round_number)
+}
+
+// Unique by id (the first one wins), by creation time then id.
+function sortQuestions(values: DirectedQuestion[]): DirectedQuestion[] {
+  const unique = new Map<number, DirectedQuestion>()
+  for (const value of values) {
+    if (!unique.has(value.id)) unique.set(value.id, value)
+  }
+  return [...unique.values()].sort(
+    (a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id,
+  )
 }

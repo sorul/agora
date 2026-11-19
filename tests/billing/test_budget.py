@@ -3,6 +3,7 @@ from decimal import Decimal
 import pytest
 
 from agora.billing.budget import (
+  BudgetBelowCommittedError,
   BudgetExceededError,
   BudgetGuard,
   WordTokenCounter,
@@ -91,3 +92,34 @@ def test_pricing_unavailable_error() -> None:
   assert error.estimate_eur is None
   assert error.remaining_eur == Decimal('1.0')
   assert 'openai/x' in str(error)
+
+
+def test_committed_counts_spent_and_reserved() -> None:
+  guard = BudgetGuard(Decimal('1'), spent=Decimal('0.2'))
+  guard.reserve(Decimal('0.3'))
+
+  assert guard.committed == Decimal('0.5')
+  assert guard.remaining == Decimal('0.5')
+
+
+def test_set_limit_raises_or_lowers_down_to_committed() -> None:
+  guard = BudgetGuard(Decimal('1'), spent=Decimal('0.2'))
+  guard.reserve(Decimal('0.3'))
+
+  guard.set_limit(Decimal('3'))
+  assert guard.remaining == Decimal('2.5')
+  guard.set_limit(Decimal('0.5'))
+  assert guard.remaining == 0
+  with pytest.raises(BudgetExceededError):
+    guard.reserve(Decimal('0.01'))
+
+
+def test_set_limit_below_committed_is_refused() -> None:
+  guard = BudgetGuard(Decimal('1'), spent=Decimal('0.2'))
+  guard.reserve(Decimal('0.3'))
+
+  with pytest.raises(BudgetBelowCommittedError) as raised:
+    guard.set_limit(Decimal('0.49'))
+
+  assert raised.value.committed_eur == Decimal('0.5')
+  assert guard.max_cost_eur == Decimal('1')

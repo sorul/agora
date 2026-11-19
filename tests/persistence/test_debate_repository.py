@@ -7,6 +7,7 @@ import pytest
 from agora.debate.errors import (
   DebateNotFoundError,
   DuplicateInterventionError,
+  InvalidStatusTransitionError,
   UnknownPartyError,
 )
 from agora.debate.models import (
@@ -96,6 +97,7 @@ async def test_update_status_stores_and_replaces_reason(
   repository: SqliteDebateRepository,
 ) -> None:
   await repository.add(make_debate())
+  await repository.update_status('debate-1', DebateStatus.RUNNING)
 
   await repository.update_status(
     'debate-1', DebateStatus.PAUSED, reason='budget_exhausted'
@@ -109,6 +111,69 @@ async def test_update_status_stores_and_replaces_reason(
   assert paused.status_reason == 'budget_exhausted'
   assert running is not None
   assert running.status_reason is None
+
+
+async def test_update_status_rejects_an_invalid_transition(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+
+  with pytest.raises(InvalidStatusTransitionError) as raised:
+    await repository.update_status(
+      'debate-1', DebateStatus.FINISHED, reason='x'
+    )
+
+  stored = await repository.get('debate-1')
+  assert stored is not None
+  assert stored.status is DebateStatus.CREATED
+  assert stored.status_reason is None
+  assert raised.value.source is DebateStatus.CREATED
+  assert raised.value.target is DebateStatus.FINISHED
+
+
+async def test_terminal_debates_reject_every_status_write(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+  await repository.update_status('debate-1', DebateStatus.RUNNING)
+  await repository.update_status('debate-1', DebateStatus.FINISHED)
+
+  for status in DebateStatus:
+    with pytest.raises(InvalidStatusTransitionError):
+      await repository.update_status('debate-1', status)
+
+
+async def test_same_state_write_replaces_the_reason(
+  repository: SqliteDebateRepository,
+) -> None:
+  await repository.add(make_debate())
+  await repository.update_status('debate-1', DebateStatus.RUNNING)
+  await repository.update_status(
+    'debate-1', DebateStatus.PAUSED, reason='budget_exhausted'
+  )
+
+  await repository.update_status(
+    'debate-1', DebateStatus.PAUSED, reason='moderator_pause'
+  )
+
+  stored = await repository.get('debate-1')
+  assert stored is not None
+  assert stored.status_reason == 'moderator_pause'
+
+
+async def test_historical_statuses_stay_readable(
+  repository: SqliteDebateRepository, conn: aiosqlite.Connection
+) -> None:
+  await repository.add(make_debate())
+  for status in DebateStatus:
+    await conn.execute(
+      'UPDATE debates SET status = ? WHERE id = ?',
+      (status.value, 'debate-1'),
+    )
+    await conn.commit()
+    stored = await repository.get('debate-1')
+    assert stored is not None
+    assert stored.status is status
 
 
 async def test_update_status_of_missing_debate_raises(

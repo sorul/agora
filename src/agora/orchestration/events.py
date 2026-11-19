@@ -10,7 +10,8 @@ Event types and payload fields:
 
 - `debate.status`: `status`, `reason` (or `None`), `message` (Spanish, or
   `None`).
-- `round.started`: `round_number`.
+- `round.started`: `round_number`; `resumed: true` when a resumed debate
+  reopens a round it had started (no new round row).
 - `round.completed`: `round_number`, `status` (`completed`|`cancelled`),
   `reason` (coordinator end reason, or `None`).
 - `round.verified`: the round's fact-check state, published after it is
@@ -25,19 +26,65 @@ Event types and payload fields:
   claim), `speaker_id`, `resolution` (`acknowledged`|`corrected`),
   `resolved_by_intervention_id`, `resolved_at`. Published after the
   matching `intervention.completed`, with that intervention's id.
+- `correction.recorded`: one `intervention_corrections` row was stored
+  for an intervention (every accepted marker, also when the claim's
+  resolution did not move, e.g. a repeated rectification):
+  `intervention_id`, `claim_id`, `ref`, `kind`
+  (`acknowledged`|`corrected`). Published after any `claim.resolved` of
+  the same intervention, with its id; the row is also in later
+  snapshots (`interventions[].corrections`), so clients dedupe by
+  intervention and claim.
 - `intervention.started`: `intervention_id`, `party_id`, `acronym`,
   `display_name`, `round_number`, `sequence`, `kind`, `reason`
   (coordinator selection reason), `addressed_by` (party id or `None`).
 - `intervention.token`: `text`.
 - `intervention.completed`: `intervention` (the persisted intervention,
   including `truncated`: cut at the word limit). Its `event_seq` is the
-  envelope's `seq` and is not repeated in the payload.
-- `intervention.cancelled`: `reason`; the partial text is discarded.
+  envelope's `seq` and is not repeated in the payload. Moderator rows are
+  announced the same way, with no `started`/`token` events before:
+  `speaker_id` `moderator` and `kind` `moderator` (`message_kind`,
+  `addressed_to`, `refers_to_intervention_id`) or `topic_change`
+  (`content` is the new topic).
+- `intervention.cancelled`: `reason` (`moderator_stop`,
+  `server_shutdown`, `moderator_pause`, or `moderator_message` when a
+  moderator message cut the turn); the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
+  `committed_eur` (the ledger total, or the live guard's spent plus
+  reserved when higher: what `set_budget` must not go below),
   `max_cost_eur`, `actual_eur` (confirmed by provider usage) and
   `estimated_eur` (estimated, incomplete or pending calls) as decimal
-  strings, plus `has_incomplete` (bool).
+  strings, plus `has_incomplete` (bool). `max_cost_eur` is the live
+  limit, so it reflects a `set_budget` applied during the run.
+- `budget.updated`: the moderator changed the cost limit (`set_budget`):
+  `max_cost_eur` (new), `previous_eur`, `committed_eur` (ledger total,
+  or the live guard's spent plus reserved when higher) and
+  `remaining_eur` (`max_cost_eur - committed_eur`, never negative) as
+  decimal strings, plus `command_id` (or `None`). The status does not
+  change.
+- `question.updated`: a directed moderator question was stored or
+  changed status (see `agora.debate.questions`), published after the
+  commit: `id`, `moderator_intervention_id`, `target_party`, `status`
+  (`pending`|`answered`|`cancelled`|`unanswerable`),
+  `response_intervention_id` (the answering turn, or `None`), `reason`
+  (`debate_stopped`|`debate_failed`|`no_turns_left`, or `None`),
+  `created_at`, `resolved_at` (or `None`). Creation publishes it with
+  `pending` right after the moderator row's `intervention.completed`;
+  an answer, right after the answering turn's `intervention.completed`
+  (and its correction events); terminal outcomes, right after the
+  terminal `debate.status`. The same entries are in later snapshots
+  (`directed_questions`); clients replace by `id`.
 - `error`: `code`, `message` (Spanish).
+
+Connection-only messages (`ConnectionMessageType`) are sent by the
+WebSocket to one client, never through the sink, and carry `seq: null`
+(except the snapshot, whose `seq` is its cursor):
+
+- `debate.snapshot`: the persisted state on connect.
+- `command.accepted`: `command_id`, `type`; sent to the sender after the
+  command's effect is persisted (its `debate.status` events, if any, are
+  published on the bus as usual).
+- `command.rejected`: `command_id`, `type`, `code`, `message` (Spanish).
+- `error` (with `seq: null`): a rejected message without `command_id`.
 """
 
 from typing import Any, Literal, Protocol
@@ -52,11 +99,22 @@ EventType = Literal[
   'round.completed',
   'round.verified',
   'claim.resolved',
+  'correction.recorded',
   'intervention.started',
   'intervention.token',
   'intervention.completed',
   'intervention.cancelled',
   'cost.updated',
+  'budget.updated',
+  'question.updated',
+  'error',
+]
+
+
+ConnectionMessageType = Literal[
+  'debate.snapshot',
+  'command.accepted',
+  'command.rejected',
   'error',
 ]
 

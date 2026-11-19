@@ -15,6 +15,7 @@ from tests.verification.conftest import (
 )
 
 from agora.billing.budget import BudgetExceededError
+from agora.debate.models import InterventionKind
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.llm.fake import FakeLLM
 from agora.llm.ports import LLMRequest
@@ -757,3 +758,30 @@ def test_prompts_are_neutral_and_spanish() -> None:
   assert 'no significa que el' in verification_system
   assert 'no que la' in verification_system
   assert 'predicciones no son hechos' in verification_system
+
+
+async def test_moderator_rows_are_never_claim_sources(env: Env) -> None:
+  llm = FakeLLM()
+
+  result = await run(
+    env,
+    llm,
+    intervention(
+      'm1',
+      'moderator',
+      UNEMPLOYMENT,
+      sequence=1,
+      kind=InterventionKind.MODERATOR,
+    ),
+    intervention(
+      't1',
+      'moderator',
+      'El paro juvenil',
+      sequence=2,
+      kind=InterventionKind.TOPIC_CHANGE,
+    ),
+  )
+
+  # Nothing a party said: no extraction call, no claim.
+  assert llm.requests == []
+  assert result.claims == ()

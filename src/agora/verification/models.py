@@ -13,7 +13,6 @@ Predictions, opinions and rhetoric are always `not_verifiable`.
 import hashlib
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
@@ -22,6 +21,7 @@ from typing import Annotated, Any, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agora.knowledge.models import CITATION_EXCERPT_MAX_CHARS
+from agora.knowledge.models import SourceContext as SourceContext  # re-export
 from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
 
 CLAIM_TEXT_MAX_CHARS = 500
@@ -81,21 +81,6 @@ class VerdictFlag(StrEnum):
   MULTIPLE_VERSIONS = 'multiple_versions'
 
 
-@dataclass(frozen=True)
-class SourceContext:
-  """Temporal metadata of a passage's document, read from SQLite when
-  the claim is verified. `has_versions`: other documents of the corpus
-  are versions of the same source."""
-
-  publication_date: date | None = None
-  effective_date: date | None = None
-  document_version: str | None = None
-  source_title: str | None = None
-  source_key: str | None = None
-  party_id: str | None = None
-  has_versions: bool = False
-
-
 class RoundVerificationStatus(StrEnum):
   """`not_applicable`: simulation mode or fact-checking disabled; such a
   round was never checked and must not be shown as verified. `skipped`:
@@ -114,10 +99,12 @@ class RoundVerificationStatus(StrEnum):
 class ClaimResolution(StrEnum):
   """What the responsible speaker did about a `contradicted` claim.
 
-  Only an explicit marker in a later intervention of that speaker changes
-  it (`[RECONOZCO V-…]` → `acknowledged`, `[RECTIFICO V-…]` →
-  `corrected`); silence never does, and `corrected` is final. Claims with
-  any other verdict stay `open` and are never resolvable.
+  Only an explicit entry in the trailing correction metadata block of a
+  later intervention of that speaker changes it (`reconoce` →
+  `acknowledged`, `rectifica` → `corrected`; see
+  `orchestration.corrections`); silence never does, and `corrected` is
+  final. Claims with any other verdict stay `open` and are never
+  resolvable.
   """
 
   OPEN = 'open'
@@ -323,6 +310,22 @@ class VerifiedClaim(BaseModel):
       self.verdict is not None
       and self.verdict.status is VerificationStatus.CONTRADICTED
     )
+
+
+class InterventionCorrection(BaseModel):
+  """An intervention explicitly correcting (`corrected`) or acknowledging
+  (`acknowledged`) a contradicted claim of its speaker: the internal
+  marker and its natural-language sentence (see
+  `orchestration.corrections`). One per intervention and claim."""
+
+  model_config = ConfigDict(frozen=True)
+
+  debate_id: NonEmptyStr
+  intervention_id: NonEmptyStr
+  claim_id: NonEmptyStr
+  ref: Annotated[str, Field(pattern=r'^V-[0-9a-f]{6,64}$')]
+  kind: ClaimResolution
+  created_at: UtcDatetime = Field(default_factory=utc_now)
 
 
 class RoundVerification(BaseModel):

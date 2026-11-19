@@ -3,10 +3,10 @@
 Money is always a decimal string in euros; datetimes are ISO 8601.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
   AfterValidator,
@@ -21,6 +21,7 @@ from agora.billing.models import (
   CostBreakdown,
   format_eur,
 )
+from agora.debate.budget import BudgetChange
 from agora.debate.models import (
   GROUNDING_MODES,
   Debate,
@@ -28,6 +29,7 @@ from agora.debate.models import (
   Intervention,
   Round,
 )
+from agora.debate.questions import DirectedQuestion
 from agora.knowledge.ingestion import IngestionAction
 from agora.knowledge.metadata import source_versions
 from agora.knowledge.models import (
@@ -38,11 +40,16 @@ from agora.knowledge.models import (
 )
 from agora.personas.models import Participant
 from agora.verification.models import (
+  InterventionCorrection,
   RoundVerification,
   VerificationAttempt,
   VerifiedClaim,
 )
 from agora.verification.report import round_report
+
+
+def _optional_eur(amount: Decimal | None) -> str | None:
+  return None if amount is None else format_eur(amount)
 
 
 class _Out(BaseModel):
@@ -100,6 +107,7 @@ class DebateConfigOut(_Out):
   grounding_mode: str
   memory_recent_interventions: int
   fact_check_enabled: bool = True
+  model: str | None = None
 
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
@@ -112,19 +120,28 @@ class DebateConfigOut(_Out):
       fact_check_enabled=config.fact_check_enabled,
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
+      model=config.model,
     )
 
 
 class DebateDefaultsOut(DebateConfigOut):
-  """Defaults plus the grounding modes a new debate may choose."""
+  """Defaults plus the grounding modes a new debate may choose and the
+  server cap on any budget (`max_budget_cap_eur`, the highest
+  `set_budget` amount accepted; `None` when not given)."""
 
   grounding_modes: list[str] = Field(
     default_factory=lambda: [str(mode) for mode in GROUNDING_MODES]
   )
+  max_budget_cap_eur: str | None = None
 
   @classmethod
-  def of(cls, config: DebateConfig) -> 'DebateDefaultsOut':
-    return cls(**DebateConfigOut.of(config).model_dump())
+  def of(
+    cls, config: DebateConfig, *, max_budget_cap_eur: Decimal | None = None
+  ) -> 'DebateDefaultsOut':
+    return cls(
+      **DebateConfigOut.of(config).model_dump(),
+      max_budget_cap_eur=_optional_eur(max_budget_cap_eur),
+    )
 
 
 class DebateConfigIn(BaseModel):
@@ -143,6 +160,7 @@ class DebateConfigIn(BaseModel):
   grounding_mode: str | None = None
   memory_recent_interventions: int | None = None
   fact_check_enabled: bool | None = None
+  model: str | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -152,6 +170,23 @@ def _unique(values: list[str]) -> list[str]:
   if len(set(values)) != len(values):
     raise ValueError('party_ids must be unique')
   return values
+
+
+class ModelOut(_Out):
+  """A model a new debate may choose (`GET /api/models`).
+
+  Prices are EUR per 1k tokens as decimal strings, `None` when unknown.
+  """
+
+  id: str
+  label: str
+  reasoning: bool
+  min_words: int
+  max_words: int
+  default_words: int
+  price_in_eur_per_1k: str | None
+  price_out_eur_per_1k: str | None
+  default: bool
 
 
 class DebateCreateIn(BaseModel):
@@ -226,14 +261,48 @@ class CitationOut(_Out):
     return cls.model_validate(citation.model_dump(mode='json'))
 
 
+class InterventionCorrectionOut(_Out):
+  """A contradicted claim the intervention explicitly corrects
+  (`kind` `corrected`) or acknowledges (`acknowledged`) in natural
+  language; `claim_id` / `ref` identify the original finding."""
+
+  claim_id: str
+  ref: str
+  kind: str
+
+  @classmethod
+  def of(
+    cls, correction: InterventionCorrection
+  ) -> 'InterventionCorrectionOut':
+    return cls(
+      claim_id=correction.claim_id,
+      ref=correction.ref,
+      kind=correction.kind.value,
+    )
+
+
 class InterventionOut(_Out):
   """Same fields as the `intervention.completed` event payload, plus
   `event_seq`: the `seq` of that event (the envelope's `seq`), `None` for
-  older rows or an intervention not announced yet.
+  older rows or an intervention not announced yet, and `corrections`.
+
+  `corrections` lists the contradicted claims this intervention
+  explicitly corrects or acknowledges (resolved right after the
+  `intervention.completed` event, announced live as `claim.resolved`);
+  `content` never contains the internal markers. Interventions stored
+  before markers were filtered have none and may still show the markers
+  in `content`.
 
   `evidence_status` is `None` in simulation mode, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
-  markers that matched no passage retrieved for that turn."""
+  markers that matched no passage retrieved for that turn.
+
+  Moderator rows share the shape: `speaker_id` `moderator`, `kind`
+  `moderator` (a message; `message_kind` `question`, `clarification`,
+  `challenge` or `instruction`, `addressed_to` the one addressed party or
+  empty for every party, `refers_to_intervention_id` the party
+  intervention it is about, if any) or `topic_change` (`content` is the
+  new topic). Both are `None` for party turns and older rows."""
 
   id: str
   debate_id: str
@@ -249,16 +318,34 @@ class InterventionOut(_Out):
   created_at: datetime
   truncated: bool = False
   event_seq: int | None = None
+  message_kind: str | None = None
+  refers_to_intervention_id: str | None = None
+  corrections: list[InterventionCorrectionOut] = Field(default_factory=list)
 
   @classmethod
-  def of(cls, intervention: Intervention) -> 'InterventionOut':
-    return cls.model_validate(intervention.model_dump(mode='json'))
+  def of(
+    cls,
+    intervention: Intervention,
+    corrections: Iterable[InterventionCorrection] = (),
+  ) -> 'InterventionOut':
+    return cls.model_validate(
+      {
+        **intervention.model_dump(mode='json'),
+        'corrections': [InterventionCorrectionOut.of(c) for c in corrections],
+      }
+    )
 
 
 class CostsOut(_Out):
   """Totals include every ledger status; `actual_eur` is the confirmed
   part and `estimated_eur` the estimated one (estimated, incomplete and
-  pending calls). `has_incomplete` flags interrupted calls."""
+  pending calls). `has_incomplete` flags interrupted calls.
+
+  `committed_eur` is what the server counts against the limit: the
+  ledger total or, while a run is live, its guard's spent plus reserved
+  when higher (the lower bound `set_budget` accepts); `remaining_eur` is
+  `max_cost_eur - committed_eur`, never negative. `max_budget_cap_eur`
+  is the server cap on any budget (`None` when not given)."""
 
   total_eur: str
   by_agent: dict[str, str]
@@ -267,6 +354,8 @@ class CostsOut(_Out):
   actual_eur: str = '0'
   estimated_eur: str = '0'
   has_incomplete: bool = False
+  committed_eur: str = '0'
+  max_budget_cap_eur: str | None = None
 
   @classmethod
   def of(
@@ -274,14 +363,22 @@ class CostsOut(_Out):
     by_agent: dict[str, Decimal],
     max_cost_eur: Decimal,
     by_status: dict[AccountingStatus, Decimal] | None = None,
+    *,
+    live_committed_eur: Decimal | None = None,
+    max_budget_cap_eur: Decimal | None = None,
   ) -> 'CostsOut':
     total = sum(by_agent.values(), Decimal('0'))
+    committed = (
+      total if live_committed_eur is None else max(total, live_committed_eur)
+    )
     breakdown = CostBreakdown.of(by_status or {})
     return cls(
       total_eur=format_eur(total),
       by_agent={k: format_eur(v) for k, v in by_agent.items()},
       max_cost_eur=format_eur(max_cost_eur),
-      remaining_eur=format_eur(max(max_cost_eur - total, Decimal('0'))),
+      remaining_eur=format_eur(max(max_cost_eur - committed, Decimal('0'))),
+      committed_eur=format_eur(committed),
+      max_budget_cap_eur=_optional_eur(max_budget_cap_eur),
       actual_eur=format_eur(breakdown.actual_eur),
       estimated_eur=format_eur(breakdown.estimated_eur),
       has_incomplete=breakdown.has_incomplete,
@@ -323,12 +420,14 @@ class VerificationFindingOut(_Out):
   `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
   the debate) shown to the speakers. `resolution` (`open`,
   `acknowledged`, `corrected`) is what the responsible speaker did about
-  a `contradicted` claim, set only by an explicit `[RECONOZCO V-…]` /
-  `[RECTIFICO V-…]` in a later intervention of theirs
-  (`resolved_by_intervention_id`, `resolved_at`); any other verdict stays
-  `open`. The debate's pending contradictions are derived from these
-  findings: `status == 'contradicted'` and `resolution != 'corrected'` in
-  rounds whose verification is `completed`.
+  a `contradicted` claim, set only by an explicit entry (`reconoce` /
+  `rectifica`) in the trailing correction metadata block of a later
+  intervention of theirs (`resolved_by_intervention_id`, `resolved_at`;
+  see `orchestration.correction_stream`); historical rows may have been
+  resolved by the legacy inline markers. Any other verdict stays `open`.
+  The debate's pending contradictions are derived from these findings:
+  `status == 'contradicted'` and `resolution != 'corrected'` in rounds
+  whose verification is `completed`.
   """
 
   claim_id: str
@@ -373,8 +472,10 @@ class RoundVerificationOut(_Out):
   `not_applicable` (simulation mode or fact-checking disabled: never
   checked) or `skipped` (failed, then the moderator continued without
   it: never verified). `error` is a code such as
-  `invalid_output: fact_check`, `llm_error: …`, `external_source_disabled`,
-  `internal_error`, `timeout`, `budget` or `interrupted`. `cost_eur`
+  `invalid_output: fact_check`, `truncated_output: claim_extraction` (the
+  reply was cut for lack of room even after one larger retry),
+  `llm_error: …`, `external_source_disabled`, `internal_error`,
+  `timeout`, `budget` or `interrupted`. `cost_eur`
   (decimal string) sums the ledger rows of agent `fact_checker` with
   purposes `claim_extraction` and `fact_check` for that round over every
   attempt; `None` when not applicable. `attempt` is the latest attempt
@@ -403,9 +504,71 @@ class RoundVerificationOut(_Out):
     return cls.model_validate(round_report(verification, claims, attempts))
 
 
+class BudgetChangeOut(_Out):
+  """One accepted `set_budget`: amounts as decimal strings;
+  `committed_eur` is what was committed when it was applied."""
+
+  previous_eur: str
+  new_eur: str
+  committed_eur: str
+  command_id: str | None
+  created_at: datetime
+
+  @classmethod
+  def of(cls, change: BudgetChange) -> 'BudgetChangeOut':
+    return cls(
+      previous_eur=format_eur(change.previous_eur),
+      new_eur=format_eur(change.new_eur),
+      committed_eur=format_eur(change.committed_eur),
+      command_id=change.command_id,
+      created_at=change.created_at,
+    )
+
+
+class DirectedQuestionOut(_Out):
+  """One directed moderator question (see `agora.debate.questions`):
+  `status` `pending` | `answered` | `cancelled` | `unanswerable`;
+  `response_intervention_id` is the answering turn; `reason`
+  `debate_stopped` | `debate_failed` | `no_turns_left` for the terminal
+  outcomes. Same fields as the `question.updated` event payload."""
+
+  id: int
+  moderator_intervention_id: str
+  target_party: str
+  status: Literal['pending', 'answered', 'cancelled', 'unanswerable']
+  response_intervention_id: str | None
+  reason: str | None
+  created_at: datetime
+  resolved_at: datetime | None
+
+  @classmethod
+  def of(cls, question: DirectedQuestion) -> 'DirectedQuestionOut':
+    if question.id is None:
+      raise ValueError('a stored directed question has an id')
+    return cls(
+      id=question.id,
+      moderator_intervention_id=question.moderator_intervention_id,
+      target_party=question.target_party,
+      status=question.status.value,
+      response_intervention_id=question.response_intervention_id,
+      reason=question.reason,
+      created_at=question.created_at,
+      resolved_at=question.resolved_at,
+    )
+
+
 class DebateDetailOut(_Out):
   """`verifications` lists one entry per fact-checked round (empty for
-  debates from before Phase 3 or not started yet)."""
+  debates from before Phase 3 or not started yet). `interventions` holds
+  party turns and moderator rows (messages, topic changes) in sequence
+  order; `current_topic` is the latest topic change, else the initial
+  question (`debate.question`). `costs.max_cost_eur` is the current limit
+  (after any `set_budget`) and `costs.total_eur` the committed spend;
+  `budget_changes` lists the moderator's budget changes, oldest first.
+  `directed_questions` lists the directed moderator questions, oldest
+  first, with their status (updated live by `question.updated`).
+  A round verification waiting for the moderator carries its `error`
+  (`budget` when the budget refused it) and `attempts`."""
 
   debate: DebateOut
   participants: list[PartyOut]
@@ -413,6 +576,9 @@ class DebateDetailOut(_Out):
   interventions: list[InterventionOut]
   costs: CostsOut
   verifications: list[RoundVerificationOut] = Field(default_factory=list)
+  current_topic: str | None = None
+  budget_changes: list[BudgetChangeOut] = Field(default_factory=list)
+  directed_questions: list[DirectedQuestionOut] = Field(default_factory=list)
 
 
 class DocumentVersionOut(_Out):

@@ -8,6 +8,7 @@ import type {
   DocumentIngestOut,
   DocumentMetadataPatch,
   DocumentOut,
+  ModelProfile,
   Party,
   UploadOptions,
 } from './types.ts'
@@ -18,7 +19,8 @@ export class ApiError extends Error {
   readonly messages: string[]
   // Id of the existing document a 409 duplicate upload collides with.
   readonly duplicateOf: string | null
-  // Validation message per body field (`loc: ['body', field]`).
+  // Validation message per body field (`loc: ['body', field]`); nested
+  // fields are dotted, e.g. `config.model`.
   readonly fieldErrors: Record<string, string>
 
   constructor(
@@ -92,7 +94,9 @@ function duplicateOf(body: unknown): string | null {
   return typeof id === 'string' ? id : null
 }
 
-// First message per field of a FastAPI validation error.
+// First message per field of a FastAPI validation error; a nested
+// field is keyed by its dotted path (`['body', 'config', 'model']` →
+// `config.model`).
 function fieldErrors(body: unknown): Record<string, string> {
   const detail = detailOf(body)
   const fields: Record<string, string> = {}
@@ -102,14 +106,17 @@ function fieldErrors(body: unknown): Record<string, string> {
   for (const item of detail) {
     const { loc, msg } = item as { loc?: unknown; msg?: unknown }
     if (
-      Array.isArray(loc) &&
-      loc.length === 2 &&
-      loc[0] === 'body' &&
-      typeof loc[1] === 'string' &&
-      typeof msg === 'string' &&
-      !(loc[1] in fields)
+      !Array.isArray(loc) ||
+      loc.length < 2 ||
+      loc[0] !== 'body' ||
+      !loc.every((part) => typeof part === 'string') ||
+      typeof msg !== 'string'
     ) {
-      fields[loc[1]] = msg
+      continue
+    }
+    const field = loc.slice(1).join('.')
+    if (!(field in fields)) {
+      fields[field] = msg
     }
   }
   return fields
@@ -121,6 +128,10 @@ export function listParties(): Promise<Party[]> {
 
 export function getDebateDefaults(): Promise<DebateDefaults> {
   return request<DebateDefaults>('/api/debates/defaults')
+}
+
+export function fetchModels(): Promise<ModelProfile[]> {
+  return request<ModelProfile[]>('/api/models')
 }
 
 export function createDebate(input: DebateCreateInput): Promise<Debate> {

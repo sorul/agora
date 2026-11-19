@@ -6,7 +6,12 @@ import {
   waitFor,
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { debateDefaults, detail, parties } from '../test/fixtures.ts'
+import {
+  debateDefaults,
+  detail,
+  models,
+  parties,
+} from '../test/fixtures.ts'
 import { DebateSetupContainer } from './DebateSetupContainer.tsx'
 
 type Responder = (init?: RequestInit) => Response
@@ -20,9 +25,13 @@ function json(status: number, body: unknown): Response {
 
 let fetchMock: ReturnType<typeof vi.fn>
 
-function mockFetch(post: Responder) {
+function mockFetch(
+  post: Responder,
+  modelsResponse: () => Response = () => json(200, models),
+) {
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/parties') return json(200, parties)
+    if (url === '/api/models') return modelsResponse()
     if (url === '/api/debates/defaults') return json(200, debateDefaults)
     if (url === '/api/debates' && init?.method === 'POST') return post(init)
     return json(404, { detail: 'No encontrado' })
@@ -46,6 +55,14 @@ async function renderLoaded(onCreated = vi.fn()) {
 function fillQuestion(text: string) {
   fireEvent.change(screen.getByLabelText('Pregunta del debate'), {
     target: { value: text },
+  })
+}
+
+const WORDS = 'Máximo de palabras por intervención'
+
+function chooseModel(id: string) {
+  fireEvent.change(screen.getByLabelText('Modelo'), {
+    target: { value: id },
   })
 }
 
@@ -121,6 +138,7 @@ describe('DebateSetupContainer', () => {
         max_words_per_intervention: 300,
         max_cost_eur: '0.5',
         grounding_mode: 'simulation',
+        model: 'fake/debate',
       },
     })
   })
@@ -238,5 +256,151 @@ describe('DebateSetupContainer', () => {
       ),
     ).toBeDefined()
     expect(onCreated).not.toHaveBeenCalled()
+  })
+  it('lists the models and selects the server default', async () => {
+    await renderLoaded()
+
+    const select = screen.getByLabelText<HTMLSelectElement>('Modelo')
+    expect(select.value).toBe('fake/debate')
+    expect(
+      Array.from(select.options).map((option) => option.textContent),
+    ).toEqual(['Simulado (sin coste)', 'Gemini Flash (recomendado)'])
+    expect(
+      screen.getByText('Precio por 1000 tokens: precio no disponible.'),
+    ).toBeDefined()
+    const words = screen.getByLabelText<HTMLInputElement>(WORDS)
+    expect(words.min).toBe('20')
+    expect(words.max).toBe('2000')
+  })
+
+  it('applies the range of the chosen model to the words', async () => {
+    await renderLoaded()
+    const words = screen.getByLabelText<HTMLInputElement>(WORDS)
+
+    chooseModel('gemini/gemini-flash-latest')
+
+    expect(words.min).toBe('60')
+    expect(words.max).toBe('400')
+    // 300 fits 60–400, so the moderator's value is kept.
+    expect(words.value).toBe('300')
+    expect(
+      screen.getByText(
+        'Precio por 1000 tokens: entrada 0,00028 €, salida 0,0023 €. ' +
+          'Con razonamiento.',
+      ),
+    ).toBeDefined()
+
+    chooseModel('fake/debate')
+    fireEvent.change(words, { target: { value: '1500' } })
+    chooseModel('gemini/gemini-flash-latest')
+
+    expect(words.value).toBe('200')
+  })
+
+  it('rejects words outside the model range before posting', async () => {
+    await renderLoaded()
+
+    chooseModel('gemini/gemini-flash-latest')
+    fireEvent.change(screen.getByLabelText(WORDS), {
+      target: { value: '500' },
+    })
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    expect(
+      screen.getByText(
+        'Con Gemini Flash (recomendado), las palabras por intervención ' +
+          'deben estar entre 60 y 400.',
+      ),
+    ).toBeDefined()
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      '/api/debates',
+      expect.anything(),
+    )
+  })
+
+  it('posts the chosen model', async () => {
+    const onCreated = await renderLoaded()
+
+    chooseModel('gemini/gemini-flash-latest')
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls.find(
+      ([url, options]) => url === '/api/debates' && options?.method === 'POST',
+    )!
+    const { config } = JSON.parse(init.body)
+    expect(config.model).toBe('gemini/gemini-flash-latest')
+    expect(config.max_words_per_intervention).toBe(300)
+  })
+
+  it('shows server errors on the model and words next to them', async () => {
+    mockFetch(() =>
+      json(422, {
+        detail: [
+          {
+            loc: ['body', 'config', 'model'],
+            msg: 'El modelo seleccionado no está disponible.',
+            type: 'value_error',
+          },
+          {
+            loc: ['body', 'config', 'max_words_per_intervention'],
+            msg:
+              'Con Simulado (sin coste), las palabras por intervención ' +
+              'deben estar entre 20 y 2000.',
+            type: 'value_error',
+          },
+        ],
+      }),
+    )
+    const onCreated = await renderLoaded()
+
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    const modelError = await screen.findByText(
+      'El modelo seleccionado no está disponible.',
+    )
+    expect(modelError.id).toBe('model-error')
+    expect(
+      screen.getByLabelText('Modelo').getAttribute('aria-describedby'),
+    ).toContain('model-error')
+    const wordsError = screen.getByText(/^Con Simulado \(sin coste\)/)
+    expect(wordsError.id).toBe('maxWords-error')
+    // Shown once, next to its field, not repeated in the general list.
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onCreated).not.toHaveBeenCalled()
+  })
+
+  it('reports a failure to load the models instead of the form', async () => {
+    mockFetch(
+      () => json(201, detail().debate),
+      () => json(500, { detail: 'No se pudieron cargar los modelos.' }),
+    )
+    render(<DebateSetupContainer onCreated={vi.fn()} />)
+
+    expect(
+      (await screen.findByRole('alert')).textContent,
+    ).toBe('No se pudieron cargar los modelos.')
+    expect(screen.queryByRole('button', { name: 'Crear debate' })).toBeNull()
+  })
+
+  it('refuses to show the form when no model is available', async () => {
+    mockFetch(
+      () => json(201, detail().debate),
+      () => json(200, []),
+    )
+    render(<DebateSetupContainer onCreated={vi.fn()} />)
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'No hay modelos disponibles para crear un debate.',
+    )
   })
 })

@@ -34,6 +34,20 @@ returned none of the requested verdicts the round fails. Invalid JSON,
 schema violations and LLM errors record the round as `failed` and raise
 `VerificationFailedError`; `BudgetExceededError` records it as `paused`
 and propagates. Only the local corpus is ever consulted.
+
+A reply that fails to parse because the provider cut it (`finish_reason`
+`length`, or no reason and JSON that stops mid-structure) is retried once
+within the same attempt with twice the token budget, capped at
+`RETRY_MAX_TOKENS`; the retry is an ordinary metered call. A second cut
+(or no room left to grow) fails the round as `truncated_output: <stage>`;
+other unparseable replies, the retry's included, fail as
+`invalid_output: <stage>`. The retry runs inside the attempt's timeout
+(`AGORA_FACT_CHECK_TIMEOUT_SECONDS`), so a slow retry can still end the
+attempt as `timeout`, and a pause or stop cuts it off like any other
+call. litellm reports unknown or missing provider reasons as `stop`, so
+the open-JSON heuristic (`looks_truncated`) mainly serves adapters that
+report no reason at all; it counts brackets over the whole reply, so it
+can misjudge text that only quotes brackets.
 """
 
 import hashlib
@@ -43,10 +57,12 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from pydantic import BaseModel
+
 from agora.billing.budget import BudgetExceededError
-from agora.debate.models import Intervention, InterventionKind
+from agora.debate.models import Intervention
 from agora.knowledge.errors import ExternalSourceDisabledError
-from agora.knowledge.metadata import same_source
+from agora.knowledge.metadata import source_context
 from agora.knowledge.models import (
   Document,
   RetrievalFilters,
@@ -54,7 +70,13 @@ from agora.knowledge.models import (
   citation_excerpt,
 )
 from agora.knowledge.retrieval import RetrievalService
-from agora.llm.ports import ChatMessage, LLMClient, LLMRequest
+from agora.llm.ports import (
+  ChatMessage,
+  LLMClient,
+  LLMRequest,
+  LLMResponse,
+  ReasoningEffort,
+)
 from agora.personas.models import Participant
 from agora.shared.types import utc_now
 from agora.verification.errors import VerificationFailedError
@@ -91,10 +113,14 @@ from agora.verification.schemas import (
   ExtractionOutput,
   VerificationOutput,
   VerifierVerdict,
+  looks_truncated,
   parse_output,
 )
 
 logger = logging.getLogger(__name__)
+
+RETRY_MAX_TOKENS = 8192
+"""Ceiling of the token budget of a retry after a truncated reply."""
 
 RetrievalProvider = Callable[[], Awaitable[RetrievalService]]
 """Returns the local retrieval service; may raise when unavailable."""
@@ -179,6 +205,7 @@ class FactChecker:
     max_passage_chars: int = 3000,
     extraction_max_tokens: int = 1500,
     verification_max_tokens: int = 2000,
+    reasoning_effort: ReasoningEffort | None = None,
   ) -> None:
     if web_search_enabled:
       raise ExternalSourceDisabledError(
@@ -199,6 +226,7 @@ class FactChecker:
     self._max_chars = max_passage_chars
     self._extraction_tokens = extraction_max_tokens
     self._verification_tokens = verification_max_tokens
+    self._reasoning_effort = reasoning_effort
 
   @property
   def model(self) -> str:
@@ -301,11 +329,8 @@ class _Run:
   async def execute(
     self, interventions: Sequence[Intervention]
   ) -> tuple[list[Claim], list[ClaimVerdict]]:
-    spoken = [
-      i
-      for i in interventions
-      if i.kind is not InterventionKind.MODERATOR and i.content.strip()
-    ]
+    # Moderator messages and topic changes are never claim sources.
+    spoken = [i for i in interventions if i.is_party_turn and i.content.strip()]
     if not spoken:
       return [], []
     claims = await self._extract(spoken)
@@ -328,14 +353,50 @@ class _Run:
     verdicts.sort(key=lambda v: order[v.claim_id])
     return claims, verdicts
 
+  async def _complete_parsed[T: BaseModel](
+    self,
+    messages: tuple[ChatMessage, ChatMessage],
+    purpose: str,
+    tokens: int,
+    schema: type[T],
+  ) -> T:
+    """One stage call parsed as `schema`, retried once with more room
+    when the provider cut the reply."""
+    truncated = VerificationFailedError(f'truncated_output: {purpose}')
+    retry_tokens = min(tokens * 2, RETRY_MAX_TOKENS)
+    response = await self._complete(messages, purpose, tokens)
+    try:
+      return parse_output(response.content, schema, purpose)
+    except VerificationFailedError as error:
+      if not _truncated(response):
+        raise
+      if retry_tokens <= tokens:
+        raise truncated from error
+    logger.warning(
+      'Debate %s round %d: %s reply cut at %d tokens; retrying with %d',
+      self._debate_id,
+      self._round,
+      purpose,
+      tokens,
+      retry_tokens,
+    )
+    response = await self._complete(messages, purpose, retry_tokens)
+    try:
+      return parse_output(response.content, schema, purpose)
+    except VerificationFailedError as error:
+      if _truncated(response):
+        raise truncated from error
+      raise
+
   async def _complete(
     self, messages: tuple[ChatMessage, ChatMessage], purpose: str, tokens: int
-  ) -> str:
+  ) -> LLMResponse:
     request = LLMRequest(
       messages=messages,
       model=self._c._model,
       max_tokens=tokens,
       temperature=0.0,
+      reasoning_effort=self._c._reasoning_effort,
       metadata={
         'debate_id': self._debate_id,
         'agent_id': FACT_CHECKER_AGENT_ID,
@@ -352,7 +413,7 @@ class _Run:
       raise VerificationFailedError(
         f'llm_error: {purpose} ({type(error).__name__})'
       ) from error
-    return response.content
+    return response
 
   async def _extract(self, spoken: Sequence[Intervention]) -> list[Claim]:
     views = [
@@ -371,10 +432,12 @@ class _Run:
       parties=list(self._acronyms.items()),
       max_claims_per_intervention=self._c._max_per_intervention,
     )
-    content = await self._complete(
-      messages, EXTRACTION_PURPOSE, self._c._extraction_tokens
+    output = await self._complete_parsed(
+      messages,
+      EXTRACTION_PURPOSE,
+      self._c._extraction_tokens,
+      ExtractionOutput,
     )
-    output = parse_output(content, ExtractionOutput, EXTRACTION_PURPOSE)
     return self._accept(output.claims, {i.id: i for i in spoken})
 
   def _accept(
@@ -467,18 +530,7 @@ class _Run:
       return None
     if self._corpus is None:
       self._corpus = await self._c._documents.list_documents()
-    return SourceContext(
-      publication_date=document.publication_date,
-      effective_date=document.effective_date,
-      document_version=document.document_version,
-      source_title=document.source_title,
-      source_key=document.source_key,
-      party_id=document.party_id,
-      has_versions=any(
-        other.id != document.id and same_source(document, other)
-        for other in self._corpus
-      ),
-    )
+    return source_context(document, self._corpus)
 
   async def _passages(self, claim: Claim) -> tuple[RetrievedPassage, ...]:
     service = await self._service()
@@ -635,10 +687,12 @@ class _Run:
         for ref, members in views.items()
       ]
     )
-    content = await self._complete(
-      messages, VERIFICATION_PURPOSE, self._c._verification_tokens
+    output = await self._complete_parsed(
+      messages,
+      VERIFICATION_PURPOSE,
+      self._c._verification_tokens,
+      VerificationOutput,
     )
-    output = parse_output(content, VerificationOutput, VERIFICATION_PURPOSE)
     returned: dict[str, VerifierVerdict] = {}
     for raw_verdict in output.verdicts:
       returned.setdefault(raw_verdict.claim_ref.strip(), raw_verdict)
@@ -670,6 +724,14 @@ class _Run:
             )
           )
     return verdicts
+
+
+def _truncated(response: LLMResponse) -> bool:
+  """The provider cut the reply: it said so, or reported no reason and
+  the JSON stops mid-structure. An explicit other reason is trusted."""
+  if response.finish_reason == 'length':
+    return True
+  return response.finish_reason is None and looks_truncated(response.content)
 
 
 def _exact_quote(content: str, quote: str) -> str | None:

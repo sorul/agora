@@ -12,7 +12,10 @@ from agora.debate.models import DebateStatus, RoundStatus
 from agora.llm.errors import LLMProviderError
 from agora.llm.fake import FakeLLM
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES
-from agora.llm.fake_responder import SpanishDebateResponder
+from agora.llm.fake_responder import (
+  RECTIFICATION_SENTENCE,
+  SpanishDebateResponder,
+)
 from agora.llm.ports import LLMRequest, LLMResponse
 from agora.orchestration.event_bus import EventBus
 from agora.orchestration.fact_check import RoundFactCheckStage
@@ -385,7 +388,7 @@ async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:
   for request in round_two:
     system, prompt = (m.content for m in request.messages)
     assert 'Verificación independiente acumulada' in prompt
-    assert '[RECTIFICO V-xxxxxx]' in system
+    assert '\u27e6METADATOS\u27e7{"correcciones":' in system
     assert '«Evidencia insuficiente» no confirma ni refuta' in system
     first_turns.setdefault(request.metadata['agent_id'], prompt)
     # Markers inside quoted claims are neutralized.
@@ -403,12 +406,16 @@ async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:
     if i.round_number == 2:
       first_reply.setdefault(i.speaker_id, i.content)
   for speaker in contradicted & {PARTY_A, PARTY_B}:
-    assert first_reply[speaker].startswith('[RECTIFICO V-')
-    assert 'Rectifico:' in first_reply[speaker]
+    # The metadata block is internal: only the correction is shown.
+    assert first_reply[speaker].startswith(RECTIFICATION_SENTENCE)
+    assert '\u27e6' not in first_reply[speaker]
+    assert 'correcciones' not in first_reply[speaker]
   # Past interventions are never rewritten.
   stored = {c.claim.intervention_id for c in claims}
   assert all(
-    'Rectifico:' not in i.content for i in interventions if i.id in stored
+    RECTIFICATION_SENTENCE not in i.content
+    for i in interventions
+    if i.id in stored
   )
 
 

@@ -4,7 +4,9 @@ import {
   STATUS_EXPLANATIONS,
   STATUS_LABELS,
   reasonLabel,
+  resumeHint,
 } from '../debate/labels.ts'
+import type { PartyView } from '../debate/views.ts'
 import { PartyBadge } from './PartyBadge.tsx'
 
 interface DebateStatusBarProps {
@@ -15,10 +17,18 @@ interface DebateStatusBarProps {
   totalRounds: number
   costs: Costs | null
   participants?: Party[]
+  // Shown only when the moderator changed it (it differs from the
+  // question).
+  currentTopic?: string | null
+  // The party streaming right now.
+  speaking?: PartyView | null
+  // Label (or id) of the model every speaker uses.
+  model?: string | null
 }
 
 // Statuses whose outcome is always explained to the moderator.
 const EXPLAINED: DebateStatus[] = [
+  'pausing',
   'paused',
   'stopped',
   'failed',
@@ -43,10 +53,17 @@ export function DebateStatusBar({
   totalRounds,
   costs,
   participants = [],
+  currentTopic = null,
+  speaking = null,
+  model = null,
 }: DebateStatusBarProps) {
-  const explanation = EXPLAINED.includes(status)
-    ? (message ?? reasonLabel(reason) ?? STATUS_EXPLANATIONS[status] ?? null)
-    : null
+  // `pausing` carries the pause reason; its own explanation says more.
+  const explanation = !EXPLAINED.includes(status)
+    ? null
+    : status === 'pausing'
+      ? (STATUS_EXPLANATIONS.pausing ?? null)
+      : (message ?? reasonLabel(reason) ?? STATUS_EXPLANATIONS[status] ?? null)
+  const hint = resumeHint(status, reason)
   return (
     <section className="status-bar" aria-label="Estado del debate">
       <dl>
@@ -64,6 +81,36 @@ export function DebateStatusBar({
           <dt>Coste acumulado / presupuesto</dt>
           <dd>{costs === null ? '—' : costText(costs)}</dd>
         </div>
+        {costs !== null && (
+          <div>
+            <dt>Presupuesto restante</dt>
+            <dd>{formatEur(costs.remaining_eur)}</dd>
+          </div>
+        )}
+        {model !== null && (
+          <div>
+            <dt>Modelo</dt>
+            <dd>{model}</dd>
+          </div>
+        )}
+        {speaking !== null && (
+          <div>
+            <dt>Interviene</dt>
+            <dd>
+              <PartyBadge
+                name={speaking.name}
+                acronym={speaking.acronym}
+                color={speaking.color}
+              />
+            </dd>
+          </div>
+        )}
+        {currentTopic !== null && (
+          <div className="current-topic">
+            <dt>Tema actual</dt>
+            <dd>{currentTopic}</dd>
+          </div>
+        )}
         {participants.length > 0 && (
           <div>
             <dt>Participantes</dt>
@@ -93,6 +140,7 @@ export function DebateStatusBar({
           {explanation}
         </p>
       )}
+      {hint !== null && <p className="hint">{hint}</p>}
     </section>
   )
 }

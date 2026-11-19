@@ -13,12 +13,22 @@ subscribers can see its partial text; that partial text is never
 persisted. `live` is always updated right *after* the matching event is
 published (see `EventBus`), so a snapshot's cursor and live text agree.
 
-The word limit is enforced while streaming: a `WordLimiter` filters the
-deltas, so no token beyond the last allowed word is ever published, and
-the stream is closed as soon as the next word starts (the intervention is
-then marked `truncated`). The persisted content is exactly the published
-text. `max_tokens` keeps some headroom over the word limit so providers
-rarely cut a word in half.
+The word limit is enforced while streaming: a `CorrectionStream` first
+withholds the trailing correction metadata block and removes legacy
+inline markers from the deltas, then a `WordLimiter` cuts the visible
+text, so no token beyond the last allowed visible word is ever published
+(metadata never counts as words). The stream is closed as soon as the
+next word starts (the intervention is then marked `truncated`), unless
+the speaker has own contradicted claims it may still declare corrected
+(not yet `corrected`, which is final):
+then the stream is read to its end, discarding the extra visible text,
+so a block sent after the limit is still captured, and `max_tokens`
+reserves room for that block (`metadata_token_allowance`). Whatever the
+filters still buffer when the visible text ends is flushed as text; a
+cancelled turn drops it with the rest of its partial text. The
+persisted content is exactly the published text. `max_tokens` keeps
+some headroom over the word limit so providers rarely cut a word in
+half.
 
 In documentary mode the speak node first retrieves evidence for the turn
 (see `orchestration.grounding`), renders it into the documentary prompt
@@ -32,15 +42,48 @@ included, before the next round starts or the debate finishes (see
 `VerificationAwaitingDecision` out of the graph instead of advancing: the
 runner leaves the debate `awaiting_verification`, and once the moderator
 retries or skips it a new run starts at the next round (`start_round`).
+A moderator resume after a pause (or an interruption) mid-round sets
+`resume_round`: `initialize` reopens that round and replays its persisted
+interventions instead of starting a new one, so completed turns are
+never regenerated.
 Every later prompt carries the bounded, cumulative findings of all the
 earlier rounds whose verification completed (see
 `orchestration.feedback`); a round whose verification failed, was
-skipped or did not apply gives none. After each intervention is
-persisted and announced, its explicit `[RECTIFICO V-…]` /
-`[RECONOZCO V-…]` markers resolve the speaker's earlier contradicted
-claims (see `orchestration.corrections`).
+skipped or did not apply gives none. The corrections an intervention's
+metadata block declares (never shown nor persisted; parsed only when the
+stream was read to its end) resolve the speaker's earlier contradicted
+claims (see `orchestration.corrections`; the wording of the visible
+text decides nothing): the intervention, its citations and those
+corrections are written in one short transaction (`DebateContext.
+transactions`, opened after the stream ended), and announced only after
+it commits — `intervention.completed` first, then `claim.resolved` and
+`correction.recorded`. A failure or a cancellation before the commit
+leaves none of them.
+
+Moderator input lives in the transcript (see `agora.debate.moderation`):
+`select_speaker` reads it under `DebateContext.transcript_lock`, with
+the pending directed questions (`DebateContext.questions`, see
+`orchestration.directed_questions`), and derives `moderator_directive`
+(the target of the latest pending question whose target is still under
+its per-round cap speaks next, through `ModeratorPriorityRule`; a
+question whose target is at its cap waits for the next round; older
+questions surface once it is answered) and the next free sequence; an
+end-of-round decision sets `round_ending`, so a question stored from
+then on cannot count on that round's turns; `speak` builds its
+memory from the rows before its own sequence (see
+`orchestration.memory`: current topic, recent turns favoring those after
+a topic change, moderator messages) and fixes, with the prompt, the one
+pending question of the speaker it presents and answers: it is marked
+`answered` in the intervention's transaction and announced
+(`question.updated`) after its correction events. While a speaker is
+selected and until its intervention is persisted, `turn_sequence` holds
+the sequence reserved for it, so moderator rows written meanwhile are
+placed after it (see `DebateRunner.moderate`).
 """
 
+import asyncio
+import contextlib
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -49,16 +92,33 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from agora.billing.budget import max_tokens_for_words
+from agora.billing.budget import BudgetGuard
 from agora.debate.models import (
   Debate,
   DebateStatus,
   Intervention,
   InterventionKind,
 )
-from agora.debate.ports import DebateRepository, RoundRepository
+from agora.debate.moderation import pending_directive
+from agora.debate.ports import (
+  DebateRepository,
+  DirectedQuestionRepository,
+  RoundRepository,
+  UnitOfWork,
+)
+from agora.debate.questions import DirectedQuestion
 from agora.knowledge.ports import RetrievalLogRepository
-from agora.llm.ports import LLMClient, LLMRequest, StreamEvent, TextDelta
+from agora.llm.catalog import (
+  FAKE_PROFILE,
+  ModelProfile,
+  intervention_max_tokens,
+)
+from agora.llm.ports import (
+  LLMClient,
+  LLMRequest,
+  StreamCompleted,
+  StreamEvent,
+)
 from agora.orchestration.coordinator import (
   CoordinatorState,
   EndRound,
@@ -69,7 +129,23 @@ from agora.orchestration.coordinator import (
   record_turn,
   start_round,
 )
-from agora.orchestration.corrections import apply_corrections
+from agora.orchestration.correction_stream import (
+  CorrectionMarker,
+  CorrectionStream,
+  metadata_token_allowance,
+)
+from agora.orchestration.corrections import (
+  PlannedCorrection,
+  announce_corrections,
+  parse_metadata,
+  plan_corrections,
+  record_corrections,
+)
+from agora.orchestration.directed_questions import (
+  directive_question,
+  publish_question,
+  question_for_turn,
+)
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.grounding import (
@@ -79,15 +155,22 @@ from agora.orchestration.grounding import (
   retrieve_evidence,
   validate_citations,
 )
+from agora.orchestration.memory import (
+  DERIVE,
+  DeriveDirected,
+  select_turn_memory,
+)
 from agora.orchestration.prompts import (
   TurnContext,
   build_documentary_messages,
   build_intervention_messages,
 )
 from agora.orchestration.state import DebateGraphState
-from agora.orchestration.word_limit import WordLimiter
 from agora.personas.models import Participant
-from agora.verification.models import VerifiedClaim
+from agora.verification.models import ClaimResolution, VerifiedClaim
+from agora.verification.ports import DocumentLookup
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -127,17 +210,38 @@ class DebateContext:
   participants: Sequence[Participant]
   debates: DebateRepository
   rounds: RoundRepository
+  # Groups an intervention with its corrections (one connection).
+  transactions: UnitOfWork
   llm: LLMClient
   sink: EventSink
+  # The debate's model: every speaker uses it (`Spokesperson.model` is
+  # ignored); `model_profile` gives its reasoning effort and headroom.
   default_model: str
   words_to_tokens: Decimal
   max_tokens_headroom: Decimal = Decimal('1.25')
+  model_profile: ModelProfile = FAKE_PROFILE
   retrieval: RetrievalProvider | None = None
   retrieval_logs: RetrievalLogRepository | None = None
+  documents: DocumentLookup | None = None
   fact_check: RoundFactCheckStage | None = None
+  # The guard behind `llm`, so `set_budget` can change the live limit.
+  budget: BudgetGuard | None = None
+  # Directed questions (same connection as `debates`); without it the
+  # directive is derived from the transcript and nothing is answered.
+  questions: DirectedQuestionRepository | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
+  # Set once this run persisted its first status change.
+  status_persisted: asyncio.Event = field(default_factory=asyncio.Event)
+  # Serializes moderator rows written during the run with the graph's
+  # choice of the next sequence (see the module doc).
+  transcript_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+  # The sequence reserved for the selected speaker, until it is persisted.
+  turn_sequence: int | None = None
+  # Set (under `transcript_lock`) once the coordinator decided to end the
+  # open round; cleared when the next round starts or one is reopened.
+  round_ending: bool = False
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -154,14 +258,25 @@ class DebateContext:
     reason: str | None = None,
     message: str | None = None,
   ) -> None:
-    """Persist the status, then publish it."""
-    await self.debates.update_status(self.debate_id, status, reason=reason)
+    """Persist the status, then publish it.
+
+    The repository enforces the lifecycle table: an invalid move raises
+    `InvalidStatusTransitionError` before anything is published. A
+    terminal status settles the pending directed questions in the same
+    commit; they are announced (`question.updated`) after the status.
+    """
+    settled = await self.debates.update_status(
+      self.debate_id, status, reason=reason
+    )
     self.status = status
+    self.status_persisted.set()
     await self.sink.publish(
       'debate.status',
       self.debate_id,
       {'status': status.value, 'reason': reason, 'message': message},
     )
+    for question in settled:
+      await publish_question(self.sink, question)
 
   async def feedback_candidates(
     self, round_number: int
@@ -177,19 +292,99 @@ class DebateContext:
       )
     )
 
-  async def apply_corrections(self, intervention: Intervention) -> None:
-    """Resolve the claims the intervention explicitly corrects."""
-    if self.fact_check is None:
-      return
-    await apply_corrections(
-      self.fact_check.verifications, self.sink, intervention
+  async def persist_intervention(
+    self,
+    intervention: Intervention,
+    requested: Sequence[CorrectionMarker] = (),
+    *,
+    answers: int | None = None,
+  ) -> None:
+    """Store the intervention and the corrections it makes
+    (`requested`: those its metadata block declared, already withheld
+    from it) in one transaction, then announce them. `answers` is the
+    id of the directed question presented in the turn's prompt: it is
+    marked answered by this intervention in the same transaction (only
+    if still pending) and announced after the corrections.
+
+    A cancellation that arrives while the commit is pending surfaces
+    once it has settled (see `transaction`). If the turn was stored
+    anyway, it and its corrections are announced as after a normal
+    commit before the cancellation propagates, so a stored turn is
+    never reported as cancelled nor its corrections left silent."""
+    planned: list[PlannedCorrection] = []
+    if self.fact_check is not None and requested:
+      planned = await plan_corrections(
+        self.fact_check.verifications, intervention, requested
+      )
+    moved: list[str] = []
+    answered: DirectedQuestion | None = None
+    try:
+      async with self.transactions.transaction():
+        await self.debates.insert_intervention(intervention)
+        if self.fact_check is not None and planned:
+          moved = await record_corrections(
+            self.fact_check.verifications, intervention, planned
+          )
+        if self.questions is not None and answers is not None:
+          answered = await self.questions.answer(
+            answers,
+            intervention.id,
+            debate_id=self.debate_id,
+            speaker=intervention.speaker_id,
+          )
+    except asyncio.CancelledError:
+      # The cancellation wins over any failure to read or announce: the
+      # runner's `_close_live` then reports whatever is stored.
+      with contextlib.suppress(Exception):
+        if await self._is_stored(intervention):
+          await self._announce_stored(intervention, planned, moved, answered)
+      raise
+    await self._announce_stored(intervention, planned, moved, answered)
+
+  async def _is_stored(self, intervention: Intervention) -> bool:
+    stored = await self.debates.list_interventions(
+      self.debate_id, after_sequence=intervention.sequence - 1, limit=1
     )
+    return bool(stored) and stored[0].id == intervention.id
+
+  async def _announce_stored(
+    self,
+    intervention: Intervention,
+    planned: Sequence[PlannedCorrection],
+    moved: Sequence[str],
+    answered: DirectedQuestion | None = None,
+  ) -> None:
+    self.turn_sequence = None
+    await announce_intervention(self, intervention)
+    self.live = None
+    if self.fact_check is not None:
+      await announce_corrections(
+        self.fact_check.verifications,
+        self.sink,
+        intervention,
+        planned,
+        moved,
+      )
+    if answered is not None:
+      await publish_question(self.sink, answered)
 
   async def begin_round(self, number: int) -> None:
+    self.round_ending = False
     await self.rounds.start_round(self.debate_id, number)
     self.open_round = number
     await self.sink.publish(
       'round.started', self.debate_id, {'round_number': number}
+    )
+
+  async def reopen_round(self, number: int) -> None:
+    """Continue a round a pause or crash left open (or cancelled)."""
+    self.round_ending = False
+    await self.rounds.reopen_round(self.debate_id, number)
+    self.open_round = number
+    await self.sink.publish(
+      'round.started',
+      self.debate_id,
+      {'round_number': number, 'resumed': True},
     )
 
 
@@ -205,8 +400,12 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
 
   async def initialize(state: DebateGraphState) -> dict[str, Any]:
     number = state.get('start_round', 1)
+    reopen = state.get('resume_round', False)
     await ctx.set_status(DebateStatus.RUNNING)
-    await ctx.begin_round(number)
+    if reopen:
+      await ctx.reopen_round(number)
+    else:
+      await ctx.begin_round(number)
     coordinator = CoordinatorState(
       participants=tuple(
         ParticipantRef(party_id=p.party.id, acronym=p.party.acronym)
@@ -215,13 +414,35 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       round_number=1,
       max_interventions_per_round=config.max_interventions_per_round,
     )
-    if number > 1:
-      coordinator = await _replay(ctx, coordinator, number)
+    if number > 1 or reopen:
+      coordinator = await _replay(ctx, coordinator, number, include_open=reopen)
     return {'coordinator': coordinator.model_dump(mode='json')}
 
   async def select_speaker(state: DebateGraphState) -> dict[str, Any]:
-    decision = decide(_coordinator(state))
-    return {'decision': decision.model_dump(mode='json')}
+    coordinator = _coordinator(state)
+    async with ctx.transcript_lock:
+      transcript = await ctx.debates.list_interventions(ctx.debate_id)
+      coordinator = coordinator.model_copy(
+        update={
+          'moderator_directive': await _directive(ctx, transcript, coordinator)
+        }
+      )
+      next_sequence = max(
+        state['next_sequence'],
+        max((i.sequence for i in transcript), default=0) + 1,
+      )
+      decision = decide(coordinator)
+      ctx.turn_sequence = (
+        next_sequence if isinstance(decision, SpeakerSelected) else None
+      )
+      # Decided under the lock: a question stored from now on cannot
+      # count on this round's turns (see `question_feasible`).
+      ctx.round_ending = isinstance(decision, EndRound)
+    return {
+      'coordinator': coordinator.model_dump(mode='json'),
+      'decision': decision.model_dump(mode='json'),
+      'next_sequence': next_sequence,
+    }
 
   async def speak(state: DebateGraphState) -> dict[str, Any]:
     coordinator = _coordinator(state)
@@ -250,10 +471,31 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       reason=decision.reason,
       addressed_by=addressed_by,
     )
-    recent = await ctx.debates.list_interventions(
-      ctx.debate_id,
-      after_sequence=max(0, sequence - 1 - config.memory_recent_interventions),
+    transcript = [
+      i
+      for i in await ctx.debates.list_interventions(ctx.debate_id)
+      if i.sequence < sequence
+    ]
+    # The question this turn answers is fixed here, with the prompt: a
+    # question stored later is never resolved by this turn.
+    answering = None
+    directed: Intervention | DeriveDirected | None = DERIVE
+    if ctx.questions is not None:
+      answering = question_for_turn(
+        await ctx.questions.pending(ctx.debate_id),
+        transcript,
+        speaker.party.id,
+      )
+      directed = None if answering is None else answering[1]
+    memory = select_turn_memory(
+      transcript,
+      initial_topic=ctx.debate.topic,
+      speaker_id=speaker.party.id,
+      recent_limit=config.memory_recent_interventions,
+      directed=directed,
     )
+    recent = list(memory.recent)
+    moderation = memory.moderator_context()
     turn = TurnContext(
       round_number=coordinator.round_number,
       is_opening=is_opening,
@@ -268,14 +510,16 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       feedback = await ctx.feedback_candidates(coordinator.round_number)
       evidence = await retrieve_evidence(
         ctx.retrieval,
-        build_retrieval_query(ctx.debate.topic, recent),
+        build_retrieval_query(memory.topic, memory.query_context),
         debate_id=ctx.debate_id,
         round_number=coordinator.round_number,
         agent_id=speaker.party.id,
         logs=ctx.retrieval_logs,
+        documents=ctx.documents,
+        party_id=speaker.party.id,
       )
       messages = build_documentary_messages(
-        question=ctx.debate.topic,
+        question=memory.topic,
         speaker=speaker,
         participants=ctx.participants,
         recent=recent,
@@ -283,24 +527,42 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         max_words=config.max_words_per_intervention,
         evidence=evidence,
         feedback=feedback,
+        moderation=moderation,
       )
     else:
       messages = build_intervention_messages(
-        question=ctx.debate.topic,
+        question=memory.topic,
         speaker=speaker,
         participants=ctx.participants,
         recent=recent,
         turn=turn,
         max_words=config.max_words_per_intervention,
         feedback=feedback,
+        moderation=moderation,
       )
+    # Own contradicted claims whose resolution can still move forward
+    # (`open`, or `acknowledged` → `corrected`; `corrected` is final):
+    # only then can a metadata block matter, so only then is it read past
+    # the word limit and given room in `max_tokens`.
+    correctable = sum(
+      1
+      for c in feedback
+      if c.contradicted
+      and c.claim.speaker_id == speaker.party.id
+      and c.resolution is not ClaimResolution.CORRECTED
+    )
+    profile = ctx.model_profile
     request = LLMRequest(
       messages=messages,
-      model=speaker.spokesperson.model or ctx.default_model,
-      max_tokens=max_tokens_for_words(
+      model=ctx.default_model,
+      max_tokens=intervention_max_tokens(
+        profile,
         config.max_words_per_intervention,
         ctx.words_to_tokens * ctx.max_tokens_headroom,
-      ),
+      )
+      + metadata_token_allowance(correctable),
+      temperature=profile.temperature,
+      reasoning_effort=profile.reasoning_effort,
       metadata={
         'debate_id': ctx.debate_id,
         'agent_id': speaker.party.id,
@@ -318,26 +580,50 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       intervention_id=live.intervention_id,
     )
     ctx.live = live
-    limiter = WordLimiter(config.max_words_per_intervention)
+    limiter = CorrectionStream(
+      config.max_words_per_intervention,
+      collect_after_limit=correctable > 0,
+    )
+
+    async def emit(text: str) -> None:
+      if text:
+        await ctx.sink.publish(
+          'intervention.token',
+          ctx.debate_id,
+          {'text': text},
+          intervention_id=live.intervention_id,
+        )
+        live.text += text
+
     events = ctx.llm.stream(request)
+    read_to_end = True
     try:
       async for event in events:
-        if not isinstance(event, TextDelta):
+        if isinstance(event, StreamCompleted):
+          # A provider cut (not our word limit): evidence for tuning the
+          # model profile's token headroom; nothing else changes.
+          if event.response.finish_reason == 'length':
+            logger.warning(
+              'Debate %s round %d: turn of %s cut by the provider at'
+              ' max_tokens=%s',
+              ctx.debate_id,
+              coordinator.round_number,
+              speaker.party.id,
+              request.max_tokens,
+            )
           continue
-        text = limiter.feed(event.text)
-        if text:
-          await ctx.sink.publish(
-            'intervention.token',
-            ctx.debate_id,
-            {'text': text},
-            intervention_id=live.intervention_id,
-          )
-          live.text += text
-        if limiter.truncated:
+        await emit(limiter.feed(event.text))
+        if limiter.done:
+          read_to_end = False
           break
     finally:
       await _close(events)
+    if not limiter.truncated:
+      await emit(limiter.finish())
     content = limiter.text
+    requested = _requested_corrections(
+      limiter, read_to_end, ctx.debate_id, live.intervention_id
+    )
     addressed_to = parse_mentions(
       content, coordinator.participants, speaker.party.id
     )
@@ -361,10 +647,11 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       truncated=limiter.truncated,
       **grounding,
     )
-    await ctx.debates.append_intervention(intervention)
-    await announce_intervention(ctx, intervention)
-    ctx.live = None
-    await ctx.apply_corrections(intervention)
+    await ctx.persist_intervention(
+      intervention,
+      requested,
+      answers=None if answering is None else answering[0].id,
+    )
     updated = record_turn(coordinator, speaker.party.id, addressed_to)
     return {
       'coordinator': updated.model_dump(mode='json'),
@@ -449,9 +736,17 @@ async def announce_intervention(
   ctx: DebateContext, intervention: Intervention
 ) -> None:
   """Publish `intervention.completed` and store the event's `seq`."""
-  event = await ctx.sink.publish(
+  await publish_intervention(ctx.sink, ctx.debates, intervention)
+
+
+async def publish_intervention(
+  sink: EventSink, debates: DebateRepository, intervention: Intervention
+) -> None:
+  """Publish `intervention.completed` (party turns and moderator rows
+  alike) and store the event's `seq`."""
+  event = await sink.publish(
     'intervention.completed',
-    ctx.debate_id,
+    intervention.debate_id,
     {
       'intervention': intervention.model_dump(
         mode='json', exclude={'event_seq'}
@@ -459,7 +754,34 @@ async def announce_intervention(
     },
     intervention_id=intervention.id,
   )
-  await ctx.debates.set_intervention_event_seq(intervention.id, event.seq)
+  await debates.set_intervention_event_seq(intervention.id, event.seq)
+
+
+def _requested_corrections(
+  stream: CorrectionStream,
+  read_to_end: bool,
+  debate_id: str,
+  intervention_id: str,
+) -> list[CorrectionMarker]:
+  """The corrections the turn's metadata block declares; none when the
+  stream was abandoned before its end (a partial block is never trusted).
+  Legacy inline markers were only removed from the text: logged."""
+  if stream.legacy_markers:
+    logger.info(
+      'Debate %s: intervention %s legacy correction markers ignored: %s',
+      debate_id,
+      intervention_id,
+      ', '.join(m.ref for m in stream.legacy_markers),
+    )
+  if not read_to_end:
+    if stream.metadata is not None:
+      logger.info(
+        'Debate %s: intervention %s metadata block ignored: stream abandoned',
+        debate_id,
+        intervention_id,
+      )
+    return []
+  return parse_metadata(stream.metadata)
 
 
 async def _close(events: AsyncIterator[StreamEvent]) -> None:
@@ -470,22 +792,56 @@ async def _close(events: AsyncIterator[StreamEvent]) -> None:
 
 
 async def _replay(
-  ctx: DebateContext, coordinator: CoordinatorState, number: int
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  number: int,
+  *,
+  include_open: bool = False,
 ) -> CoordinatorState:
   """The coordinator positioned at the start of round `number`, with the
   debate-wide history (last speaker, turn order) of the persisted
-  interventions of the earlier rounds."""
+  interventions of the earlier rounds.
+
+  With `include_open` (a resumed round), it is positioned after the
+  persisted interventions of round `number` too, so per-round and
+  per-party counts, pending replies and the last speaker carry on. A
+  cancelled intervention was never persisted, so it does not count."""
   for intervention in await ctx.debates.list_interventions(ctx.debate_id):
-    if intervention.round_number >= number:
-      break
-    if intervention.speaker_id not in coordinator.party_ids:
+    # Moderator rows are never turns: they count against no cap.
+    if (
+      not intervention.is_party_turn
+      or intervention.speaker_id not in coordinator.party_ids
+    ):
       continue
+    if intervention.round_number > number or (
+      intervention.round_number == number and not include_open
+    ):
+      break
     if intervention.round_number != coordinator.round_number:
       coordinator = start_round(coordinator, intervention.round_number)
     coordinator = record_turn(
       coordinator, intervention.speaker_id, intervention.addressed_to
     )
+  if include_open and coordinator.round_number == number:
+    return coordinator
   return start_round(coordinator, number)
+
+
+async def _directive(
+  ctx: DebateContext,
+  transcript: Sequence[Intervention],
+  coordinator: CoordinatorState,
+) -> str | None:
+  """The party the moderator directs next: the target of the latest
+  pending directed question still below its cap in the round (from the
+  transcript without questions)."""
+  if ctx.questions is None:
+    row = pending_directive(transcript, coordinator.party_ids)
+    return None if row is None else row.addressed_to[0]
+  question = directive_question(
+    await ctx.questions.pending(ctx.debate_id), coordinator.eligible()
+  )
+  return None if question is None else question.target_party
 
 
 def _coordinator(state: DebateGraphState) -> CoordinatorState:

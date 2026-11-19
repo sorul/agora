@@ -1,4 +1,12 @@
-from agora.orchestration.corrections import CorrectionMarker, parse_markers
+"""Historical inline correction markers (read-only) and their place
+in the structured protocol."""
+
+from agora.orchestration.correction_stream import CorrectionStream
+from agora.orchestration.corrections import (
+  CorrectionMarker,
+  parse_markers,
+  parse_metadata,
+)
 from agora.verification.models import ClaimResolution
 
 CORRECTED = ClaimResolution.CORRECTED
@@ -31,3 +39,17 @@ def test_malformed_markers_are_not_markers() -> None:
   )
 
   assert parse_markers(text) == []
+
+
+def test_legacy_markers_in_new_output_resolve_nothing() -> None:
+  """The wording gate is gone: an inline marker, even backed by explicit
+  rectifying wording, is only removed from the text."""
+  stream = CorrectionStream(500)
+  text = '[RECTIFICO V-ab12cd] Rectifico mi afirmación anterior.'
+
+  visible = stream.feed(text) + stream.finish()
+
+  assert visible == 'Rectifico mi afirmación anterior.'
+  assert stream.legacy_markers == [CorrectionMarker('V-ab12cd', CORRECTED)]
+  assert stream.metadata is None
+  assert parse_metadata(stream.metadata) == []

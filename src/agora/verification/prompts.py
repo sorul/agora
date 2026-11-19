@@ -20,6 +20,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from agora.knowledge.metadata import format_source_metadata
 from agora.knowledge.models import RetrievedPassage
 from agora.knowledge.untrusted import neutralize_passage
 from agora.llm.ports import ChatMessage
@@ -260,21 +261,7 @@ def _render_passage(numbered: NumberedPassage) -> str:
   party = passage.party_id or 'sin partido'
   meta.append(f'partido: {neutralize(party)}')
   meta.append(f'tipo: {passage.source_type}')
-  meta.extend(_temporal_meta(numbered.source))
+  meta.extend(format_source_metadata(numbered.source, neutralize))
   return (
     f'[{numbered.marker}] ({", ".join(meta)})\n{neutralize(passage.chunk.text)}'
   )
-
-
-def _temporal_meta(source: SourceContext | None) -> list[str]:
-  context = source or SourceContext()
-  published = context.publication_date
-  meta = [
-    f'publicado: {"desconocida" if published is None else published}',
-    f'versión: {neutralize(context.document_version or "desconocida")}',
-  ]
-  if context.effective_date is not None:
-    meta.append(f'vigente desde: {context.effective_date}')
-  if context.source_title is not None:
-    meta.append(f'fuente: «{neutralize(context.source_title)}»')
-  return meta

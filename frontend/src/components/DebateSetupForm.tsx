@@ -4,17 +4,30 @@ import type {
   DebateCreateInput,
   DebateDefaults,
   GroundingMode,
+  ModelProfile,
   Party,
 } from '../api/types.ts'
 import { GROUNDING_MODE_LABELS } from '../debate/labels.ts'
+import {
+  initialModelId,
+  isWithinWords,
+  modelPriceText,
+  wordsForModel,
+  wordsRangeMessage,
+} from '../debate/models.ts'
 import { PartySelector } from './PartySelector.tsx'
 import { SimulationNotice } from './SimulationNotice.tsx'
 
 interface DebateSetupFormProps {
   parties: Party[]
   defaults: DebateDefaults
+  // Never empty: the container refuses to show the form without models.
+  models: ModelProfile[]
   submitting: boolean
   serverErrors: string[]
+  // Server validation messages by dotted body field, shown next to the
+  // field (`config.model`, `config.max_words_per_intervention`).
+  serverFieldErrors?: Record<string, string>
   onSubmit: (input: DebateCreateInput) => void
 }
 
@@ -25,7 +38,9 @@ interface Limits {
   maxCost: string
 }
 
-type Errors = Partial<Record<'question' | 'parties' | 'limits', string>>
+type Errors = Partial<
+  Record<'question' | 'parties' | 'limits' | 'words', string>
+>
 
 const LIMIT_FIELDS: { key: keyof Limits; label: string; min: number }[] = [
   { key: 'rounds', label: 'Rondas', min: 1 },
@@ -34,18 +49,21 @@ const LIMIT_FIELDS: { key: keyof Limits; label: string; min: number }[] = [
     label: 'Máximo de intervenciones por ronda',
     min: 1,
   },
-  { key: 'maxWords', label: 'Máximo de palabras por intervención', min: 20 },
 ]
 
-function isInteger(value: string, min: number, max = Infinity): boolean {
+const MODEL_FIELD = 'config.model'
+const WORDS_FIELD = 'config.max_words_per_intervention'
+
+function isInteger(value: string, min: number): boolean {
   const n = Number(value)
-  return Number.isInteger(n) && n >= min && n <= max
+  return Number.isInteger(n) && n >= min
 }
 
 function validate(
   question: string,
   partyIds: string[],
   limits: Limits,
+  profile: ModelProfile,
 ): Errors {
   const errors: Errors = {}
   if (question.trim() === '') {
@@ -58,13 +76,15 @@ function validate(
   const valid =
     isInteger(limits.rounds, 1) &&
     isInteger(limits.maxInterventions, 1) &&
-    isInteger(limits.maxWords, 20, 2000) &&
     Number.isFinite(cost) &&
     cost > 0
   if (!valid) {
     errors.limits =
       'Revisa los límites: rondas e intervenciones deben ser enteros ' +
-      'positivos, las palabras entre 20 y 2000 y el presupuesto mayor que 0.'
+      'positivos y el presupuesto mayor que 0.'
+  }
+  if (!isWithinWords(limits.maxWords, profile)) {
+    errors.words = wordsRangeMessage(profile)
   }
   return errors
 }
@@ -72,10 +92,16 @@ function validate(
 export function DebateSetupForm({
   parties,
   defaults,
+  models,
   submitting,
   serverErrors,
+  serverFieldErrors = {},
   onSubmit,
 }: DebateSetupFormProps) {
+  const [modelId, setModelId] = useState(() =>
+    initialModelId(models, defaults.model),
+  )
+  const profile = models.find((model) => model.id === modelId) ?? models[0]
   const [question, setQuestion] = useState('')
   const [partyIds, setPartyIds] = useState<string[]>([])
   const [limits, setLimits] = useState<Limits>({
@@ -98,9 +124,20 @@ export function DebateSetupForm({
         : [...current, id],
     )
 
+  // A value that no longer fits the new range falls back to its default.
+  const changeModel = (id: string) => {
+    const next = models.find((model) => model.id === id)
+    if (next === undefined) return
+    setModelId(id)
+    setLimits((current) => ({
+      ...current,
+      maxWords: wordsForModel(current.maxWords, next),
+    }))
+  }
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const found = validate(question, partyIds, limits)
+    const found = validate(question, partyIds, limits, profile)
     setErrors(found)
     if (Object.keys(found).length > 0) {
       return
@@ -114,11 +151,16 @@ export function DebateSetupForm({
         max_words_per_intervention: Number(limits.maxWords),
         max_cost_eur: parseEurInput(limits.maxCost),
         grounding_mode: mode,
+        model: profile.id,
         // Only documentary debates are fact-checked.
         ...(mode === 'documentary' ? { fact_check_enabled: factCheck } : {}),
       },
     })
   }
+
+  const modelError = serverFieldErrors[MODEL_FIELD]
+  // The local check wins: it describes the value being edited now.
+  const wordsError = errors.words ?? serverFieldErrors[WORDS_FIELD]
 
   return (
     <form className="setup" onSubmit={handleSubmit} noValidate>
@@ -182,6 +224,33 @@ export function DebateSetupForm({
         )}
       </fieldset>
 
+      <div className="field">
+        <label htmlFor="model">Modelo</label>
+        <select
+          id="model"
+          value={profile.id}
+          onChange={(e) => changeModel(e.target.value)}
+          aria-describedby={
+            modelError ? 'model-help model-error' : 'model-help'
+          }
+        >
+          {models.map((model) => (
+            <option key={model.id} value={model.id}>
+              {model.label}
+            </option>
+          ))}
+        </select>
+        <p id="model-help" className="hint">
+          {modelPriceText(profile)}
+          {profile.reasoning ? ' Con razonamiento.' : ''}
+        </p>
+        {modelError && (
+          <p id="model-error" className="field-error">
+            {modelError}
+          </p>
+        )}
+      </div>
+
       <fieldset className="field limits">
         <legend>Límites</legend>
         {LIMIT_FIELDS.map(({ key, label, min }) => (
@@ -199,6 +268,31 @@ export function DebateSetupForm({
             />
           </div>
         ))}
+        <div>
+          <label htmlFor="maxWords">Máximo de palabras por intervención</label>
+          <input
+            id="maxWords"
+            type="number"
+            min={profile.min_words}
+            max={profile.max_words}
+            step={1}
+            value={limits.maxWords}
+            onChange={(e) =>
+              setLimits({ ...limits, maxWords: e.target.value })
+            }
+            aria-describedby={
+              wordsError ? 'maxWords-help maxWords-error' : 'maxWords-help'
+            }
+          />
+          <p id="maxWords-help" className="hint">
+            Entre {profile.min_words} y {profile.max_words} con este modelo.
+          </p>
+          {wordsError && (
+            <p id="maxWords-error" className="field-error">
+              {wordsError}
+            </p>
+          )}
+        </div>
         <div>
           <label htmlFor="maxCost">Presupuesto máximo (€)</label>
           <input

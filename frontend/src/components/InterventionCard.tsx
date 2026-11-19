@@ -7,11 +7,16 @@ import type {
 } from '../api/types.ts'
 import {
   CITATION_VALIDATION_TITLE,
+  CORRECTION_LABELS,
   EVIDENCE_STATUS_LABELS,
   KIND_LABELS,
   MARKER_LABELS,
 } from '../debate/labels.ts'
-import { type PassageState, findingAnchor } from '../debate/views.ts'
+import {
+  type CorrectionView,
+  type PassageState,
+  findingAnchor,
+} from '../debate/views.ts'
 import { partyColorVars } from '../ui/partyColor.ts'
 import { type MentionTarget, tokenizeContent } from '../ui/richText.ts'
 import { CitationList } from './CitationList.tsx'
@@ -42,13 +47,17 @@ interface InterventionCardProps {
   mentionTargets?: Map<string, MentionTarget>
   // Claim id by finding reference, to link resolution markers.
   findingRefs?: Map<string, string>
+  // Natural-language corrections; the content is never altered.
+  corrections?: CorrectionView[]
 }
 
 const NO_TARGETS = new Map<string, MentionTarget>()
 const NO_REFS = new Map<string, string>()
+const NO_CORRECTIONS: CorrectionView[] = []
 
 // Mentions keep their `@HANDLE` text; labels keep their own text too.
-// Resolution markers become chips; the raw marker stays in `title`.
+// Resolution markers become chips; the raw marker stays in `title`. Bare
+// finding refs become the finding's label (a link when it is known).
 function renderContent(
   content: string,
   targets: Map<string, MentionTarget>,
@@ -89,6 +98,23 @@ function renderContent(
           </a>
         )
       }
+      case 'findingRef': {
+        // Same label as the finding in the verification panel.
+        const claimId = refs.get(token.ref)
+        return claimId === undefined ? (
+          <span key={index} className="finding-ref">
+            {token.ref}
+          </span>
+        ) : (
+          <a
+            key={index}
+            className="finding-ref"
+            href={`#${findingAnchor(claimId)}`}
+          >
+            {token.ref}
+          </a>
+        )
+      }
       case 'mention':
         return (
           <abbr
@@ -124,6 +150,7 @@ export function InterventionCard({
   onRequestPassage = () => {},
   mentionTargets = NO_TARGETS,
   findingRefs = NO_REFS,
+  corrections = NO_CORRECTIONS,
 }: InterventionCardProps) {
   return (
     <article
@@ -156,6 +183,20 @@ export function InterventionCard({
         )}
       </header>
       <p className="content">{renderContent(content, mentionTargets, findingRefs)}</p>
+      {corrections.length > 0 && (
+        <ul className="corrections" aria-label="Rectificaciones">
+          {corrections.map((c) => (
+            <li key={c.claimId}>
+              <a
+                className={`resolution-marker resolution-marker-${c.kind}`}
+                href={`#${findingAnchor(c.claimId)}`}
+              >
+                {`${CORRECTION_LABELS[c.kind]} ${c.ref}`}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
       {citations.length > 0 && (
         <CitationList
           citations={citations}

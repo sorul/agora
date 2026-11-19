@@ -6,9 +6,10 @@
 //   its own once a fresh snapshot arrives.
 // - `blocking`: the debate cannot be shown at all (unknown debate). Not
 //   dismissable.
-// - `notice`: a rejected command (`not_running`, `already_running`,
-//   `invalid_message`, ...). Dismissable, and cleared by the next status
-//   change or snapshot (see the reducer).
+// - `notice`: a rejected command (`command.rejected` with its Spanish
+//   message, or a legacy `error`: `not_running`, `stale_command`,
+//   `budget_below_committed`, ...). Dismissable, and cleared by the next
+//   status change or snapshot (see the reducer).
 //
 // Terminal debate states (`paused`, `stopped`, `failed`, `interrupted`)
 // and `awaiting_verification` (its `verification_failed` error event
@@ -19,6 +20,7 @@ import type { DebateState } from './debateReducer.ts'
 import {
   type ConnectionState,
   MAX_RECONNECT_ATTEMPTS,
+  COMMAND_NOT_SENT_CODE,
   DECISION_NOT_SENT_CODE,
   STOP_NOT_SENT_CODE,
 } from './useDebateSocket.ts'
@@ -40,6 +42,7 @@ interface AlertInput {
 }
 
 const CONNECTION_ERRORS: ReadonlySet<string> = new Set([
+  COMMAND_NOT_SENT_CODE,
   STOP_NOT_SENT_CODE,
   DECISION_NOT_SENT_CODE,
 ])

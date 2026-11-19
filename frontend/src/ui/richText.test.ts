@@ -67,7 +67,29 @@ describe('tokenizeContent', () => {
   })
 
   it('leaves malformed markers as text', () => {
+    // Only the well-formed bare ref is recognized, never as a resolution.
     expect(tokenizeContent('[RECTIFICO V-12] [CORRIJO V-123456]', targets))
-      .toEqual([{ kind: 'text', text: '[RECTIFICO V-12] [CORRIJO V-123456]' }])
+      .toEqual([
+        { kind: 'text', text: '[RECTIFICO V-12] [CORRIJO ' },
+        { kind: 'findingRef', text: 'V-123456', ref: 'V-123456' },
+        { kind: 'text', text: ']' },
+      ])
+  })
+
+  it('turns bare finding refs of historical content into ref tokens', () => {
+    expect(
+      tokenizeContent('Como dije en V-ABC123, y @PP también.', targets),
+    ).toEqual([
+      { kind: 'text', text: 'Como dije en ' },
+      { kind: 'findingRef', text: 'V-ABC123', ref: 'V-abc123' },
+      { kind: 'text', text: ', y ' },
+      { kind: 'mention', text: '@PP', target: targets.get('PP') },
+      { kind: 'text', text: ' también.' },
+    ])
+  })
+
+  it('leaves words that only look like refs as text', () => {
+    const text = 'XV-abcdef V-abc V-abcdefz'
+    expect(tokenizeContent(text, targets)).toEqual([{ kind: 'text', text }])
   })
 })

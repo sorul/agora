@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -72,10 +73,14 @@ class FakeStream:
     self.closed = True
 
 
-def chunk(text: str | None) -> ModelResponseStream:
+def chunk(
+  text: str | None, finish_reason: str | None = None
+) -> ModelResponseStream:
   return ModelResponseStream(
     model='openai/default',
-    choices=[StreamingChoices(delta=Delta(content=text))],
+    choices=[
+      StreamingChoices(delta=Delta(content=text), finish_reason=finish_reason)
+    ],
   )
 
 
@@ -149,6 +154,26 @@ async def test_request_model_and_temperature_override_defaults(
 
   assert recorder.calls[0]['model'] == 'anthropic/other'
   assert recorder.calls[0]['temperature'] == 1.1
+
+
+def test_reasoning_effort_is_sent_only_when_set() -> None:
+  client = make_client()
+
+  with_effort = client._kwargs(
+    make_request(reasoning_effort='low'), 'gemini/gemini-flash-latest'
+  )
+  without = client._kwargs(make_request(), 'openai/default')
+
+  assert with_effort['reasoning_effort'] == 'low'
+  assert 'reasoning_effort' not in without
+
+
+def test_reasoning_effort_passes_through_the_metered_copy() -> None:
+  request = make_request(reasoning_effort='high')
+
+  copied = request.model_copy(update={'model': 'm', 'max_tokens': 9})
+
+  assert copied.reasoning_effort == 'high'
 
 
 async def test_missing_usage_becomes_none(
@@ -309,6 +334,85 @@ async def test_maps_errors_when_opening_stream(
   with pytest.raises(LLMAuthenticationError):
     async for _ in make_client().stream(make_request()):
       pass
+
+
+async def test_stream_captures_the_last_finish_reason(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  stream = FakeStream(
+    [chunk('{"claims": ['), chunk(None, 'length'), usage_chunk(5, 2)]
+  )
+  monkeypatch.setattr(litellm, 'acompletion', Recorder(stream))
+
+  events = [e async for e in make_client().stream(make_request())]
+
+  final = events[-1]
+  assert isinstance(final, StreamCompleted)
+  assert final.response.finish_reason == 'length'
+
+
+async def test_stream_without_finish_reason_completes_with_none(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  monkeypatch.setattr(
+    litellm, 'acompletion', Recorder(FakeStream([chunk('Hola')]))
+  )
+
+  events = [e async for e in make_client().stream(make_request())]
+
+  final = events[-1]
+  assert isinstance(final, StreamCompleted)
+  assert final.response.finish_reason is None
+
+
+@pytest.mark.parametrize(
+  ('raw', 'expected'),
+  [
+    ('stop', 'stop'),
+    ('length', 'length'),
+    ('MAX_TOKENS', 'length'),
+    ('max_tokens', 'length'),
+    ('content_filter', 'content_filter'),
+    (None, None),
+  ],
+)
+async def test_complete_normalizes_the_finish_reason(
+  monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: str | None
+) -> None:
+  # Raw provider spellings arrive on duck-typed objects; litellm already
+  # maps Gemini's MAX_TOKENS to `length`, the adapter double-checks.
+  message = SimpleNamespace(content='{"claims": [')
+  response = SimpleNamespace(
+    model='gemini/x',
+    choices=[SimpleNamespace(message=message, finish_reason=raw)],
+    usage=None,
+  )
+  monkeypatch.setattr(litellm, 'acompletion', Recorder(response))
+
+  result = await make_client().complete(make_request())
+
+  assert result.finish_reason == expected
+
+
+async def test_complete_reads_litellm_choices_finish_reason(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  recorder = Recorder(
+    ModelResponse(
+      model='openai/default',
+      choices=[
+        Choices(
+          message=Message(content='Hola', role='assistant'),
+          finish_reason='length',
+        )
+      ],
+    )
+  )
+  monkeypatch.setattr(litellm, 'acompletion', recorder)
+
+  result = await make_client().complete(make_request())
+
+  assert result.finish_reason == 'length'
 
 
 def test_module_keeps_litellm_quiet() -> None:

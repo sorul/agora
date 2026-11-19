@@ -4,6 +4,7 @@ import type {
   ClaimKind,
   ClaimResolution,
   DebateStatus,
+  DirectedQuestionStatus,
   DocumentFormat,
   DocumentStatus,
   EvidenceRelation,
@@ -12,15 +13,18 @@ import type {
   GroundingMode,
   IngestAction,
   InterventionKind,
+  ModeratorMessageKind,
   RoundVerificationStatus,
   SourceType,
   Uncertainty,
   VerificationStatus,
 } from '../api/types.ts'
+import type { CommandType } from './protocol.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
   created: 'Preparado',
   running: 'En curso',
+  pausing: 'Pausando…',
   paused: 'En pausa',
   stopped: 'Detenido',
   finished: 'Finalizado',
@@ -33,6 +37,7 @@ export const KIND_LABELS: Record<InterventionKind, string> = {
   opening: 'Apertura',
   reply: 'Réplica',
   moderator: 'Moderación',
+  topic_change: 'Cambio de tema',
 }
 
 const AWAITING_EXPLANATION =
@@ -42,6 +47,7 @@ const AWAITING_EXPLANATION =
 // Used when the status came from a snapshot, which carries only the code.
 const REASON_LABELS: Record<string, string> = {
   moderator_stop: 'El moderador ha detenido el debate.',
+  moderator_pause: 'Debate en pausa por el moderador.',
   server_shutdown: 'El servidor se ha detenido y el debate se interrumpió.',
   budget_exhausted: 'Debate en pausa: se ha alcanzado el presupuesto máximo.',
   pricing_unavailable:
@@ -62,6 +68,8 @@ const CRASH_LABEL =
 // Shown when an ended debate carries neither message nor reason, so the
 // outcome is never left unexplained.
 export const STATUS_EXPLANATIONS: Partial<Record<DebateStatus, string>> = {
+  pausing:
+    'Pausando: se está cancelando la intervención en curso; no se guardará.',
   paused: 'Debate en pausa.',
   stopped: 'El debate se ha detenido.',
   failed: 'El debate terminó con errores.',
@@ -163,6 +171,9 @@ export const ATTEMPT_STATUS_LABELS: Record<RoundVerificationStatus, string> = {
 
 const VERIFICATION_ERROR_LABELS: Record<string, string> = {
   invalid_output: 'El verificador devolvió una respuesta no válida.',
+  truncated_output:
+    'La respuesta del verificador se cortó por falta de espacio; ' +
+    'reintenta la verificación.',
   llm_error: 'El modelo de lenguaje del verificador no respondió correctamente.',
   external_source_disabled:
     'La verificación necesitaba una fuente externa y están desactivadas.',
@@ -221,10 +232,19 @@ export const RESOLUTION_LABELS: Record<ClaimResolution, string> = {
 }
 
 // Chip of a `[RECTIFICO V-…]` / `[RECONOZCO V-…]` marker.
+// Chips of the `[RECTIFICO V-…]` markers still present in historical
+// interventions.
 export const MARKER_LABELS: Record<'corrected' | 'acknowledged', string> = {
   corrected: 'Rectificación',
   acknowledged: 'Reconocimiento',
 }
+
+// Chips of the natural-language corrections of newer interventions.
+export const CORRECTION_LABELS: Record<'corrected' | 'acknowledged', string> =
+  {
+    corrected: 'Rectificación de',
+    acknowledged: 'Reconocimiento de',
+  }
 
 export const FINDING_FLAG_LABELS: Record<FindingFlag, string> = {
   temporal_conflict: 'Conflicto temporal entre versiones',
@@ -258,3 +278,72 @@ export const METADATA_FIELD_LABELS = {
 } as const
 
 export const UNKNOWN_DATE_LABEL = 'Fecha desconocida'
+
+// Moderator commands, as the moderator reads them in acks and alerts.
+export const COMMAND_LABELS: Record<CommandType, string> = {
+  start: 'Iniciar el debate',
+  stop: 'Detener el debate',
+  pause: 'Pausar',
+  resume: 'Reanudar',
+  retry_verification: 'Reintentar verificación',
+  skip_verification: 'Continuar sin verificar',
+  moderator_message: 'Mensaje del moderador',
+  change_topic: 'Cambio de tema',
+  set_budget: 'Cambio de presupuesto',
+}
+
+export function commandAcceptedMessage(type: CommandType): string {
+  return `Confirmado por el servidor: ${COMMAND_LABELS[type]}.`
+}
+
+// Commands whose ack was lost with the connection: they may or may not
+// have been applied; the fresh snapshot shows the outcome.
+export function commandsUnknownMessage(count: number): string {
+  const what = count === 1 ? 'una orden' : `${count} órdenes`
+  return (
+    `Se perdió la conexión antes de confirmar ${what}; puede que se ` +
+    'haya aplicado o no. Se muestra el estado actual del servidor.'
+  )
+}
+
+export const MESSAGE_KIND_LABELS: Record<ModeratorMessageKind, string> = {
+  question: 'Pregunta',
+  clarification: 'Aclaración',
+  challenge: 'Objeción',
+  instruction: 'Instrucción',
+}
+
+// Whether an interrupted debate can be resumed, told apart from the crash
+// explanation.
+export function resumeHint(
+  status: DebateStatus,
+  reason: string | null,
+): string | null {
+  if (status !== 'interrupted') {
+    return null
+  }
+  return (reason ?? '').includes('checkpoint_mismatch')
+    ? 'El estado guardado no coincide con la transcripción: no se puede ' +
+        'reanudar este debate.'
+    : 'Puedes reanudarlo con «Reanudar»: continuará desde la última ' +
+        'intervención guardada.'
+}
+
+// Status line of a directed moderator question.
+export const QUESTION_STATUS_LABELS: Record<DirectedQuestionStatus, string> = {
+  pending: 'Pendiente de respuesta',
+  answered: 'Respondida',
+  cancelled: 'Cancelada',
+  unanswerable: 'Sin respuesta posible con los límites actuales del debate',
+}
+
+// Why a directed question was cancelled; unknown reasons get the generic
+// `QUESTION_REASON_UNKNOWN`.
+export const QUESTION_REASON_LABELS: Record<string, string> = {
+  debate_stopped: 'el debate se detuvo',
+  debate_failed: 'el debate falló',
+  no_turns_left: 'no quedaban turnos',
+}
+
+export const QUESTION_REASON_UNKNOWN = 'sin motivo indicado'
+

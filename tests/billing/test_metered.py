@@ -18,7 +18,7 @@ from agora.billing.metered import (
 from agora.billing.models import AccountingStatus, CostRecord, TokenUsage
 from agora.billing.pricing import ModelPrice
 from agora.llm.errors import LLMProviderError, LLMTimeoutError
-from agora.llm.fake import FakeLLM
+from agora.llm.fake import FakeLLM, FakeReply
 from agora.llm.ports import (
   ChatMessage,
   LLMClient,
@@ -639,3 +639,21 @@ async def test_cancellation_cannot_skip_the_ledger_update() -> None:
   [record] = costs.records
   assert record.accounting_status == 'incomplete'
   assert_settled(budget, spent='0.0003')
+
+
+async def test_complete_preserves_the_finish_reason() -> None:
+  client = make_client(FakeLLM([FakeReply('uno dos', finish_reason='length')]))
+
+  response = await client.complete(make_request())
+
+  assert response.finish_reason == 'length'
+
+
+async def test_stream_preserves_the_finish_reason() -> None:
+  client = make_client(FakeLLM([FakeReply('uno dos', finish_reason='length')]))
+
+  events = [e async for e in client.stream(make_request())]
+
+  final = events[-1]
+  assert isinstance(final, StreamCompleted)
+  assert final.response.finish_reason == 'length'

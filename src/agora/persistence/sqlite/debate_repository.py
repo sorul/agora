@@ -18,8 +18,10 @@ from pydantic import TypeAdapter
 from agora.debate.errors import (
   DebateNotFoundError,
   DuplicateInterventionError,
+  InvalidStatusTransitionError,
   UnknownPartyError,
 )
+from agora.debate.lifecycle import sources_of
 from agora.debate.models import (
   Debate,
   DebateConfig,
@@ -27,15 +29,19 @@ from agora.debate.models import (
   EvidenceStatus,
   Intervention,
   InterventionKind,
+  ModeratorMessageKind,
 )
+from agora.debate.questions import DirectedQuestion
 from agora.knowledge.models import Citation
+from agora.persistence.sqlite.question_repository import settle_pending
 
 _CITATIONS = TypeAdapter(tuple[Citation, ...])
 
 _INTERVENTION_COLUMNS = (
   'id, debate_id, round_number, sequence, speaker_id, kind, content, '
   'addressed_to, citations, created_at, truncated, event_seq, '
-  'evidence_status, invalid_citation_markers'
+  'evidence_status, invalid_citation_markers, message_kind, '
+  'refers_to_intervention_id'
 )
 _CITATION_COLUMNS = (
   'intervention_id, position, document_id, chunk_id, filename, page, '
@@ -44,7 +50,11 @@ _CITATION_COLUMNS = (
 
 
 class SqliteDebateRepository:
-  """Stores debates and interventions; JSON columns keep Decimal as text."""
+  """Stores debates and interventions; JSON columns keep Decimal as text.
+
+  `add` stores the debate with whatever status it carries (new debates
+  are `created`); every later change goes through `update_status`.
+  """
 
   def __init__(self, conn: aiosqlite.Connection) -> None:
     self._conn = conn
@@ -111,14 +121,37 @@ class SqliteDebateRepository:
     status: DebateStatus,
     *,
     reason: str | None = None,
-  ) -> None:
+  ) -> list[DirectedQuestion]:
+    # The guard and the write are one statement: no concurrent writer can
+    # slip an incompatible status in between.
+    sources = sorted(s.value for s in sources_of(status))
+    placeholders = ', '.join('?' for _ in sources)
     cursor = await self._conn.execute(
-      'UPDATE debates SET status = ?, status_reason = ? WHERE id = ?',
-      (status.value, reason, debate_id),
+      'UPDATE debates SET status = ?, status_reason = ?'
+      f' WHERE id = ? AND status IN ({placeholders})',
+      (status.value, reason, debate_id, *sources),
     )
+    changed = cursor.rowcount > 0
+    settled: list[DirectedQuestion] = []
+    if changed:
+      # A terminal status settles the pending directed questions in the
+      # same commit (see `agora.debate.questions`); the rows it settled
+      # are returned for the caller to announce.
+      try:
+        settled = await settle_pending(self._conn, debate_id, status)
+      except BaseException:
+        await self._conn.rollback()
+        raise
     await self._conn.commit()
-    if cursor.rowcount == 0:
+    if changed:
+      return settled
+    async with self._conn.execute(
+      'SELECT status FROM debates WHERE id = ?', (debate_id,)
+    ) as found:
+      row = await found.fetchone()
+    if row is None:
       raise DebateNotFoundError(debate_id)
+    raise InvalidStatusTransitionError(debate_id, DebateStatus(row[0]), status)
 
   async def _unknown_parties(self, party_ids: tuple[str, ...]) -> list[str]:
     placeholders = ', '.join('?' for _ in party_ids)
@@ -130,9 +163,19 @@ class SqliteDebateRepository:
 
   async def append_intervention(self, intervention: Intervention) -> None:
     try:
+      await self.insert_intervention(intervention)
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+
+  async def insert_intervention(self, intervention: Intervention) -> None:
+    """The intervention and its citations, without committing (inside a
+    caller-owned transaction, which rolls back on error)."""
+    try:
       await self._conn.execute(
         f'INSERT INTO interventions ({_INTERVENTION_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (
           intervention.id,
           intervention.debate_id,
@@ -150,6 +193,10 @@ class SqliteDebateRepository:
           if intervention.evidence_status is None
           else intervention.evidence_status.value,
           json.dumps(list(intervention.invalid_citation_markers)),
+          None
+          if intervention.message_kind is None
+          else intervention.message_kind.value,
+          intervention.refers_to_intervention_id,
         ),
       )
       await self._conn.executemany(
@@ -170,14 +217,9 @@ class SqliteDebateRepository:
         ],
       )
     except sqlite3.IntegrityError as error:
-      await self._conn.rollback()
       if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
         raise DebateNotFoundError(intervention.debate_id) from error
       raise DuplicateInterventionError(intervention.id) from error
-    except BaseException:
-      await self._conn.rollback()
-      raise
-    await self._conn.commit()
 
   async def set_intervention_event_seq(
     self, intervention_id: str, event_seq: int
@@ -259,4 +301,6 @@ def _to_intervention(
     event_seq=row[11],
     evidence_status=None if row[12] is None else EvidenceStatus(row[12]),
     invalid_citation_markers=tuple(json.loads(row[13])),
+    message_kind=None if row[14] is None else ModeratorMessageKind(row[14]),
+    refers_to_intervention_id=row[15],
   )

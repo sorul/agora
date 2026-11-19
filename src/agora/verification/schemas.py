@@ -3,6 +3,8 @@
 Providers are not asked for native structured outputs: the reply text is
 parsed as JSON (an optional Markdown ```json fence is tolerated) and
 validated here. Anything else is an invalid output and fails the round.
+`looks_truncated` recognizes JSON that stops mid-structure, so a reply
+cut by the provider can be told apart from a malformed one.
 """
 
 import json
@@ -82,3 +84,32 @@ def parse_output[T: BaseModel](content: str, schema: type[T], stage: str) -> T:
     return schema.model_validate(json.loads(text))
   except (ValueError, ValidationError) as error:
     raise VerificationFailedError(f'invalid_output: {stage}') from error
+
+
+def looks_truncated(content: str) -> bool:
+  """Whether `content` is JSON cut mid-structure: it opens an object or
+  array (optionally after a Markdown fence) and ends inside a string or
+  with brackets still open."""
+  text = content.strip()
+  if text.startswith('```'):
+    text = text.split('\n', 1)[1] if '\n' in text else ''
+    text = text.removesuffix('```').strip()
+  if not text.startswith(('{', '[')):
+    return False
+  depth = 0
+  in_string = escaped = False
+  for char in text:
+    if in_string:
+      if escaped:
+        escaped = False
+      elif char == '\\':
+        escaped = True
+      elif char == '"':
+        in_string = False
+    elif char == '"':
+      in_string = True
+    elif char in '{[':
+      depth += 1
+    elif char in '}]':
+      depth -= 1
+  return in_string or depth > 0

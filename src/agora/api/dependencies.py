@@ -17,6 +17,7 @@ from fastapi import Request
 
 from agora.config import Settings
 from agora.knowledge.runtime import KnowledgeRuntime
+from agora.orchestration.runner import DebateRunner
 
 
 def get_database(request: Request) -> aiosqlite.Connection:
@@ -33,3 +34,7 @@ def get_write_lock(request: Request) -> asyncio.Lock:
 
 def get_knowledge(request: Request) -> KnowledgeRuntime:
   return cast(KnowledgeRuntime, request.app.state.knowledge)
+
+
+def get_runner(request: Request) -> DebateRunner:
+  return cast(DebateRunner, request.app.state.runner)

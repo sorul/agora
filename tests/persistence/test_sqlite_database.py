@@ -39,15 +39,19 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
 
   assert version == (len(MIGRATIONS),)
   assert tables == [
+    'budget_changes',
     'claim_evidence',
     'claims',
     'cost_records',
     'debate_event_sequences',
     'debate_participants',
     'debates',
+    'directed_questions',
     'documents',
     'intervention_citations',
+    'intervention_corrections',
     'interventions',
+    'moderator_commands',
     'parties',
     'retrieval_logs',
     'round_verifications',

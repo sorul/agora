@@ -32,7 +32,7 @@ from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
 from agora.personas.seed import load_personas, seed_personas
-from tests.knowledge.conftest import Stack, open_stack
+from tests.knowledge.stack import Stack, open_stack
 from tests.orchestration.test_runner import RecordingBus
 
 PERSONAS = load_personas()

@@ -9,6 +9,10 @@ joined by `document_id` wherever passages are rendered or verified.
 Documents sharing a `source_key` (case-folded, trimmed `source_title`)
 and the same party are versions of one source. Versions are ordered by
 publication date when known (unknown last), never by upload time.
+
+`format_source_metadata` is the single rendering of that metadata in
+prompts: both the spokesperson evidence block and the fact-checker show
+exactly the same text for the same document.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -18,7 +22,10 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from agora.knowledge.models import (
+  DOCUMENT_VERSION_MAX_CHARS,
+  SOURCE_TITLE_MAX_CHARS,
   Document,
+  SourceContext,
   clean_title,
   clean_version,
   parse_iso_date,
@@ -31,6 +38,7 @@ METADATA_FIELDS = (
   'source_title',
 )
 UNKNOWN_FIELD = 'Campo desconocido.'
+UNKNOWN_VALUE = 'desconocida'
 
 _CLEANERS: dict[str, Callable[[object], Any]] = {
   'publication_date': parse_iso_date,
@@ -150,3 +158,53 @@ def _ambiguous(group: Sequence[Document]) -> bool:
     assert d.publication_date is not None
     labels.setdefault(d.publication_date, set()).add(d.document_version)
   return any(len(versions) > 1 for versions in labels.values())
+
+
+def source_context(
+  document: Document, corpus: Iterable[Document]
+) -> SourceContext:
+  """`document`'s metadata; `corpus` tells whether it has other versions."""
+  return SourceContext(
+    publication_date=document.publication_date,
+    effective_date=document.effective_date,
+    document_version=document.document_version,
+    source_title=document.source_title,
+    source_key=document.source_key,
+    party_id=document.party_id,
+    has_versions=any(
+      other.id != document.id and same_source(document, other)
+      for other in corpus
+    ),
+  )
+
+
+def format_source_metadata(
+  source: SourceContext | None,
+  clean: Callable[[str], str] = lambda text: text,
+) -> list[str]:
+  """Prompt fields for a passage's document metadata, in a fixed order.
+
+  Publication date and version are always present (`desconocida` when
+  unknown, never invented); the effective date and the source title only
+  when known. `clean` neutralizes the free-text labels for the prompt
+  they go into. Labels are clipped to their validated maximum length so a
+  header stays bounded even for rows written outside the validators.
+  """
+  context = source or SourceContext()
+  published = context.publication_date
+  version = context.document_version
+  meta = [
+    f'publicado: {UNKNOWN_VALUE if published is None else published}',
+    'versión: '
+    + (
+      UNKNOWN_VALUE
+      if not version
+      else clean(version[:DOCUMENT_VERSION_MAX_CHARS])
+    ),
+  ]
+  if context.effective_date is not None:
+    meta.append(f'vigente desde: {context.effective_date}')
+  if context.source_title is not None:
+    title = clean(context.source_title[:SOURCE_TITLE_MAX_CHARS])
+    meta.append(f'fuente: «{title}»')
+  return meta

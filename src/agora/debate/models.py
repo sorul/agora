@@ -15,6 +15,9 @@ NonNegativeInt = Annotated[int, Field(ge=0)]
 class DebateStatus(StrEnum):
   CREATED = 'created'
   RUNNING = 'running'
+  # Persisted while the active task is being cancelled for a moderator
+  # pause; startup recovery turns a leftover `pausing` into `paused`.
+  PAUSING = 'pausing'
   PAUSED = 'paused'
   STOPPED = 'stopped'
   FINISHED = 'finished'
@@ -29,7 +32,24 @@ class DebateStatus(StrEnum):
 class InterventionKind(StrEnum):
   OPENING = 'opening'
   REPLY = 'reply'
+  # Rows written by the human moderator (`speaker_id` `moderator`): a
+  # message to every party or to one, and a change of the debate topic
+  # (`content` is the new topic). They are never a party's turn.
   MODERATOR = 'moderator'
+  TOPIC_CHANGE = 'topic_change'
+
+
+MODERATOR_SPEAKER_ID = 'moderator'
+MODERATOR_KINDS: frozenset[InterventionKind] = frozenset(
+  {InterventionKind.MODERATOR, InterventionKind.TOPIC_CHANGE}
+)
+
+
+class ModeratorMessageKind(StrEnum):
+  QUESTION = 'question'
+  CLARIFICATION = 'clarification'
+  CHALLENGE = 'challenge'
+  INSTRUCTION = 'instruction'
 
 
 GroundingMode = Literal['simulation', 'documentary']
@@ -61,6 +81,12 @@ class DebateConfig(BaseModel):
   `fact_check_enabled` in configurations stored before Phase 3) take
   their default. `fact_check_enabled` only has an effect in documentary
   mode: simulation rounds are never fact-checked.
+
+  `model` is the debate's LLM model for every speaker and, unless
+  `AGORA_FACT_CHECK_MODEL` is set, the fact-checker. `None` (configs
+  stored before Phase 4.2) resolves to `AGORA_DEFAULT_MODEL` at run time.
+  The model's word range is enforced when a debate is created, not
+  here, so stored configurations keep loading.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -75,6 +101,7 @@ class DebateConfig(BaseModel):
   memory_recent_interventions: Annotated[int, Field(ge=1)] = 10
   memory_summary_enabled: bool = True
   max_cost_eur: Annotated[Decimal, Field(gt=0)] = Decimal('1.0')
+  model: str | None = None
 
 
 def _unique_parties(party_ids: tuple[str, ...]) -> tuple[str, ...]:
@@ -137,6 +164,12 @@ class Intervention(BaseModel):
   `evidence_status` is `None` in simulation mode. `citations` holds only
   markers validated against the passages retrieved for that turn;
   `invalid_citation_markers` keeps the others verbatim (e.g. `'[F9]'`).
+
+  Moderator rows (`kind` in `MODERATOR_KINDS`) are never a party's turn:
+  `message_kind` (only for `moderator`) says what the moderator asks
+  for, `addressed_to` holds the one addressed party (empty: every
+  party) and `refers_to_intervention_id` the party intervention a
+  clarification or challenge is about. Party rows leave both `None`.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -155,3 +188,9 @@ class Intervention(BaseModel):
   truncated: bool = False
   event_seq: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)
+  message_kind: ModeratorMessageKind | None = None
+  refers_to_intervention_id: str | None = None
+
+  @property
+  def is_party_turn(self) -> bool:
+    return self.kind not in MODERATOR_KINDS

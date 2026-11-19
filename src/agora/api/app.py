@@ -12,14 +12,20 @@ from agora.api.routes import (
   debates,
   documents,
   health,
+  models,
   parties,
 )
 from agora.config import Settings, get_settings
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.llm.factory import build_inner_llm
 from agora.orchestration.checkpointing import open_checkpointer
+from agora.orchestration.commands import ModeratorCommandService
+from agora.orchestration.directed_questions import settle_terminal_questions
 from agora.orchestration.event_bus import EventBus
-from agora.orchestration.recovery import reconcile_interrupted_debates
+from agora.orchestration.recovery import (
+  reconcile_interrupted_debates,
+  settle_pending_commands,
+)
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.document_repository import (
@@ -29,6 +35,9 @@ from agora.persistence.sqlite.event_sequence_store import (
   SqliteEventSequenceStore,
 )
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
+from agora.persistence.sqlite.question_repository import (
+  SqliteDirectedQuestionRepository,
+)
 from agora.persistence.sqlite.recovery_repository import (
   SqliteRecoveryRepository,
 )
@@ -45,7 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   termination left `running` (they become `interrupted`, see
   `orchestration.recovery`), builds the debate runner and creates the
   knowledge runtime without initializing it (the embedding model loads on
-  first document use, see `knowledge.runtime`). Shutdown stops running
+  first document use, see `knowledge.runtime`). Shutdown lets in-flight
+  moderator commands settle (bounded, see
+  `ModeratorCommandService.shutdown`), stops running
   debates (reason `server_shutdown`), closes the knowledge runtime (which
   releases the Qdrant directory lock) and then the checkpointer and the
   database.
@@ -72,6 +83,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       await reconcile_interrupted_debates(
         SqliteRecoveryRepository(database), checkpointer, bus
       )
+      # Then the commands a crash left pending, from those statuses.
+      await settle_pending_commands(SqliteRecoveryRepository(database))
+      # And the directed questions left pending in an ended debate.
+      await settle_terminal_questions(
+        SqliteDirectedQuestionRepository(database), bus
+      )
       knowledge = KnowledgeRuntime(
         resolved, SqliteDocumentRepository(database), write_lock
       )
@@ -84,18 +101,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         retrieval_provider=knowledge.retrieval,
       )
       stack.push_async_callback(runner.shutdown)
+      commands = ModeratorCommandService(
+        runner=runner,
+        connect=lambda: open_database(resolved.database_path),
+      )
+      # Runs before the runner's shutdown: in-flight commands settle first.
+      stack.push_async_callback(commands.shutdown)
       app.state.settings = resolved
       app.state.database = database
       app.state.database_write_lock = write_lock
       app.state.knowledge = knowledge
       app.state.event_bus = bus
       app.state.runner = runner
+      app.state.commands = commands
       yield
 
   app = FastAPI(title='Ágora', version='0.1.0', lifespan=lifespan)
   app.include_router(health.router)
   app.include_router(parties.router)
   app.include_router(debates.router)
+  app.include_router(models.router)
   app.include_router(documents.router)
   app.include_router(debate_socket.router)
   return app

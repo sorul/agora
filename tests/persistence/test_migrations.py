@@ -1,8 +1,10 @@
 import json
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
 import aiosqlite
+import pytest
 
 from agora.debate.models import DebateStatus
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
@@ -317,3 +319,194 @@ async def test_v11_keeps_historical_documents_and_claims_unknown(
   assert columns['claim_evidence']['publication_date'][3] == 0
   assert 'document_version' in columns['claim_evidence']
   assert 'flags' in columns['verification_cache']
+
+
+async def test_v12_adds_moderator_commands_to_v11_database(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:11], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'paused', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute(
+      'SELECT name FROM pragma_table_info(?)', ('moderator_commands',)
+    ) as cursor:
+      columns = {row[0] for row in await cursor.fetchall()}
+    async with conn.execute(
+      "SELECT status FROM debates WHERE id = 'd1'"
+    ) as cursor:
+      status = await cursor.fetchone()
+    insert = (
+      'INSERT INTO moderator_commands (debate_id, command_id, type,'
+      ' payload, status, created_at, settled_at)'
+      " VALUES ('d1', 'c1', 'stop', '{}', ?, 't', 't')"
+    )
+    await conn.execute(insert, ('accepted',))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(insert, ('accepted',))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(insert.replace("'c1'", "'c2'"), ('maybe',))
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert columns >= {
+    'debate_id',
+    'command_id',
+    'type',
+    'payload',
+    'status',
+    'code',
+    'message',
+    'created_at',
+    'settled_at',
+  }
+  assert status == ('paused',)
+
+
+async def test_v13_adds_moderator_columns_keeping_old_interventions(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:12], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'finished', '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.execute(
+    'INSERT INTO interventions (id, debate_id, round_number, sequence,'
+    ' speaker_id, kind, content, addressed_to, citations, created_at)'
+    " VALUES ('i1', 'd1', 1, 1, 'p1', 'opening', 'Hola', '[]', '[]',"
+    " '2026-06-01T10:00:00+00:00')"
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    [old] = await SqliteDebateRepository(conn).list_interventions('d1')
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert old.content == 'Hola'
+  assert old.message_kind is None
+  assert old.refers_to_intervention_id is None
+  assert old.is_party_turn
+
+
+async def test_v14_adds_budget_changes_keeping_old_debates(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:13], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', ?, 'paused', '2026-06-01T10:00:00+00:00')",
+    (json.dumps(V1_CONFIG),),
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute('PRAGMA table_info(budget_changes)') as cursor:
+      columns = {row[1] for row in await cursor.fetchall()}
+    async with conn.execute('SELECT COUNT(*) FROM budget_changes') as cursor:
+      count = await cursor.fetchone()
+    async with conn.execute("SELECT config FROM debates WHERE id = 'd1'") as c:
+      config = await c.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert len(MIGRATIONS) >= 14
+  assert columns == {
+    'id',
+    'debate_id',
+    'previous_eur',
+    'new_eur',
+    'committed_eur',
+    'command_id',
+    'created_at',
+  }
+  assert count == (0,)
+  assert config is not None
+  assert json.loads(config[0]) == V1_CONFIG
+
+
+async def test_v16_adds_pending_commands_keeping_settled_ones(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:15], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'paused', '2026-06-01T10:00:00+00:00')"
+  )
+  history = [
+    ('d1', 'c1', 'pause', '{"a": "ñ"}', 'accepted', None, None, 't1', 't2'),
+    ('d1', 'c2', 'stop', '{}', 'rejected', 'not_running', 'No.', 't3', 't4'),
+  ]
+  columns = (
+    'debate_id, command_id, type, payload, status, code, message,'
+    ' created_at, settled_at'
+  )
+  await conn.executemany(
+    f'INSERT INTO moderator_commands ({columns})'
+    ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    history,
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute(
+      f'SELECT {columns} FROM moderator_commands ORDER BY command_id'
+    ) as cursor:
+      kept = await cursor.fetchall()
+    pending = (
+      f'INSERT INTO moderator_commands ({columns}, observed_status)'
+      " VALUES ('d1', ?, 'start', '{}', ?, NULL, NULL, 't', 't', 'created')"
+    )
+    await conn.execute(pending, ('c3', 'pending'))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(pending, ('c4', 'garbage'))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(pending, ('c1', 'pending'))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(pending.replace("'d1'", "'nope'"), ('c5', 'pending'))
+    await conn.commit()
+    await conn.execute("DELETE FROM debates WHERE id = 'd1'")
+    async with conn.execute('SELECT COUNT(*) FROM moderator_commands') as cur:
+      left = await cur.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert [tuple(row) for row in kept] == history
+  assert left == (0,)

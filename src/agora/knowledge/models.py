@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
@@ -158,6 +159,23 @@ def source_key_for(source_title: str | None) -> str | None:
 OptionalDate = Annotated[date | None, BeforeValidator(parse_iso_date)]
 OptionalVersion = Annotated[str | None, AfterValidator(clean_version)]
 OptionalTitle = Annotated[str | None, AfterValidator(clean_title)]
+
+
+@dataclass(frozen=True)
+class SourceContext:
+  """Temporal metadata of a passage's document, joined from SQLite by
+  `document_id` where passages are rendered (speaker evidence block) or
+  verified. `None` fields are unknown and never inferred.
+  `has_versions`: other documents of the corpus are versions of the same
+  source."""
+
+  publication_date: date | None = None
+  effective_date: date | None = None
+  document_version: str | None = None
+  source_title: str | None = None
+  source_key: str | None = None
+  party_id: str | None = None
+  has_versions: bool = False
 
 
 class Document(BaseModel):

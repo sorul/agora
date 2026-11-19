@@ -4,17 +4,44 @@
 export type DebateStatus =
   | 'created'
   | 'running'
+  // A moderator pause is cancelling the active generation.
+  | 'pausing'
+  // Reasons: `moderator_pause`, `budget_exhausted`, `pricing_unavailable`.
   | 'paused'
   | 'stopped'
   | 'finished'
   | 'failed'
-  // Left `running` by a crash; reconciled at server startup.
+  // Left `running` by a crash; reconciled at server startup. Resumable
+  // unless the reason contains `checkpoint_mismatch`.
   | 'interrupted'
   // A round verification failed; the moderator retries it or continues
   // without verifying. During a retry the debate is `running`.
   | 'awaiting_verification'
 
-export type InterventionKind = 'opening' | 'reply' | 'moderator'
+// `moderator` and `topic_change` are moderator rows (`speaker_id`
+// `moderator`), never streamed.
+export type InterventionKind =
+  | 'opening'
+  | 'reply'
+  | 'moderator'
+  | 'topic_change'
+
+// Speaker id of moderator rows.
+export const MODERATOR_SPEAKER_ID = 'moderator'
+
+export type ModeratorMessageKind =
+  | 'question'
+  | 'clarification'
+  | 'challenge'
+  | 'instruction'
+
+// A contradicted claim an intervention corrects or acknowledges in
+// natural language.
+export interface InterventionCorrection {
+  claim_id: string
+  ref: string
+  kind: 'corrected' | 'acknowledged'
+}
 
 // `documentary` grounds interventions in the local indexed documents.
 export type GroundingMode = 'simulation' | 'documentary'
@@ -62,11 +89,32 @@ export interface DebateConfig {
   memory_recent_interventions: number
   // Independent per-round fact-check; only applies to documentary mode.
   fact_check_enabled: boolean
+  // Catalog id of the model every speaker uses; absent on older servers.
+  model?: string | null
+}
+
+// A model a new debate may choose (`GET /api/models`). Prices are EUR
+// per 1000 tokens as decimal strings, `null` when unknown.
+export interface ModelProfile {
+  id: string
+  label: string
+  reasoning: boolean
+  min_words: number
+  max_words: number
+  default_words: number
+  price_in_eur_per_1k: string | null
+  price_out_eur_per_1k: string | null
+  default: boolean
 }
 
 // `GET /api/debates/defaults` also lists the selectable modes.
 export interface DebateDefaults extends DebateConfig {
   grounding_modes: GroundingMode[]
+  // Server cap on any budget (`AGORA_MAX_BUDGET_EUR`); absent on older
+  // servers.
+  max_budget_cap_eur?: string | null
+  // Default model id; its profile sets `max_words_per_intervention`.
+  model?: string | null
 }
 
 export interface DebateConfigInput {
@@ -76,6 +124,7 @@ export interface DebateConfigInput {
   max_cost_eur?: string
   grounding_mode?: GroundingMode
   fact_check_enabled?: boolean
+  model?: string
 }
 
 export interface DebateCreateInput {
@@ -106,7 +155,7 @@ export interface Intervention {
   debate_id: string
   round_number: number
   sequence: number
-  // Party id of the speaker.
+  // Party id of the speaker, or `moderator`.
   speaker_id: string
   kind: InterventionKind
   content: string
@@ -121,6 +170,12 @@ export interface Intervention {
   truncated: boolean
   // `seq` of its `intervention.completed` event (REST/snapshot only).
   event_seq?: number | null
+  // Moderator messages only: `addressed_to` is `[]` (all) or one party.
+  message_kind?: ModeratorMessageKind | null
+  refers_to_intervention_id?: string | null
+  // Empty for interventions stored before Phase 4, whose `content` may
+  // still carry the `[RECTIFICO V-…]` markers.
+  corrections?: InterventionCorrection[]
 }
 
 // `total_eur` and `remaining_eur` count every recorded LLM call.
@@ -135,6 +190,13 @@ export interface Costs {
   estimated_eur: string
   // Some call was interrupted (cancelled, failed or cut by a crash).
   has_incomplete: boolean
+  // What the server counts against the limit: `total_eur`, or more while
+  // a run has calls in flight (reservations). The lower bound of a new
+  // budget; `remaining_eur` is computed from it. Absent on older servers.
+  committed_eur?: string
+  // Server cap on any budget (snapshot/REST only; kept across
+  // `cost.updated`).
+  max_budget_cap_eur?: string | null
 }
 
 export interface DebateDetail {
@@ -145,6 +207,43 @@ export interface DebateDetail {
   costs: Costs
   // One per verified round; `[]` for debates created before Phase 3.
   verifications: RoundVerification[]
+  // Latest topic change, else the question. Absent before Phase 4.
+  current_topic?: string | null
+  // Moderator budget changes, oldest first.
+  budget_changes?: BudgetChange[]
+  // Directed moderator questions, oldest first. Absent before Phase 4.1.
+  directed_questions?: DirectedQuestion[]
+}
+
+export type DirectedQuestionStatus =
+  | 'pending'
+  | 'answered'
+  | 'cancelled'
+  | 'unanswerable'
+
+// One moderator message addressed to one party, with its outcome. Same
+// shape as the `question.updated` event payload.
+export interface DirectedQuestion {
+  id: number
+  moderator_intervention_id: string
+  target_party: string
+  status: DirectedQuestionStatus
+  // The answering turn, once `answered`.
+  response_intervention_id: string | null
+  // `debate_stopped` | `debate_failed` | `no_turns_left` for terminal
+  // outcomes; other values may appear.
+  reason: string | null
+  created_at: string
+  resolved_at: string | null
+}
+
+// One accepted `set_budget`.
+export interface BudgetChange {
+  previous_eur: string
+  new_eur: string
+  committed_eur: string
+  command_id: string | null
+  created_at: string
 }
 
 // Independent fact-check of a round, mirrored from

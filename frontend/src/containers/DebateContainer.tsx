@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, getChunk } from '../api/client.ts'
-import type { Citation } from '../api/types.ts'
+import { ApiError, fetchModels, getChunk } from '../api/client.ts'
+import type { Citation, ModelProfile } from '../api/types.ts'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
-import { StopButton } from '../components/StopButton.tsx'
+import { ModeratorControls } from '../components/ModeratorControls.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
+import { modelLabel } from '../debate/models.ts'
+import { pendingQuestionCount } from '../debate/questions.ts'
+import {
+  isTerminal,
+  moderatorAvailability,
+  pendingControls,
+} from '../debate/controls.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
 import {
   type PassageState,
   awaitingRound,
   contradictionViews,
   interventionViews,
+  speakingParty,
   verificationViews,
 } from '../debate/views.ts'
 
@@ -27,14 +35,36 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     reconnectAttempt,
     start,
     stop,
+    pause,
+    resume,
     retryVerification,
     skipVerification,
+    sendModeratorMessage,
+    changeTopic,
+    setBudget,
     retry,
     dismissError,
   } = useDebateSocket(debateId)
   const startSent = useRef(false)
   const status = state.debate?.status
   const [passages, setPassages] = useState<Record<string, PassageState>>({})
+  const modelId = state.debate?.config.model ?? null
+  const [models, setModels] = useState<ModelProfile[]>([])
+
+  // The catalog only names the model; without it the id is shown.
+  useEffect(() => {
+    if (modelId === null) return
+    let active = true
+    fetchModels().then(
+      (listed) => {
+        if (active && Array.isArray(listed)) setModels(listed)
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [modelId])
 
   // Cited passages are read from the local index only when expanded.
   const requestPassage = useCallback(async (citation: Citation) => {
@@ -70,6 +100,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     }
   }, [connection, status, start])
 
+  const pending = pendingControls(state.pendingCommands)
   const decisionRound = awaitingRound(state)
   const decision =
     decisionRound === null
@@ -77,7 +108,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       : {
           roundNumber: decisionRound,
           controls: {
-            pending: state.decisionPending !== null,
+            pending: pending.decision,
             onRetry: retryVerification,
             onSkip: skipVerification,
           },
@@ -108,8 +139,44 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             totalRounds={state.debate.config.rounds}
             costs={state.costs}
             participants={state.participants}
+            currentTopic={
+              state.currentTopic !== null &&
+              state.currentTopic !== state.debate.question
+                ? state.currentTopic
+                : null
+            }
+            speaking={speakingParty(state)}
+            model={modelId === null ? null : modelLabel(models, modelId)}
           />
-          <StopButton status={state.debate.status} onStop={stop} />
+          {!isTerminal(state.debate.status) && (
+            <ModeratorControls
+              availability={moderatorAvailability(
+                state.debate.status,
+                state.debate.status_reason,
+              )}
+              pending={pending}
+              participants={state.participants}
+              budget={
+                state.costs === null
+                  ? null
+                  : {
+                      maxCostEur: state.costs.max_cost_eur,
+                      committedEur:
+                        state.costs.committed_eur ?? state.costs.total_eur,
+                      remainingEur: state.costs.remaining_eur,
+                      capEur: state.costs.max_budget_cap_eur ?? null,
+                    }
+              }
+              lastCommand={state.lastCommand}
+              onPause={pause}
+              onResume={resume}
+              onStop={stop}
+              onMessage={sendModeratorMessage}
+              onChangeTopic={changeTopic}
+              onSetBudget={setBudget}
+              pendingQuestions={pendingQuestionCount(state.directedQuestions)}
+            />
+          )}
           {state.verifications.length > 0 && (
             <PendingContradictions view={contradictionViews(state)} />
           )}

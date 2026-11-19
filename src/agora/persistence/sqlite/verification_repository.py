@@ -7,6 +7,12 @@ round is idempotent and a failure leaves the earlier state intact.
 Attempts (`verification_attempts`) are written one row per attempt, so
 retries never duplicate claims: only the successful attempt saves them.
 
+Correction relationships (`apply_correction`, table
+`intervention_corrections`) are written together with the resolution
+they cause, one row per intervention and claim. `record_correction` does
+the same without committing, inside a caller-owned transaction (see
+`persistence.sqlite.transaction`).
+
 Claim resolutions (`resolve_claim`) only move forward (`open` →
 `acknowledged` → `corrected`). Retries only ever save rounds that are not
 `completed` (those have no claims yet), and a re-saved claim keeps its
@@ -41,6 +47,7 @@ from agora.verification.models import (
   ClaimVerdict,
   EvidenceRef,
   EvidenceRelation,
+  InterventionCorrection,
   RoundVerification,
   RoundVerificationStatus,
   Uncertainty,
@@ -220,27 +227,145 @@ class SqliteVerificationRepository:
     """Move a `contradicted` claim forward to `resolution`; the updated
     claim, or `None` when nothing changed (unknown or not contradicted
     claim, same resolution, or a downgrade from `corrected`)."""
+    debate_id = await self._contradicted_debate(claim_id)
+    if debate_id is None:
+      return None
+    moved = await self._move_forward(
+      claim_id, resolution, intervention_id, resolved_at
+    )
+    await self._conn.commit()
+    return await self._claim(debate_id, claim_id) if moved else None
+
+  async def apply_correction(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> VerifiedClaim | None:
+    """Record the intervention → claim relationship (the first one per
+    pair is kept) and move the claim forward, in one transaction."""
+    debate_id = await self._contradicted_debate(claim_id)
+    if debate_id is None:
+      return None
+    try:
+      moved = await self._record(
+        debate_id, claim_id, resolution, intervention_id, ref, resolved_at
+      )
+    except BaseException:
+      await self._conn.rollback()
+      raise
+    await self._conn.commit()
+    return await self._claim(debate_id, claim_id) if moved else None
+
+  async def record_correction(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    *,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> bool:
+    """`apply_correction` without committing (inside a caller-owned
+    transaction); whether the claim's resolution moved."""
+    debate_id = await self._contradicted_debate(claim_id)
+    if debate_id is None:
+      return False
+    return await self._record(
+      debate_id, claim_id, resolution, intervention_id, ref, resolved_at
+    )
+
+  async def _record(
+    self,
+    debate_id: str,
+    claim_id: str,
+    resolution: ClaimResolution,
+    intervention_id: str,
+    ref: str,
+    resolved_at: datetime,
+  ) -> bool:
+    """The relationship row and the forward move (no commit)."""
+    await self._conn.execute(
+      'INSERT INTO intervention_corrections (debate_id, intervention_id,'
+      ' claim_id, ref, kind, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ' ON CONFLICT (intervention_id, claim_id) DO NOTHING',
+      (
+        debate_id,
+        intervention_id,
+        claim_id,
+        ref,
+        resolution.value,
+        resolved_at.isoformat(),
+      ),
+    )
+    return await self._move_forward(
+      claim_id, resolution, intervention_id, resolved_at
+    )
+
+  async def list_corrections(
+    self, debate_id: str
+  ) -> list[InterventionCorrection]:
     async with self._conn.execute(
-      'SELECT debate_id, status, resolution FROM claims WHERE id = ?',
-      (claim_id,),
+      'SELECT debate_id, intervention_id, claim_id, ref, kind, created_at'
+      ' FROM intervention_corrections WHERE debate_id = ? ORDER BY rowid',
+      (debate_id,),
+    ) as cursor:
+      rows = list(await cursor.fetchall())
+    return [
+      InterventionCorrection(
+        debate_id=row[0],
+        intervention_id=row[1],
+        claim_id=row[2],
+        ref=row[3],
+        kind=ClaimResolution(row[4]),
+        created_at=datetime.fromisoformat(row[5]),
+      )
+      for row in rows
+    ]
+
+  async def _contradicted_debate(self, claim_id: str) -> str | None:
+    """The debate of a `contradicted` claim, else `None`."""
+    async with self._conn.execute(
+      'SELECT debate_id, status FROM claims WHERE id = ?', (claim_id,)
     ) as cursor:
       row = await cursor.fetchone()
     if row is None or row[1] != VerificationStatus.CONTRADICTED.value:
       return None
-    current = ClaimResolution(row[2])
+    return str(row[0])
+
+  async def _move_forward(
+    self,
+    claim_id: str,
+    resolution: ClaimResolution,
+    intervention_id: str,
+    resolved_at: datetime,
+  ) -> bool:
+    """Upgrade the claim's resolution (no commit); whether it moved."""
+    async with self._conn.execute(
+      'SELECT resolution FROM claims WHERE id = ?', (claim_id,)
+    ) as cursor:
+      row = await cursor.fetchone()
+    if row is None:
+      return False
+    current = ClaimResolution(row[0])
     if RESOLUTION_RANK[resolution] <= RESOLUTION_RANK[current]:
-      return None
+      return False
     await self._conn.execute(
       'UPDATE claims SET resolution = ?, resolved_by_intervention_id = ?,'
       ' resolved_at = ? WHERE id = ?',
       (resolution.value, intervention_id, resolved_at.isoformat(), claim_id),
     )
-    await self._conn.commit()
+    return True
+
+  async def _claim(self, debate_id: str, claim_id: str) -> VerifiedClaim:
     async with self._conn.execute(
       f'SELECT {_CLAIM_COLUMNS} FROM claims WHERE id = ?', (claim_id,)
     ) as cursor:
       rows = list(await cursor.fetchall())
-    [updated] = await self._verified(row[0], rows)
+    [updated] = await self._verified(debate_id, rows)
     return updated
 
   async def _verified(

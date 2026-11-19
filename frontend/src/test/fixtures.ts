@@ -4,8 +4,10 @@ import type {
   DebateDefaults,
   DebateDetail,
   DebateStatus,
+  DirectedQuestion,
   DocumentOut,
   Intervention,
+  ModelProfile,
   Party,
   RoundVerification,
   VerificationAttempt,
@@ -13,6 +15,7 @@ import type {
   VerificationFinding,
 } from '../api/types.ts'
 import type {
+  CommandType,
   InterventionStartedPayload,
   ServerEvent,
   SnapshotEvent,
@@ -34,7 +37,34 @@ export const defaults: DebateConfig = {
 export const debateDefaults: DebateDefaults = {
   ...defaults,
   grounding_modes: ['simulation', 'documentary'],
+  model: 'fake/debate',
 }
+
+// `GET /api/models`: the default profile first, one priced profile.
+export const models: ModelProfile[] = [
+  {
+    id: 'fake/debate',
+    label: 'Simulado (sin coste)',
+    reasoning: false,
+    min_words: 20,
+    max_words: 2000,
+    default_words: 300,
+    price_in_eur_per_1k: null,
+    price_out_eur_per_1k: null,
+    default: true,
+  },
+  {
+    id: 'gemini/gemini-flash-latest',
+    label: 'Gemini Flash (recomendado)',
+    reasoning: true,
+    min_words: 60,
+    max_words: 400,
+    default_words: 200,
+    price_in_eur_per_1k: '0.00028',
+    price_out_eur_per_1k: '0.0023',
+    default: false,
+  },
+]
 
 function party(
   id: string,
@@ -361,5 +391,98 @@ export function errorEvent(
     intervention_id: null,
     seq,
     payload: { code, message, ...extra },
+  }
+}
+
+export function accepted(commandId: string, type: CommandType): ServerEvent {
+  return {
+    type: 'command.accepted',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq: null,
+    payload: { command_id: commandId, type },
+  }
+}
+
+export function rejected(
+  commandId: string,
+  type: CommandType,
+  code: string,
+  message: string,
+): ServerEvent {
+  return {
+    type: 'command.rejected',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq: null,
+    payload: { command_id: commandId, type, code, message },
+  }
+}
+
+export function budgetUpdated(
+  seq: number,
+  values: {
+    max_cost_eur: string
+    previous_eur?: string
+    committed_eur?: string
+    remaining_eur?: string
+    command_id?: string | null
+  },
+): ServerEvent {
+  return {
+    type: 'budget.updated',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: {
+      previous_eur: '1',
+      committed_eur: '0',
+      remaining_eur: values.max_cost_eur,
+      command_id: null,
+      ...values,
+    },
+  }
+}
+
+export function cancelled(
+  seq: number,
+  interventionId: string,
+  reason: string,
+): ServerEvent {
+  return {
+    type: 'intervention.cancelled',
+    debate_id: DEBATE_ID,
+    intervention_id: interventionId,
+    seq,
+    payload: { reason },
+  }
+}
+
+export function directedQuestion(
+  overrides: Partial<DirectedQuestion> = {},
+): DirectedQuestion {
+  return {
+    id: 1,
+    moderator_intervention_id: 'm-1',
+    target_party: 'p-beta',
+    status: 'pending',
+    response_intervention_id: null,
+    reason: null,
+    created_at: '2026-11-17T10:02:00Z',
+    resolved_at: null,
+    ...overrides,
+  }
+}
+
+export function questionUpdated(
+  seq: number,
+  value: DirectedQuestion,
+): ServerEvent {
+  return {
+    type: 'question.updated',
+    debate_id: DEBATE_ID,
+    intervention_id: null,
+    seq,
+    payload: value,
   }
 }

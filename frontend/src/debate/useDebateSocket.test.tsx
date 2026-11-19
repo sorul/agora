@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket } from '../test/fakeWebSocket.ts'
 import {
   DEBATE_ID,
+  accepted,
   completed,
   detail,
   intervention,
@@ -14,6 +15,7 @@ import {
 import type { DebateStatus } from '../api/types.ts'
 import {
   MAX_RECONNECT_ATTEMPTS,
+  COMMAND_NOT_SENT_CODE,
   STOP_NOT_SENT_CODE,
   reconnectDelay,
   useDebateSocket,
@@ -211,7 +213,7 @@ describe('useDebateSocket reconnection', () => {
     expect(result.current.connection).toBe('closed')
   })
 
-  it.each<DebateStatus>(['finished', 'stopped', 'failed', 'interrupted'])(
+  it.each<DebateStatus>(['finished', 'stopped', 'failed'])(
     'does not retry once the debate is %s',
     (status) => {
       const { hook, socket } = connected(status)
@@ -222,6 +224,13 @@ describe('useDebateSocket reconnection', () => {
       expect(hook.result.current.connection).toBe('closed')
     },
   )
+
+  it('keeps reconnecting to an interrupted debate, which can be resumed', () => {
+    connected('interrupted').socket.serverClose(1006)
+    advance(500)
+
+    expect(FakeWebSocket.instances).toHaveLength(2)
+  })
 
   it('does not retry after a live status event ends the debate', () => {
     const { hook, socket } = connected()
@@ -293,10 +302,6 @@ describe('useDebateSocket state across reconnects', () => {
     expect(state.debate?.status).toBe('interrupted')
     expect(state.live).toEqual({})
     expect(state.interventions.map((i) => i.id)).toEqual(['i-1'])
-
-    restarted.serverClose(1000)
-    advance(60_000)
-    expect(hook.result.current.connection).toBe('closed')
   })
 
   it('sends stop on the current socket after reconnecting', () => {
@@ -310,7 +315,9 @@ describe('useDebateSocket state across reconnects', () => {
     act(() => hook.result.current.stop())
 
     expect(socket.sent).toEqual([])
-    expect(second.sent).toEqual([{ type: 'stop' }])
+    expect(second.sent).toMatchObject([
+      { type: 'stop', expected_status: 'running' },
+    ])
   })
 
   it('reports a stop that could not be sent while disconnected', () => {
@@ -344,6 +351,137 @@ describe('useDebateSocket state across reconnects', () => {
       sent = result.current.start()
     })
     expect(sent).toBe(true)
-    expect(socket.sent).toEqual([{ type: 'start' }])
+    expect(socket.sent).toMatchObject([{ type: 'start' }])
+  })
+})
+
+const COMMAND_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+describe('useDebateSocket commands', () => {
+  it('sends state changes with a command id and the expected status', () => {
+    const { hook, socket } = connected('running')
+
+    act(() => {
+      hook.result.current.pause()
+    })
+    act(() => {
+      hook.result.current.stop()
+    })
+
+    const [pause, stop] = socket.sent as Record<string, unknown>[]
+    expect(pause).toMatchObject({ type: 'pause', expected_status: 'running' })
+    expect(stop).toMatchObject({ type: 'stop', expected_status: 'running' })
+    expect(pause.command_id).toMatch(COMMAND_ID)
+    expect(stop.command_id).not.toBe(pause.command_id)
+    expect(hook.result.current.state.pendingCommands).toEqual({
+      [String(pause.command_id)]: 'pause',
+      [String(stop.command_id)]: 'stop',
+    })
+  })
+
+  it('resolves a pending command on its ack', () => {
+    const { hook, socket } = connected('paused')
+    let id: string | null = null
+    act(() => {
+      id = hook.result.current.resume()
+    })
+    expect(socket.sent).toEqual([
+      { type: 'resume', command_id: id, expected_status: 'paused' },
+    ])
+
+    socket.receive(accepted(id!, 'resume'))
+
+    expect(hook.result.current.state.pendingCommands).toEqual({})
+    expect(hook.result.current.state.lastCommand?.outcome).toBe('accepted')
+  })
+
+  it('sends payload commands without an expected status', () => {
+    const { hook, socket } = connected('paused')
+
+    act(() => {
+      hook.result.current.setBudget(2.5)
+      hook.result.current.sendModeratorMessage({
+        text: '¿Y la financiación?',
+        addressed_to: 'p-beta',
+        message_kind: 'challenge',
+      })
+      hook.result.current.changeTopic('Vivienda')
+    })
+
+    const commands = socket.sent as Record<string, unknown>[]
+    expect(commands).toEqual([
+      {
+        type: 'set_budget',
+        command_id: expect.stringMatching(COMMAND_ID),
+        payload: { max_cost_eur: 2.5 },
+      },
+      {
+        type: 'moderator_message',
+        command_id: expect.stringMatching(COMMAND_ID),
+        payload: {
+          text: '¿Y la financiación?',
+          addressed_to: 'p-beta',
+          message_kind: 'challenge',
+        },
+      },
+      {
+        type: 'change_topic',
+        command_id: expect.stringMatching(COMMAND_ID),
+        payload: { topic: 'Vivienda' },
+      },
+    ])
+  })
+
+  it('falls back to a generated id without crypto.randomUUID', () => {
+    vi.stubGlobal('crypto', {})
+    const { hook, socket } = connected('running')
+
+    act(() => {
+      hook.result.current.pause()
+    })
+
+    const [pause] = socket.sent as Record<string, unknown>[]
+    expect(pause.command_id).toMatch(COMMAND_ID)
+  })
+
+  it('never queues a command while disconnected', () => {
+    const { hook, socket } = connected('running')
+    socket.serverClose(1006)
+
+    let id: string | null = 'unset'
+    act(() => {
+      id = hook.result.current.pause()
+    })
+
+    expect(id).toBeNull()
+    expect(hook.result.current.state.error?.code).toBe(COMMAND_NOT_SENT_CODE)
+    expect(hook.result.current.state.pendingCommands).toEqual({})
+
+    advance(500)
+    const second = FakeWebSocket.latest()
+    second.open()
+    second.receive(withStatus(4, 'running'))
+    expect(second.sent).toEqual([])
+  })
+
+  it('clears pending commands on reconnect and rebuilds from the snapshot', () => {
+    const { hook, socket } = connected('running')
+    let id: string | null = null
+    act(() => {
+      id = hook.result.current.pause()
+    })
+    socket.serverClose(1006)
+    advance(500)
+    const second = FakeWebSocket.latest()
+    second.open()
+    second.receive(withStatus(6, 'paused'))
+
+    const { state } = hook.result.current
+    expect(state.pendingCommands).toEqual({})
+    expect(state.lastCommand?.outcome).toBe('unknown')
+    expect(state.debate?.status).toBe('paused')
+    // An ack for the old connection's command is ignored.
+    second.receive(accepted(id!, 'pause'))
+    expect(hook.result.current.state.lastCommand?.outcome).toBe('unknown')
   })
 })

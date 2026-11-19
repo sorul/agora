@@ -1,9 +1,14 @@
 """Grounded behavior of the deterministic Spanish responder."""
 
+import json
 import re
 
-from agora.llm.fake_responder import SpanishDebateResponder
+from agora.llm.fake_responder import (
+  RECTIFICATION_SENTENCE,
+  SpanishDebateResponder,
+)
 from agora.llm.ports import ChatMessage, LLMRequest
+from agora.orchestration.correction_stream import METADATA_SENTINEL
 
 MARKER = re.compile(r'\[F\d+\]')
 
@@ -148,12 +153,34 @@ def test_rectifies_an_own_open_contradicted_claim() -> None:
   acknowledged = SpanishDebateResponder()(request(feedback))
   plain = SpanishDebateResponder()(request(others_only))
 
-  # Only the open own claim is rectified, with its explicit marker.
-  assert acknowledged.startswith('[RECTIFICO V-ab12cd] Rectifico:')
-  assert 'V-0f0f0f' not in acknowledged
-  assert 'Rectifico' not in plain and 'RECTIFICO' not in plain
+  # Only the open own claim is corrected: unusual wording in the text,
+  # the reference only in the trailing metadata block.
+  visible, sentinel, block = acknowledged.partition(METADATA_SENTINEL)
+  assert sentinel and visible.startswith(RECTIFICATION_SENTENCE)
+  assert 'V-' not in visible
+  assert json.loads(block) == {
+    'correcciones': [{'ref': 'V-ab12cd', 'tipo': 'rectifica'}]
+  }
+  assert RECTIFICATION_SENTENCE not in plain and METADATA_SENTINEL not in plain
   # A prompt without findings gets the same output as before.
   assert SpanishDebateResponder()(request(without)) == (
     SpanishDebateResponder()(request(without))
   )
   assert MARKER.findall(acknowledged) == ['[F1]', '[F3]']
+
+
+def test_the_correction_wording_avoids_any_rectifying_lexicon() -> None:
+  folded = RECTIFICATION_SENTENCE.casefold()
+  for word in ('rectific', 'corrij', 'retiro', 'equivoqu', 'reconozco'):
+    assert word not in folded
+
+
+def test_the_block_follows_the_visible_word_limit() -> None:
+  feedback = (
+    'Pregunta\n\nVerificación independiente acumulada (…):\n'
+    '- [V-ab12cd] Tu afirmación (ronda 1) — Contradicha: «X». E.\n\n' + BLOCK
+  )
+  out = SpanishDebateResponder()(request(feedback, max_words=5))
+
+  visible, sentinel, _ = out.partition(METADATA_SENTINEL)
+  assert sentinel and len(visible.split()) == 5

@@ -11,7 +11,7 @@ from agora.knowledge.policy import (
   build_ingestion_service,
   build_retrieval_service,
 )
-from tests.knowledge.conftest import Stack
+from tests.knowledge.stack import Stack
 
 
 class _RemoteEmbedder:

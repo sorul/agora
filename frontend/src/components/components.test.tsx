@@ -11,7 +11,6 @@ import { citation } from '../test/fixtures.ts'
 import { DebateStatusBar } from './DebateStatusBar.tsx'
 import { InterventionCard } from './InterventionCard.tsx'
 import { SimulationNotice } from './SimulationNotice.tsx'
-import { StopButton } from './StopButton.tsx'
 
 afterEach(cleanup)
 
@@ -59,6 +58,23 @@ describe('SimulationNotice', () => {
 })
 
 describe('DebateStatusBar', () => {
+  it('shows the debate model when it is known', () => {
+    render(
+      <DebateStatusBar
+        status="running"
+        reason={null}
+        message={null}
+        currentRound={1}
+        totalRounds={3}
+        costs={costs}
+        model="Gemini Flash (recomendado)"
+      />,
+    )
+
+    expect(screen.getByText('Modelo')).toBeDefined()
+    expect(screen.getByText('Gemini Flash (recomendado)')).toBeDefined()
+  })
+
   it('shows the status, round and cost in Spanish', () => {
     render(
       <DebateStatusBar
@@ -158,6 +174,30 @@ describe('DebateStatusBar phase 1.1', () => {
     expect(screen.getByRole('status').textContent).toMatch(text)
   })
 
+  it('labels a pausing debate', () => {
+    bar({ status: 'pausing', reason: 'moderator_pause' })
+
+    expect(screen.getByText('Pausando…')).toBeDefined()
+    expect(screen.getByRole('status').textContent).toMatch(
+      /intervención en curso/,
+    )
+  })
+
+  it('shows the remaining budget, the topic and who is speaking', () => {
+    bar({
+      costs: { ...costs, remaining_eur: '0.6' },
+      currentTopic: 'Vivienda',
+      speaking: { name: 'Partido Alfa', acronym: 'PAL', color: '#2F6FB0' },
+    })
+
+    expect(screen.getByText('Presupuesto restante')).toBeDefined()
+    expect(screen.getByText('0,6 €')).toBeDefined()
+    expect(screen.getByText('Tema actual')).toBeDefined()
+    expect(screen.getByText('Vivienda')).toBeDefined()
+    expect(screen.getByText('Interviene')).toBeDefined()
+    expect(screen.getByText('Partido Alfa')).toBeDefined()
+  })
+
   it('separates the confirmed cost from the estimated one', () => {
     bar({
       costs: {
@@ -189,20 +229,6 @@ describe('DebateStatusBar phase 1.1', () => {
     expect(
       screen.getByText('Incluye llamadas interrumpidas con coste estimado'),
     ).toBeDefined()
-  })
-})
-
-describe('StopButton', () => {
-  it('is only rendered while the debate is running', () => {
-    const onStop = vi.fn()
-    const { rerender } = render(<StopButton status="created" onStop={onStop} />)
-
-    expect(screen.queryByRole('button')).toBeNull()
-
-    rerender(<StopButton status="running" onStop={onStop} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Detener debate' }))
-
-    expect(onStop).toHaveBeenCalledOnce()
   })
 })
 

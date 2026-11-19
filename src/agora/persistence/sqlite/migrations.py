@@ -320,4 +320,165 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE verification_cache
     ADD COLUMN flags TEXT NOT NULL DEFAULT '[]';
   """,
+  # 12: Phase 4 moderator command protocol. One row per settled command
+  # sent with a client `command_id`, unique per debate, so a duplicate id
+  # replays the stored ack instead of applying the command again. The new
+  # `pausing` debate status needs no migration (statuses are TEXT).
+  """
+  CREATE TABLE moderator_commands (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    command_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL CHECK (status IN ('accepted', 'rejected')),
+    code TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL,
+    settled_at TEXT NOT NULL,
+    UNIQUE (debate_id, command_id)
+  );
+  """,
+  # 13: Phase 4 moderator messages. Moderator rows live in `interventions`
+  # (`speaker_id` 'moderator', kind `moderator` or `topic_change`; kinds
+  # are TEXT, so the new kind needs no change). A message records what it
+  # asks for and, optionally, the party intervention it is about; rows
+  # stored before keep NULL.
+  """
+  ALTER TABLE interventions ADD COLUMN message_kind TEXT;
+  ALTER TABLE interventions ADD COLUMN refers_to_intervention_id TEXT;
+  """,
+  # 14: Phase 4 budget changes. History of the moderator's `set_budget`
+  # commands; the current limit stays in `debates.config.max_cost_eur`.
+  # Amounts are decimal text, like the cost ledger.
+  """
+  CREATE TABLE budget_changes (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    previous_eur TEXT NOT NULL,
+    new_eur TEXT NOT NULL,
+    committed_eur TEXT NOT NULL,
+    command_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX budget_changes_debate ON budget_changes (debate_id, id);
+  """,
+  # 15: Phase 4 natural-language corrections. Correction markers are no
+  # longer part of `content`; which intervention corrects (`corrected`)
+  # or acknowledges (`acknowledged`) which contradicted claim is stored
+  # here instead. `debate_id` lists a debate's rows without a join.
+  # `claim_id` has no foreign key on purpose: re-saving a round deletes
+  # and re-inserts its claims under the same ids, which must not drop the
+  # relationship. Interventions stored before keep their markers in
+  # `content` and get no rows (no backfill; their claims were resolved
+  # back then). No AUTOINCREMENT: ordered by the implicit rowid.
+  """
+  CREATE TABLE intervention_corrections (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    claim_id TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('corrected', 'acknowledged')),
+    created_at TEXT NOT NULL,
+    UNIQUE (intervention_id, claim_id)
+  );
+  CREATE INDEX intervention_corrections_debate
+    ON intervention_corrections (debate_id);
+  """,
+  # 16: Phase 4.1 pending moderator commands. A command whose effect runs
+  # a task is stored `pending` before the effect and settled after it;
+  # `observed_status` is the debate status it was validated against, for
+  # startup recovery. SQLite cannot alter a CHECK, so the table is
+  # rebuilt; settled rows are copied unchanged (`observed_status` NULL).
+  """
+  CREATE TABLE moderator_commands_v16 (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    command_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL
+      CHECK (status IN ('pending', 'accepted', 'rejected')),
+    code TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL,
+    settled_at TEXT NOT NULL,
+    observed_status TEXT,
+    UNIQUE (debate_id, command_id)
+  );
+  INSERT INTO moderator_commands_v16 (debate_id, command_id, type, payload,
+    status, code, message, created_at, settled_at)
+  SELECT debate_id, command_id, type, payload, status, code, message,
+    created_at, settled_at
+  FROM moderator_commands ORDER BY rowid;
+  DROP TABLE moderator_commands;
+  ALTER TABLE moderator_commands_v16 RENAME TO moderator_commands;
+  """,
+  # 17: Phase 4.1 directed questions. One row per moderator message
+  # addressed to one participating party, written in the transaction of
+  # its moderator row; it ends `answered` (by one party turn), `cancelled`
+  # (debate stopped or failed) or `unanswerable` (debate finished). The
+  # backfill follows the transcript rule used before: a message counts as
+  # answered by the first later turn of its target; unanswered ones stay
+  # `pending` in a live debate and get their terminal outcome otherwise.
+  """
+  CREATE TABLE directed_questions (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    moderator_intervention_id TEXT NOT NULL UNIQUE
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    target_party TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+      status IN ('pending', 'answered', 'cancelled', 'unanswerable')
+    ),
+    response_intervention_id TEXT REFERENCES interventions (id),
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX directed_questions_debate_status
+    ON directed_questions (debate_id, status);
+  INSERT INTO directed_questions (debate_id, moderator_intervention_id,
+    target_party, status, response_intervention_id, reason, created_at,
+    resolved_at)
+  SELECT q.debate_id, q.id, q.target,
+    CASE
+      WHEN r.id IS NOT NULL THEN 'answered'
+      WHEN q.status = 'finished' THEN 'unanswerable'
+      WHEN q.status IN ('stopped', 'failed') THEN 'cancelled'
+      ELSE 'pending'
+    END,
+    r.id,
+    CASE
+      WHEN r.id IS NOT NULL THEN NULL
+      WHEN q.status = 'finished' THEN 'no_turns_left'
+      WHEN q.status = 'stopped' THEN 'debate_stopped'
+      WHEN q.status = 'failed' THEN 'debate_failed'
+    END,
+    q.created_at,
+    CASE
+      WHEN r.id IS NOT NULL THEN r.created_at
+      WHEN q.status IN ('finished', 'stopped', 'failed')
+        THEN strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+    END
+  FROM (
+    SELECT m.id, m.debate_id, m.sequence, m.created_at, d.status,
+      json_extract(m.addressed_to, '$[0]') AS target
+    FROM interventions m JOIN debates d ON d.id = m.debate_id
+    WHERE m.kind = 'moderator'
+      AND json_valid(m.addressed_to)
+      AND json_array_length(m.addressed_to) = 1
+  ) AS q
+  LEFT JOIN interventions r ON r.id = (
+    SELECT p.id FROM interventions p
+    WHERE p.debate_id = q.debate_id AND p.speaker_id = q.target
+      AND p.sequence > q.sequence
+      AND p.kind NOT IN ('moderator', 'topic_change')
+    ORDER BY p.sequence LIMIT 1
+  )
+  WHERE EXISTS (
+    SELECT 1 FROM debate_participants dp
+    WHERE dp.debate_id = q.debate_id AND dp.party_id = q.target
+  )
+  ORDER BY q.debate_id, q.sequence;
+  """,
 )

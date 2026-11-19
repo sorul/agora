@@ -24,11 +24,46 @@ instead, and the moderator can retry or skip the verification after the
 restart. A crash after a verification completed but before the next
 round opened still yields `interrupted`.
 
+A debate left `pausing` (the crash hit while a moderator pause was
+cancelling its task) becomes `paused`, keeping its reason
+(`moderator_pause` when it had none); its pending ledger rows and
+verifications are settled as above and its rounds are left as they are,
+for the moderator's resume. It is never resumed automatically.
+
 Completed interventions and costs are kept and generation is never
 resumed. The LangGraph checkpoint (thread id = debate id) is compared with
 the persisted interventions: a disagreement is logged and noted in the
-reason as `server_crash:checkpoint_mismatch`. Only `running` debates are
-touched, so running it again changes nothing.
+reason as `server_crash:checkpoint_mismatch`. Moderator rows (messages,
+topic changes) may be persisted while a run is between turns or after
+the turn in progress, without the checkpoint knowing them, so the
+checkpoint agrees when its `next_sequence` lies between the highest
+party turn + 1 and the highest row of any kind + 1. Only `running` and
+`pausing` debates are touched, so running it again changes nothing.
+
+Right after it, `settle_pending_commands` settles every moderator
+command a crash left `pending` (recorded before a task effect, see
+`orchestration.commands`), from the reconciled debate status and the
+status the command was validated against (`observed_status`). Nothing
+is resumed or re-applied; a command is `accepted` only when the
+persisted state shows its effect, otherwise `rejected` with
+`command_interrupted`:
+
+- `start`, `resume`, `retry_verification`, `skip_verification`: the
+  observed status was one the command launches from (`created`;
+  `paused`/`interrupted`; `awaiting_verification`) and the status has
+  changed since. From those statuses no task runs and every other
+  status change is a command serialized behind this one, so a change
+  can only come from this command's launch. A run cut off before its
+  first status write, or one that came back to the same status (an
+  `interrupted` debate resumed and interrupted again), is not confirmed.
+- `pause`: the debate is `paused` (a cut-off `pausing` was completed
+  above) and it was `running`, `pausing` or `paused` when validated.
+- `stop`: the debate is `stopped` and was not terminal when validated.
+- `moderator_message`: its pending record is settled in the transaction
+  that stores its row, so a pending one means the row was never stored.
+
+Settled commands are no longer pending, so running it again changes
+nothing.
 """
 
 import logging
@@ -39,6 +74,14 @@ from typing import Any, Protocol
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
+from agora.debate.commands import (
+  COMMAND_INTERRUPTED,
+  COMMAND_INTERRUPTED_MESSAGE,
+  CommandRecord,
+  CommandType,
+  PendingCommand,
+)
+from agora.debate.lifecycle import TERMINAL_STATUSES
 from agora.debate.models import DebateStatus
 from agora.orchestration.events import EventSink
 from agora.shared.types import utc_now
@@ -50,6 +93,11 @@ MISMATCH_REASON = f'{CRASH_REASON}:checkpoint_mismatch'
 AWAITING_REASON = 'verification_failed'
 INTERRUPTED_MESSAGE = (
   'El debate se interrumpió por un cierre inesperado del servidor.'
+)
+PAUSE_REASON = 'moderator_pause'
+PAUSED_MESSAGE = (
+  'El debate quedó en pausa por un cierre inesperado del servidor mientras'
+  ' se pausaba. El moderador puede reanudarlo o detenerlo.'
 )
 AWAITING_MESSAGE = (
   'Un cierre inesperado del servidor interrumpió la verificación de la '
@@ -63,8 +111,25 @@ class RecoveryStore(Protocol):
 
   async def running_debate_ids(self) -> list[str]: ...
 
+  async def pausing_debate_ids(self) -> list[str]: ...
+
+  async def mark_paused(
+    self, debate_id: str, *, default_reason: str, ended_at: datetime
+  ) -> str | None:
+    """In one transaction, if the debate is still `pausing`: set it
+    `paused` (keeping its reason, `default_reason` when it had none) and
+    settle its pending ledger rows and verifications like
+    `mark_interrupted`. The stored reason, or `None` when it was no longer
+    pausing."""
+    ...
+
   async def max_sequence(self, debate_id: str) -> int:
     """Highest persisted intervention sequence, 0 when none."""
+    ...
+
+  async def max_party_sequence(self, debate_id: str) -> int:
+    """Highest sequence of a party turn (moderator rows excluded), 0
+    when none."""
     ...
 
   async def unsettled_verification_round(self, debate_id: str) -> int | None:
@@ -89,6 +154,89 @@ class RecoveryStore(Protocol):
     ...
 
 
+class CommandRecoveryStore(Protocol):
+  """Persistence operations needed to settle pending commands."""
+
+  async def pending_commands(self) -> list[PendingCommand]: ...
+
+  async def debate_status(self, debate_id: str) -> DebateStatus | None: ...
+
+  async def settle_command(self, record: CommandRecord) -> bool:
+    """Settle the pending record (committed); False when it was no
+    longer pending."""
+    ...
+
+
+# The statuses each launching command starts a run from.
+_LAUNCHED_FROM: dict[CommandType, frozenset[DebateStatus]] = {
+  'start': frozenset({DebateStatus.CREATED}),
+  'resume': frozenset({DebateStatus.PAUSED, DebateStatus.INTERRUPTED}),
+  'retry_verification': frozenset({DebateStatus.AWAITING_VERIFICATION}),
+  'skip_verification': frozenset({DebateStatus.AWAITING_VERIFICATION}),
+}
+_PAUSED = frozenset({DebateStatus.PAUSING, DebateStatus.PAUSED})
+_PAUSABLE = frozenset(
+  {DebateStatus.RUNNING, DebateStatus.PAUSING, DebateStatus.PAUSED}
+)
+
+
+def command_took_effect(pending: PendingCommand, status: DebateStatus) -> bool:
+  """Whether the persisted `status` shows the pending command's effect
+  (see the module docstring)."""
+  observed = pending.observed_status
+  if observed is None:
+    return False
+  if pending.type == 'stop':
+    return status is DebateStatus.STOPPED and observed not in TERMINAL_STATUSES
+  if pending.type == 'pause':
+    return status in _PAUSED and observed in _PAUSABLE
+  sources = _LAUNCHED_FROM.get(pending.type)
+  return sources is not None and observed in sources and status is not observed
+
+
+def settled_command(
+  pending: PendingCommand, status: DebateStatus | None
+) -> CommandRecord:
+  """The outcome of a pending command whose effect can no longer be
+  awaited, from the persisted debate `status` (`None`: no debate):
+  `accepted` when `command_took_effect`, else `command_interrupted`.
+  Shared by startup recovery and `ModeratorCommandService`, so one id
+  never gets two different answers."""
+  accepted = status is not None and command_took_effect(pending, status)
+  return CommandRecord(
+    debate_id=pending.debate_id,
+    command_id=pending.command_id,
+    type=pending.type,
+    payload=pending.payload,
+    status='accepted' if accepted else 'rejected',
+    code=None if accepted else COMMAND_INTERRUPTED,
+    message=None if accepted else COMMAND_INTERRUPTED_MESSAGE,
+    created_at=pending.created_at,
+    settled_at=utc_now(),
+  )
+
+
+async def settle_pending_commands(
+  store: CommandRecoveryStore,
+) -> list[CommandRecord]:
+  """Settle every pending moderator command; run after
+  `reconcile_interrupted_debates`. Returns the records it settled."""
+  settled: list[CommandRecord] = []
+  for pending in await store.pending_commands():
+    status = await store.debate_status(pending.debate_id)
+    record = settled_command(pending, status)
+    if not await store.settle_command(record):
+      continue
+    logger.warning(
+      'Debate %s: pending %s command settled %s after a restart',
+      pending.debate_id,
+      pending.type,
+      record.status,
+    )
+    settled.append(record)
+  return settled
+
+
 @dataclass(frozen=True)
 class RecoveredDebate:
   debate_id: str
@@ -102,15 +250,41 @@ async def reconcile_interrupted_debates(
   checkpointer: BaseCheckpointSaver[Any],
   sink: EventSink,
 ) -> list[RecoveredDebate]:
-  """Reconcile every `running` debate; see the module docstring."""
+  """Reconcile every `running` and `pausing` debate; see the module
+  docstring."""
   recovered: list[RecoveredDebate] = []
+  for debate_id in await store.pausing_debate_ids():
+    reason = await store.mark_paused(
+      debate_id, default_reason=PAUSE_REASON, ended_at=utc_now()
+    )
+    if reason is None:
+      continue
+    logger.warning('Debate %s was cut off while pausing', debate_id)
+    await sink.publish(
+      'debate.status',
+      debate_id,
+      {
+        'status': DebateStatus.PAUSED.value,
+        'reason': reason,
+        'message': PAUSED_MESSAGE,
+      },
+    )
+    recovered.append(
+      RecoveredDebate(
+        debate_id,
+        reason,
+        await store.max_sequence(debate_id),
+        await _checkpoint_next_sequence(checkpointer, debate_id),
+      )
+    )
   for debate_id in await store.running_debate_ids():
     persisted = await store.max_sequence(debate_id)
+    party = await store.max_party_sequence(debate_id)
     next_sequence = await _checkpoint_next_sequence(checkpointer, debate_id)
     consistent = (
-      persisted == 0
+      party == 0
       if next_sequence is None
-      else next_sequence == persisted + 1
+      else party + 1 <= next_sequence <= persisted + 1
     )
     reason = CRASH_REASON if consistent else MISMATCH_REASON
     awaiting = await store.unsettled_verification_round(debate_id)
