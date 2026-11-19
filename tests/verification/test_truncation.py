@@ -162,6 +162,22 @@ async def test_invalid_output_that_was_not_cut_is_not_retried(
   assert len(llm.requests) == 1
 
 
+async def test_a_retry_that_is_not_cut_but_invalid_is_invalid_output(
+  env: Env,
+) -> None:
+  # The retry finished normally (`stop`) yet is still not valid JSON: a
+  # bad reply, not a cut, so no second retry.
+  llm = FakeLLM([cut(CUT_EXTRACTION), 'No puedo responder.'])
+
+  with pytest.raises(
+    VerificationFailedError, match=r'^invalid_output: claim_extraction$'
+  ):
+    await run(env, llm)
+
+  assert len(llm.requests) == 2
+  assert await stored_error(env) == 'invalid_output: claim_extraction'
+
+
 async def test_unknown_finish_reason_with_cut_json_counts_as_truncated(
   env: Env,
 ) -> None:

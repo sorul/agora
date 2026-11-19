@@ -175,3 +175,12 @@ async def test_responder_replies_use_the_default_finish_reason() -> None:
   final = events[-1]
   assert isinstance(final, StreamCompleted)
   assert final.response.finish_reason == 'length'
+
+
+async def test_scripted_reply_finishes_normally_by_default() -> None:
+  llm = FakeLLM([FakeReply('hola')])
+
+  response = await llm.complete(make_request())
+
+  assert FakeReply('hola').finish_reason == 'stop'
+  assert response.finish_reason == 'stop'

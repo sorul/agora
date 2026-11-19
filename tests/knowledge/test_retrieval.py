@@ -6,7 +6,7 @@ from agora.knowledge.embeddings import HashingEmbedder
 from agora.knowledge.models import RetrievalFilters, SourceType
 from agora.knowledge.qdrant_index import QdrantVectorIndex
 from agora.knowledge.retrieval import RetrievalService
-from tests.knowledge.conftest import Stack, open_stack
+from tests.knowledge.stack import Stack, open_stack
 
 PFN_PROGRAM = (
   'Vivienda. Construiremos cien mil viviendas públicas en alquiler.\n\n'

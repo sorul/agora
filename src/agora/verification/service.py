@@ -40,7 +40,14 @@ A reply that fails to parse because the provider cut it (`finish_reason`
 within the same attempt with twice the token budget, capped at
 `RETRY_MAX_TOKENS`; the retry is an ordinary metered call. A second cut
 (or no room left to grow) fails the round as `truncated_output: <stage>`;
-other unparseable replies fail as `invalid_output: <stage>` at once.
+other unparseable replies, the retry's included, fail as
+`invalid_output: <stage>`. The retry runs inside the attempt's timeout
+(`AGORA_FACT_CHECK_TIMEOUT_SECONDS`), so a slow retry can still end the
+attempt as `timeout`, and a pause or stop cuts it off like any other
+call. litellm reports unknown or missing provider reasons as `stop`, so
+the open-JSON heuristic (`looks_truncated`) mainly serves adapters that
+report no reason at all; it counts brackets over the whole reply, so it
+can misjudge text that only quotes brackets.
 """
 
 import hashlib

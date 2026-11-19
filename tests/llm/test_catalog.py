@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from agora.config import Settings
 from agora.llm.catalog import (
+  CURATED_PROFILES,
   FAKE_PROFILE,
   available_profiles,
   default_profile,
@@ -101,3 +102,21 @@ def test_intervention_tokens_add_the_reasoning_headroom() -> None:
   assert intervention_max_tokens(flash, 200, factor) == (
     400 + flash.reasoning_headroom_tokens
   )
+
+
+def test_fake_backend_with_a_curated_default_uses_the_curated_profile() -> None:
+  config = settings(default_model='gemini/gemini-flash-latest')
+
+  profiles = available_profiles(config)
+
+  assert [p.id for p in profiles] == [
+    'gemini/gemini-flash-latest',
+    'fake/debate',
+  ]
+  assert profiles[0] == profile_for('gemini/gemini-flash-latest')
+  assert default_profile(config) == profile_for(config.default_model)
+
+
+def test_curated_profiles_leave_the_temperature_to_the_settings() -> None:
+  # `None`: the client applies `AGORA_LLM_TEMPERATURE`.
+  assert all(p.temperature is None for p in CURATED_PROFILES)

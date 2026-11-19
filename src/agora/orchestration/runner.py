@@ -139,7 +139,7 @@ pending questions in its own commit (`stopped`/`failed` → `cancelled`,
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any, Literal, assert_never
 from uuid import uuid4
@@ -228,7 +228,6 @@ from agora.persistence.sqlite.transaction import SqliteUnitOfWork, transaction
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
-from agora.personas.models import Participant
 from agora.shared.types import utc_now
 
 logger = logging.getLogger(__name__)
@@ -887,7 +886,7 @@ class DebateRunner:
       spent=await costs.total_for_debate(debate_id),
     )
     if action == 'resume':
-      self._ensure_budget(debate, participants, budget)
+      self._ensure_budget(debate, budget)
 
     async def publish_cost(update: CostUpdate) -> None:
       breakdown = CostBreakdown.of(update.by_status)
@@ -957,12 +956,7 @@ class DebateRunner:
     no model and use `AGORA_DEFAULT_MODEL`."""
     return profile_for(debate.config.model or self._settings.default_model)
 
-  def _ensure_budget(
-    self,
-    debate: Debate,
-    participants: Sequence[Participant],
-    budget: BudgetGuard,
-  ) -> None:
+  def _ensure_budget(self, debate: Debate, budget: BudgetGuard) -> None:
     """Refuse a resume the guard would refuse at its first call.
 
     The exact estimate depends on the next prompt, so this uses its lower

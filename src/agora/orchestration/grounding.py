@@ -2,10 +2,12 @@
 
 Before a documentary intervention the speak node retrieves local passages
 for a bounded query (the debate question plus the latest intervention)
-and numbers them `F1..Fn` in rank order. With the speaker's `party_id`
-a share of the passages is reserved for that party's own documents
-(`RetrievalService.search_for_party`), the rest comes from every party's
-documents; without it the search is global.
+and numbers them `F1..Fn` in the order retrieval returns them. With the
+speaker's `party_id` a share of the passages is reserved for that
+party's own documents (`RetrievalService.search_for_party`): `F1..Fk`
+are the own-party block (by score), then the global block (by score,
+any party, duplicates removed). Without a party the search is global
+and the order is the plain rank order.
 After streaming, `validate_citations` parses the `[Fn]` markers of the
 generated text (also grouped as `[F1, F3]` or chained as `[F1][F2]`) and
 keeps only those that match a passage retrieved for that same turn;

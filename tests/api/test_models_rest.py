@@ -158,3 +158,35 @@ def test_default_model_range_applies_when_no_model_is_given(
 def test_fake_backend_rejects_a_curated_real_model(client: TestClient) -> None:
   assert create(client, model=FLASH).status_code == 422
   assert create(client, model='fake/debate').status_code == 201
+
+
+def test_a_null_model_is_treated_as_omitted(
+  litellm_client: TestClient,
+) -> None:
+  response = create(litellm_client, model=None)
+
+  assert response.status_code == 201
+  config = response.json()['config']
+  assert config['model'] == FLASH
+  assert config['max_words_per_intervention'] == 200
+  bad = create(litellm_client, model=None, max_words_per_intervention=30)
+  assert bad.status_code == 422
+  assert 'entre 60 y 400' in bad.json()['detail'][0]['msg']
+
+
+def test_fake_backend_offers_a_curated_default_with_its_own_range(
+  settings: Settings,
+) -> None:
+  # The runtime applies the curated profile of the default model, so the
+  # list and the create validation must use that same range.
+  curated = settings.model_copy(update={'default_model': FLASH})
+  with TestClient(create_app(curated)) as test_client:
+    models = test_client.get('/api/models').json()
+    accepted = create(test_client, max_words_per_intervention=400)
+    rejected = create(test_client, max_words_per_intervention=1000)
+
+  assert [m['id'] for m in models] == [FLASH, 'fake/debate']
+  assert (models[0]['min_words'], models[0]['max_words']) == (60, 400)
+  assert models[0]['default'] is True
+  assert accepted.status_code == 201
+  assert rejected.status_code == 422

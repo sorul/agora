@@ -1,97 +1,24 @@
 """Per-party retrieval quota: a share of `top_k` is reserved for the
 speaking party's documents, the rest comes from the global search."""
 
-from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from agora.config import Settings
 from agora.knowledge.embeddings import HashingEmbedder
-from agora.knowledge.models import Chunk, RetrievalFilters, RetrievedPassage
+from agora.knowledge.models import RetrievalFilters
 from agora.knowledge.retrieval import RetrievalService
-from tests.knowledge.conftest import CountingEmbedder, open_stack
-
-EMBEDDER = HashingEmbedder(16)
-
-
-def passage(
-  chunk_id: str, party: str | None, score: float, text: str = 'Texto.'
-) -> RetrievedPassage:
-  return RetrievedPassage(
-    chunk=Chunk(
-      chunk_id=chunk_id,
-      document_id=chunk_id.split(':')[0],
-      index=0,
-      text=text,
-      page=1,
-      section=None,
-    ),
-    score=score,
-    filename=f'{chunk_id.split(":")[0]}.pdf',
-    party_id=party,
-    source_type='party_program',
-  )
-
-
-class FakeIndex:
-  """Returns preset passages by score, honouring the party filter."""
-
-  def __init__(self, *passages: RetrievedPassage) -> None:
-    self.passages = passages
-    self.calls: list[tuple[int, RetrievalFilters | None]] = []
-
-  @property
-  def space_id(self) -> str:
-    return EMBEDDER.space_id
-
-  def search(
-    self,
-    vector: Sequence[float],
-    *,
-    limit: int,
-    filters: RetrievalFilters | None = None,
-  ) -> list[RetrievedPassage]:
-    self.calls.append((limit, filters))
-    found = [
-      p
-      for p in self.passages
-      if filters is None
-      or filters.party_ids is None
-      or p.party_id in filters.party_ids
-    ]
-    return sorted(found, key=lambda p: p.score, reverse=True)[:limit]
-
-
-def service(
-  index: FakeIndex,
-  *,
-  share: float = 0.5,
-  min_score: float = 0.82,
-  max_chars: int = 4000,
-  top_k: int = 6,
-) -> RetrievalService:
-  return RetrievalService(
-    EMBEDDER,
-    index,  # type: ignore[arg-type]
-    top_k=top_k,
-    min_score=min_score,
-    max_context_chars=max_chars,
-    own_party_share=share,
-  )
-
-
-# PSOE dominates the global ranking; PP's best passages rank below it.
-PSOE = tuple(passage(f'psoe:{n}', 'psoe', 0.90 - n / 100) for n in range(6))
-# Only PP's first two passages pass the 0.82 floor.
-PP = tuple(
-  passage(f'pp:{n}', 'pp', score)
-  for n, score in enumerate((0.85, 0.84, 0.80, 0.79))
+from tests.knowledge.quota import (
+  EMBEDDER,
+  PP,
+  PSOE,
+  FakeIndex,
+  ids,
+  passage,
+  service,
 )
-
-
-def ids(passages: Sequence[RetrievedPassage]) -> list[str]:
-  return [p.chunk.chunk_id for p in passages]
+from tests.knowledge.stack import CountingEmbedder, open_stack
 
 
 async def test_own_party_passages_come_first_even_below_global_top() -> None:
@@ -124,6 +51,52 @@ async def test_share_rounds_up_and_caps_the_own_part() -> None:
   assert got[:2] == ['pp:0', 'pp:1']
   assert [i for i in got if i.startswith('pp')] == ['pp:0', 'pp:1']
   assert len(got) == 6
+
+
+async def test_quota_is_not_inflated_by_float_rounding() -> None:
+  # 25 * 0.28 is 7.000000000000001 in floating point: still 7 slots.
+  psoe = (passage(f'psoe:{n}', 'psoe', 0.99 - n / 200) for n in range(25))
+  pp = (passage(f'pp:{n}', 'pp', 0.85) for n in range(10))
+  index = FakeIndex(*psoe, *pp)
+
+  report = await service(
+    index, share=0.28, top_k=25, max_chars=100_000
+  ).search_for_party('x', 'pp')
+
+  got = ids(report.result.passages)
+  assert len([i for i in got if i.startswith('pp')]) == 7
+  assert (7, RetrievalFilters(party_ids=('pp',))) in index.calls
+
+
+async def test_own_passages_keep_to_their_share_of_the_char_budget() -> None:
+  # Share 0.5 of 400 chars: the own part may use 200 of them.
+  index = FakeIndex(
+    passage('pp:0', 'pp', 0.86, text='a' * 180),
+    passage('pp:1', 'pp', 0.85, text='b' * 150),
+    passage('psoe:0', 'psoe', 0.90, text='c' * 150),
+    passage('psoe:1', 'psoe', 0.89, text='d' * 150),
+  )
+
+  report = await service(index, max_chars=400).search_for_party('x', 'pp')
+
+  # pp:1 would push the own part past 200 chars, so the room it leaves
+  # goes to the global ranking instead.
+  assert ids(report.result.passages) == ['pp:0', 'psoe:0']
+
+
+async def test_first_own_passage_is_kept_beyond_its_char_share() -> None:
+  # Share 0.1 of 400 chars is 40, less than any passage: the best own
+  # passage still gets in, the reserved part is never empty for size.
+  index = FakeIndex(
+    passage('pp:0', 'pp', 0.86, text='a' * 180),
+    passage('psoe:0', 'psoe', 0.90, text='c' * 150),
+  )
+
+  report = await service(index, share=0.1, max_chars=400).search_for_party(
+    'x', 'pp'
+  )
+
+  assert ids(report.result.passages) == ['pp:0', 'psoe:0']
 
 
 async def test_share_zero_is_the_plain_global_search() -> None:

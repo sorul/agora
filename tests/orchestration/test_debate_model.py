@@ -61,7 +61,8 @@ async def test_debate_model_overrides_spokesperson_and_adds_headroom(
   for request in llm.requests:
     assert request.model == FLASH
     assert request.reasoning_effort == 'low'
-    assert request.temperature == 0.7
+    # Left to `AGORA_LLM_TEMPERATURE` (applied by the client).
+    assert request.temperature is None
     # ceil(200 words * 1.6 * 1.25) + the profile's reasoning headroom.
     assert request.max_tokens == 400 + headroom
 
@@ -118,14 +119,11 @@ async def test_ensure_budget_uses_the_debate_model_and_headroom(
   )
   flash = await env.create('flash', max_words_per_intervention=200, model=FLASH)
   fake = await env.create('fake', max_words_per_intervention=200)
-  participants = await SqlitePersonaRepository(env.conn).list_participants_for(
-    PARTY_IDS
-  )
   runner = env.runner(fake_llm())
 
-  runner._ensure_budget(fake, participants, BudgetGuard(Decimal('1')))
+  runner._ensure_budget(fake, BudgetGuard(Decimal('1')))
   with pytest.raises(DebateBudgetExhaustedError):
-    runner._ensure_budget(flash, participants, BudgetGuard(Decimal('1')))
+    runner._ensure_budget(flash, BudgetGuard(Decimal('1')))
 
 
 async def test_fact_check_budgets_and_effort_follow_the_profile(
@@ -176,3 +174,14 @@ async def test_explicit_fact_check_model_uses_its_own_profile(
     r for r in checks if r.metadata['purpose'] == 'claim_extraction'
   ]
   assert {r.max_tokens for r in extraction} == {1500}
+
+
+async def test_set_budget_keeps_the_debate_model(env: Env) -> None:
+  await env.create(max_words_per_intervention=200, model=FLASH)
+  runner = env.runner(fake_llm())
+
+  await runner.set_budget('d1', Decimal('5'))
+
+  debate = await env.debate()
+  assert debate.config.max_cost_eur == Decimal('5')
+  assert debate.config.model == FLASH

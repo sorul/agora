@@ -19,9 +19,13 @@ budgets mean bigger worst-case reservations in the metered client, so a
 small debate budget pauses with `budget_exhausted` sooner.
 
 Selection depends on the backend: `fake` offers only `fake/debate`;
-`litellm` offers the curated Gemini profiles. A `default_model` outside
-the catalog gets a synthesized profile with the pre-catalog limits, so
-existing setups keep working.
+`litellm` offers the curated Gemini profiles. A `default_model` the
+backend does not offer is listed first with its catalog profile when it
+has one (the profile the runtime applies), else a synthesized profile
+with the pre-catalog limits, so existing setups keep working.
+
+Temperature: curated profiles leave it unset, so the client applies
+`AGORA_LLM_TEMPERATURE` (Gemini accepts it, reasoning or not).
 """
 
 from decimal import Decimal
@@ -111,7 +115,6 @@ def _gemini(
     id=f'gemini/{name}',
     label=label,
     reasoning_effort='low',
-    temperature=0.7,
     min_words=60,
     max_words=max_words,
     default_words=default_words,
@@ -175,7 +178,7 @@ def available_profiles(settings: Settings) -> tuple[ModelProfile, ...]:
   )
   if any(p.id == settings.default_model for p in offered):
     return offered
-  return (synthesized_profile(settings.default_model), *offered)
+  return (profile_for(settings.default_model), *offered)
 
 
 def find_available(settings: Settings, model_id: str) -> ModelProfile | None:

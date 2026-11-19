@@ -18,7 +18,6 @@ from agora.knowledge.models import (
   content_hash,
   document_id_for,
 )
-from tests.knowledge.conftest import Stack, open_stack
 from tests.knowledge.fixtures import (
   CORRUPTED_DOCX,
   CORRUPTED_PDF,
@@ -27,6 +26,7 @@ from tests.knowledge.fixtures import (
   pdf_bytes,
   write_fixture,
 )
+from tests.knowledge.stack import Stack, open_stack
 
 HOUSING = (
   'Programa del partido.\n\nConstruiremos vivienda pública en alquiler '

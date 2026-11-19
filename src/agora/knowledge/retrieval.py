@@ -37,6 +37,10 @@ class RetrievalService:
   `top_k` slots for one party's documents (a filtered search), ahead of
   the global ranking: without it the top passages can all come from
   another party's programme. A share of 0 is the plain global search.
+  The own passages also keep to the same share of `max_context_chars`
+  (the best one is always admitted when it fits the whole budget), so a
+  few long own passages cannot crowd the global ones out; the room they
+  leave goes to the global ranking.
   """
 
   def __init__(
@@ -60,7 +64,8 @@ class RetrievalService:
     self._top_k = top_k
     self._min_score = min_score
     self._max_context_chars = max_context_chars
-    self._own_limit = math.ceil(top_k * own_party_share)
+    self._own_limit = _share_of(top_k, own_party_share)
+    self._own_chars = _share_of(max_context_chars, own_party_share)
 
   async def retrieve(
     self,
@@ -110,9 +115,7 @@ class RetrievalService:
       self._search_party_sync, query, party_id
     )
     passages = self._select(
-      _by_score(own)[: self._own_limit],
-      _by_score(overall),
-      cap=self._top_k,
+      self._own_part(own), _by_score(overall), cap=self._top_k
     )
     unique = {c.chunk.chunk_id: c.score for c in (*own, *overall)}
     return RetrievalReport(
@@ -121,6 +124,23 @@ class RetrievalService:
       top_score=max(unique.values(), default=None),
       candidate_count=len(unique),
     )
+
+  def _own_part(
+    self, own: Iterable[RetrievedPassage]
+  ) -> list[RetrievedPassage]:
+    """The best own passages within the own slots and the own share of
+    the char budget; the first one only needs to fit the whole budget."""
+    chosen: list[RetrievedPassage] = []
+    used = 0
+    for passage in _by_score(own)[: self._own_limit]:
+      size = len(passage.chunk.text)
+      if passage.score < self._min_score or size > self._max_context_chars:
+        continue
+      if chosen and used + size > self._own_chars:
+        continue
+      chosen.append(passage)
+      used += size
+    return chosen
 
   def _search_party_sync(
     self, query: str, party_id: str
@@ -162,6 +182,12 @@ class RetrievalService:
       used += size
       selected.append(passage)
     return tuple(selected)
+
+
+def _share_of(total: int, share: float) -> int:
+  """`ceil(total * share)`, rounded first so float error never adds one
+  (`25 * 0.28` is `7.000000000000001`)."""
+  return math.ceil(round(total * share, 9))
 
 
 def _by_score(

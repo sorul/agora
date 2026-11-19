@@ -24,11 +24,12 @@ _WORD_BOUNDARY = re.compile(r'(?<=\s)(?=\S)')
 
 @dataclass(frozen=True)
 class FakeReply:
-  """A scripted reply with an explicit finish reason, e.g. `'length'` to
-  simulate a provider cut at `max_tokens`."""
+  """A scripted reply with its own finish reason: `'stop'` (a natural
+  end, like a plain string) unless given, e.g. `'length'` to simulate a
+  provider cut at `max_tokens`."""
 
   content: str
-  finish_reason: str | None = 'length'
+  finish_reason: str | None = 'stop'
 
 
 class FakeLLMExhaustedError(RuntimeError):

@@ -21,6 +21,7 @@ from agora.orchestration.grounding import (
   retrieve_evidence,
   validate_citations,
 )
+from tests.knowledge.quota import PP, PSOE, FakeIndex, service
 
 
 def passage(n: int, text: str = 'Texto del fragmento.') -> RetrievedPassage:
@@ -202,9 +203,6 @@ async def test_missing_provider_means_no_evidence() -> None:
 
 
 async def test_speaker_turn_reserves_passages_for_its_own_party() -> None:
-  # Imported here to keep the quota fixtures in one place.
-  from tests.knowledge.test_party_quota import PP, PSOE, FakeIndex, service
-
   quota = service(FakeIndex(*PSOE, *PP))
 
   async def provider() -> RetrievalService:
@@ -239,8 +237,6 @@ async def test_speaker_turn_reserves_passages_for_its_own_party() -> None:
 
 
 async def test_without_a_party_the_turn_uses_the_global_search() -> None:
-  from tests.knowledge.test_party_quota import PP, PSOE, FakeIndex, service
-
   quota = service(FakeIndex(*PSOE, *PP))
 
   async def provider() -> RetrievalService:
