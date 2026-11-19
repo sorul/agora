@@ -10,6 +10,12 @@ otherwise). `payload` carries the arguments of `moderator_message`
 `change_topic` (`topic`), validated by `agora.debate.moderation`, and
 `set_budget` (`max_cost_eur`), validated by `agora.debate.budget`; the
 other commands ignore it.
+
+A command whose effect runs a task (start, stop, pause, resume, the
+verification decisions, a message that cuts the turn in progress) is
+first stored as a `PendingCommand` and settled once the effect is
+persisted; startup recovery settles what a crash left pending
+(`COMMAND_INTERRUPTED` when the effect cannot be confirmed).
 """
 
 from typing import Any, Literal
@@ -42,6 +48,11 @@ COMMAND_TYPES: tuple[CommandType, ...] = (
   'set_budget',
 )
 CommandStatus = Literal['accepted', 'rejected']
+COMMAND_INTERRUPTED = 'command_interrupted'
+COMMAND_INTERRUPTED_MESSAGE = (
+  'El servidor se reinició antes de confirmar el comando; revisa el estado'
+  ' del debate.'
+)
 COMMAND_ID_PATTERN = r'^[A-Za-z0-9_-]{1,64}$'
 
 
@@ -73,3 +84,19 @@ class CommandRecord(BaseModel):
   message: str | None = None
   created_at: UtcDatetime
   settled_at: UtcDatetime
+
+
+class PendingCommand(BaseModel):
+  """A command recorded before its task effect, not settled yet.
+  `observed_status` is the persisted debate status the command was
+  validated against, which recovery compares with the status a crash
+  left behind."""
+
+  model_config = ConfigDict(frozen=True)
+
+  debate_id: NonEmptyStr
+  command_id: str
+  type: CommandType
+  payload: dict[str, Any] = Field(default_factory=dict)
+  observed_status: DebateStatus | None = None
+  created_at: UtcDatetime

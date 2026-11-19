@@ -385,4 +385,32 @@ MIGRATIONS: tuple[str, ...] = (
   CREATE INDEX intervention_corrections_debate
     ON intervention_corrections (debate_id);
   """,
+  # 16: Phase 4.1 pending moderator commands. A command whose effect runs
+  # a task is stored `pending` before the effect and settled after it;
+  # `observed_status` is the debate status it was validated against, for
+  # startup recovery. SQLite cannot alter a CHECK, so the table is
+  # rebuilt; settled rows are copied unchanged (`observed_status` NULL).
+  """
+  CREATE TABLE moderator_commands_v16 (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    command_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL
+      CHECK (status IN ('pending', 'accepted', 'rejected')),
+    code TEXT,
+    message TEXT,
+    created_at TEXT NOT NULL,
+    settled_at TEXT NOT NULL,
+    observed_status TEXT,
+    UNIQUE (debate_id, command_id)
+  );
+  INSERT INTO moderator_commands_v16 (debate_id, command_id, type, payload,
+    status, code, message, created_at, settled_at)
+  SELECT debate_id, command_id, type, payload, status, code, message,
+    created_at, settled_at
+  FROM moderator_commands ORDER BY rowid;
+  DROP TABLE moderator_commands;
+  ALTER TABLE moderator_commands_v16 RENAME TO moderator_commands;
+  """,
 )

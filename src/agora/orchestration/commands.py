@@ -8,9 +8,11 @@ service only orders, validates, deduplicates and records commands.
 - Ordering: one asyncio lock per debate serializes every command of that
   debate, from any connection, in arrival order (no concurrent start or
   resume of the same debate).
-- Dedupe: a command with a `command_id` already recorded for the debate
+- Dedupe: a command with a `command_id` already settled for the debate
   returns the stored record unchanged and is not applied again; this is
-  checked under the lock, so concurrent duplicates also apply once.
+  checked under the lock, so concurrent duplicates also apply once (a
+  duplicate of a command still running waits for the lock, then
+  replays it).
 - Validation: against the persisted debate (`debate_not_found`;
   `stale_command` when `expected_status` differs from the persisted
   status), then the runner's own guards (`not_startable`,
@@ -37,21 +39,50 @@ service only orders, validates, deduplicates and records commands.
   `running` is persisted; the next finds the task (runner `_runs`
   guard) and is rejected with `already_running`. A repeated
   `command_id` replays the first outcome instead.
-- Recording: only commands with an id are stored (`moderator_commands`),
-  after they settle; a debate that does not exist has nothing to attach
-  a record to. A crash between applying and recording loses the record,
-  and a retried duplicate is then validated afresh (it can no longer
-  apply twice: the status already moved on).
+- Recording: only commands with an id are stored (`moderator_commands`);
+  a debate that does not exist has nothing to attach a record to. The
+  ack is sent only after the record is committed:
+
+  - a rejection found before any effect (`stale_command`, a runner
+    guard of a pure-SQLite command) is stored directly as `rejected`;
+  - pure-SQLite effects (moderator message or topic change stored
+    without cutting a turn, `set_budget`) write the `accepted` record in
+    the effect's own transaction (`DebateRunner.moderate`/`set_budget`):
+    both commit or neither does, so a failed record write leaves the
+    effect unapplied and the command unacknowledged;
+  - task effects (`start`, `stop`, `pause`, `resume`, the verification
+    decisions, and a `moderator_message` sent while a run is live, which
+    may cut its turn) are recorded `pending` (committed, with the
+    debate status they were validated against) before the effect and
+    settled `accepted`/`rejected` once it is persisted. A message's
+    pending record is settled in the transaction of its moderator row.
+    No write transaction stays open while the effect awaits a task.
+
+  A crash before a pending command settles leaves it pending; startup
+  recovery settles it from the persisted debate state
+  (`orchestration.recovery.settle_pending_commands`) before any command
+  is served, so a duplicate after the restart replays that outcome. A
+  pending record seen outside recovery (an effect that raised in this
+  process) is never applied again: the duplicate is answered
+  `command_interrupted` without storing anything.
 """
 
 import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 
 import aiosqlite
 
 from agora.debate.budget import parse_budget
-from agora.debate.commands import CommandRecord, ModeratorCommand
+from agora.debate.commands import (
+  COMMAND_INTERRUPTED,
+  COMMAND_INTERRUPTED_MESSAGE,
+  CommandRecord,
+  CommandType,
+  ModeratorCommand,
+  PendingCommand,
+)
 from agora.debate.errors import (
   DebateNotFoundError,
   DuplicateCommandError,
@@ -73,6 +104,18 @@ from agora.persistence.sqlite.moderator_command_repository import (
 from agora.shared.types import utc_now
 
 Connect = Callable[[], Awaitable[aiosqlite.Connection]]
+
+# Commands whose effect runs (or cancels) a task: recorded pending first.
+TASK_COMMANDS: frozenset[CommandType] = frozenset(
+  {
+    'start',
+    'stop',
+    'pause',
+    'resume',
+    'retry_verification',
+    'skip_verification',
+  }
+)
 
 REJECTION_MESSAGES: dict[str, str] = {
   'debate_not_found': 'El debate no existe.',
@@ -109,6 +152,7 @@ REJECTION_MESSAGES: dict[str, str] = {
     'La orden no se aplicó: el estado del debate ha cambiado desde que se'
     ' envió.'
   ),
+  COMMAND_INTERRUPTED: COMMAND_INTERRUPTED_MESSAGE,
 }
 
 
@@ -138,38 +182,72 @@ class ModeratorCommandService:
     command: ModeratorCommand,
   ) -> CommandRecord:
     commands = SqliteModeratorCommandRepository(conn)
-    if command.command_id is not None:
-      stored = await commands.get(debate_id, command.command_id)
+    command_id = command.command_id
+    received = utc_now()
+    if command_id is not None:
+      stored = await commands.get(debate_id, command_id)
       if stored is not None:
         return stored
-    received = utc_now()
+      if await commands.pending(debate_id, command_id) is not None:
+        return _record(debate_id, command, received, COMMAND_INTERRUPTED)
     debate = await SqliteDebateRepository(conn).get(debate_id)
-    message: str | None = None
     if debate is None:
-      code: str | None = 'debate_not_found'
-    elif (
+      return _record(debate_id, command, received, 'debate_not_found')
+    if (
       command.expected_status is not None
       and command.expected_status is not debate.status
     ):
-      code = 'stale_command'
-    elif command.type in ('moderator_message', 'change_topic'):
-      code, message = await self._moderate(debate_id, command)
+      return await self._settle(
+        commands, _record(debate_id, command, received, 'stale_command')
+      )
+    accepted = _record(debate_id, command, received, None)
+    pending = command_id is not None and (
+      command.type in TASK_COMMANDS
+      or (
+        command.type == 'moderator_message'
+        and self._runner.is_running(debate_id)
+      )
+    )
+    if pending:
+      assert command_id is not None
+      await commands.insert_pending(
+        PendingCommand(
+          debate_id=debate_id,
+          command_id=command_id,
+          type=command.type,
+          payload=command.payload,
+          observed_status=debate.status,
+          created_at=received,
+        )
+      )
+    # Recorded by the runner in the effect's transaction when accepted.
+    in_effect = None if command_id is None else accepted
+    message: str | None = None
+    if command.type in ('moderator_message', 'change_topic'):
+      code, message = await self._moderate(debate_id, command, in_effect)
     elif command.type == 'set_budget':
-      code, message = await self._set_budget(debate_id, command)
+      code, message = await self._set_budget(debate_id, command, in_effect)
     else:
       code = await self._apply(debate_id, command)
-    record = CommandRecord(
-      debate_id=debate_id,
-      command_id=command.command_id,
-      type=command.type,
-      payload=command.payload,
-      status='accepted' if code is None else 'rejected',
-      code=code,
-      message=(None if code is None else message or REJECTION_MESSAGES[code]),
-      created_at=received,
-      settled_at=utc_now(),
+      if code is None:
+        return await self._settle(
+          commands, _record(debate_id, command, received, None)
+        )
+    if code is None:
+      if command_id is None:
+        return accepted
+      written = await commands.get(debate_id, command_id)
+      assert written is not None, 'recorded with its effect'
+      return written
+    return await self._settle(
+      commands, _record(debate_id, command, received, code, message)
     )
-    if debate is not None and command.command_id is not None:
+
+  async def _settle(
+    self, commands: SqliteModeratorCommandRepository, record: CommandRecord
+  ) -> CommandRecord:
+    """Store the outcome (or settle its pending record) and return it."""
+    if record.command_id is not None:
       # The lock rules out a concurrent duplicate of this service; a
       # second process would lose the race here and keep its own ack.
       with contextlib.suppress(DuplicateCommandError, DebateNotFoundError):
@@ -177,7 +255,10 @@ class ModeratorCommandService:
     return record
 
   async def _moderate(
-    self, debate_id: str, command: ModeratorCommand
+    self,
+    debate_id: str,
+    command: ModeratorCommand,
+    record: CommandRecord | None,
   ) -> tuple[str | None, str | None]:
     """Apply a moderator message or topic change: `(None, None)` when
     accepted, else the rejection code and its specific message (or
@@ -188,7 +269,9 @@ class ModeratorCommandService:
       else parse_topic_change
     )
     try:
-      await self._runner.moderate(debate_id, parse(command.payload))
+      await self._runner.moderate(
+        debate_id, parse(command.payload), command=record
+      )
     except ModeratorInputRejectedError as error:
       return error.code, error.message
     except DebateNotFoundError:
@@ -196,13 +279,16 @@ class ModeratorCommandService:
     return None, None
 
   async def _set_budget(
-    self, debate_id: str, command: ModeratorCommand
+    self,
+    debate_id: str,
+    command: ModeratorCommand,
+    record: CommandRecord | None,
   ) -> tuple[str | None, str | None]:
     """Apply a budget change; same result shape as `_moderate`."""
     try:
       amount = parse_budget(command.payload, cap=self._runner.max_budget_eur)
       await self._runner.set_budget(
-        debate_id, amount, command_id=command.command_id
+        debate_id, amount, command_id=command.command_id, command=record
       )
     except ModeratorInputRejectedError as error:
       return error.code, error.message
@@ -243,3 +329,24 @@ class ModeratorCommandService:
       return 'debate_not_found'
     await runner.wait_status_change(debate_id)
     return None
+
+
+def _record(
+  debate_id: str,
+  command: ModeratorCommand,
+  received: datetime,
+  code: str | None,
+  message: str | None = None,
+) -> CommandRecord:
+  """The settled outcome: accepted when `code` is `None`."""
+  return CommandRecord(
+    debate_id=debate_id,
+    command_id=command.command_id,
+    type=command.type,
+    payload=command.payload,
+    status='accepted' if code is None else 'rejected',
+    code=code,
+    message=None if code is None else message or REJECTION_MESSAGES[code],
+    created_at=received,
+    settled_at=utc_now(),
+  )

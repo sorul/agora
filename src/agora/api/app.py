@@ -20,7 +20,10 @@ from agora.llm.factory import build_inner_llm
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.commands import ModeratorCommandService
 from agora.orchestration.event_bus import EventBus
-from agora.orchestration.recovery import reconcile_interrupted_debates
+from agora.orchestration.recovery import (
+  reconcile_interrupted_debates,
+  settle_pending_commands,
+)
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.document_repository import (
@@ -73,6 +76,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       await reconcile_interrupted_debates(
         SqliteRecoveryRepository(database), checkpointer, bus
       )
+      # Then the commands a crash left pending, from those statuses.
+      await settle_pending_commands(SqliteRecoveryRepository(database))
       knowledge = KnowledgeRuntime(
         resolved, SqliteDocumentRepository(database), write_lock
       )

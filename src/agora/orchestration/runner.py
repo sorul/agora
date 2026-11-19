@@ -116,6 +116,11 @@ until `resume` (whose budget re-check now passes), and an
 `awaiting_verification` debate refused by the budget waits for
 `retry_verification` (its new attempt runs with a guard seeded from
 the new limit and the ledger).
+
+`moderate` and `set_budget` take the accepted command record of a
+moderator command with an id and write it in the same transaction as
+the moderator row or the budget change (settling the `pending` record a
+message that cut a turn left first; see `orchestration.commands`).
 """
 
 import asyncio
@@ -141,6 +146,7 @@ from agora.billing.metered import CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.budget import BudgetChange, below_committed_message
+from agora.debate.commands import CommandRecord
 from agora.debate.errors import (
   DebateNotFoundError,
   InvalidStatusTransitionError,
@@ -186,12 +192,15 @@ from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
 )
+from agora.persistence.sqlite.moderator_command_repository import (
+  SqliteModeratorCommandRepository,
+)
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
-from agora.persistence.sqlite.transaction import SqliteUnitOfWork
+from agora.persistence.sqlite.transaction import SqliteUnitOfWork, transaction
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
@@ -383,10 +392,18 @@ class DebateRunner:
     )
 
   async def moderate(
-    self, debate_id: str, entry: ModeratorInput
+    self,
+    debate_id: str,
+    entry: ModeratorInput,
+    *,
+    command: CommandRecord | None = None,
   ) -> Intervention:
     """Persist a moderator message or topic change (see the module doc)
     and return the stored row.
+
+    `command` (accepted, with an id) is recorded in the row's
+    transaction: both are stored, or neither (its `settled_at` is set at
+    that write).
 
     Raises `DebateNotFoundError` or `ModeratorInputRejectedError`.
     """
@@ -400,7 +417,7 @@ class DebateRunner:
       run = self._runs.get(debate_id)
     ctx = None if run is None else run.context
     if run is None or run.task is None or ctx is None:
-      return await self._moderate_idle(debate_id, entry)
+      return await self._moderate_idle(debate_id, entry, command=command)
     async with ctx.transcript_lock:
       if run.settled or run.task.done():
         relaunch = False
@@ -414,10 +431,12 @@ class DebateRunner:
         relaunch = True
       else:
         return await self._store_moderation(
-          debate_id, entry, after=ctx.turn_sequence
+          debate_id, entry, after=ctx.turn_sequence, command=command
         )
     await self.wait(debate_id)
-    return await self._moderate_idle(debate_id, entry, relaunch=relaunch)
+    return await self._moderate_idle(
+      debate_id, entry, relaunch=relaunch, command=command
+    )
 
   async def set_budget(
     self,
@@ -425,9 +444,11 @@ class DebateRunner:
     max_cost_eur: Decimal,
     *,
     command_id: str | None = None,
+    command: CommandRecord | None = None,
   ) -> BudgetChange:
     """Replace the debate's cost limit (see the module doc) and return
-    the stored change. Never resumes or pauses anything.
+    the stored change. Never resumes or pauses anything. `command` is
+    recorded in the change's transaction, like in `moderate`.
 
     Raises `DebateNotFoundError` or `ModeratorInputRejectedError`
     (`not_running` for a terminal debate, `budget_below_committed`).
@@ -464,7 +485,11 @@ class DebateRunner:
       )
       applied = False
       try:
-        applied = await SqliteBudgetRepository(conn).apply(change)
+        async with transaction(conn):
+          written = await SqliteBudgetRepository(conn).write(change)
+          if written and command is not None:
+            await SqliteModeratorCommandRepository(conn).save(_settled(command))
+        applied = written
       finally:
         if not applied and guard is not None and live_previous is not None:
           # Not stored: the live limit goes back to the persisted one.
@@ -515,7 +540,12 @@ class DebateRunner:
       await conn.close()
 
   async def _moderate_idle(
-    self, debate_id: str, entry: ModeratorInput, *, relaunch: bool = False
+    self,
+    debate_id: str,
+    entry: ModeratorInput,
+    *,
+    relaunch: bool = False,
+    command: CommandRecord | None = None,
   ) -> Intervention:
     """Persist without a live task; relaunch the run a moderator message
     cut, unless it ended otherwise meanwhile (budget pause, finish)."""
@@ -527,7 +557,7 @@ class DebateRunner:
       _check_moderatable(debate)
     finally:
       await conn.close()
-    stored = await self._store_moderation(debate_id, entry)
+    stored = await self._store_moderation(debate_id, entry, command=command)
     if relaunch and debate.status is DebateStatus.RUNNING:
       try:
         await self._launch(debate_id, 'continue')
@@ -541,11 +571,16 @@ class DebateRunner:
     return stored
 
   async def _store_moderation(
-    self, debate_id: str, entry: ModeratorInput, *, after: int | None = None
+    self,
+    debate_id: str,
+    entry: ModeratorInput,
+    *,
+    after: int | None = None,
+    command: CommandRecord | None = None,
   ) -> Intervention:
     """Append the moderator row at the next free sequence (beyond
-    `after`, the sequence reserved for a turn in progress) and announce
-    it."""
+    `after`, the sequence reserved for a turn in progress), with the
+    command record in the same transaction, and announce it."""
     conn = await self._connect()
     try:
       debates = SqliteDebateRepository(conn)
@@ -566,7 +601,10 @@ class DebateRunner:
         message_kind=entry.message_kind,
         refers_to_intervention_id=entry.refers_to_intervention_id,
       )
-      await debates.append_intervention(intervention)
+      async with transaction(conn):
+        await debates.insert_intervention(intervention)
+        if command is not None:
+          await SqliteModeratorCommandRepository(conn).save(_settled(command))
       await publish_intervention(self._sink, debates, intervention)
     finally:
       await conn.close()
@@ -1137,6 +1175,11 @@ def _below_committed(committed: Decimal) -> ModeratorInputRejectedError:
   return ModeratorInputRejectedError(
     'budget_below_committed', below_committed_message(committed)
   )
+
+
+def _settled(command: CommandRecord) -> CommandRecord:
+  """The command record as written next to its effect."""
+  return command.model_copy(update={'settled_at': utc_now()})
 
 
 def _check_moderatable(debate: Debate) -> None:

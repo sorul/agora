@@ -361,7 +361,7 @@ async def test_v12_adds_moderator_commands_to_v11_database(
     await conn.close()
 
   assert user_version == (len(MIGRATIONS),)
-  assert columns == {
+  assert columns >= {
     'debate_id',
     'command_id',
     'type',
@@ -452,3 +452,61 @@ async def test_v14_adds_budget_changes_keeping_old_debates(
   assert count == (0,)
   assert config is not None
   assert json.loads(config[0]) == V1_CONFIG
+
+
+async def test_v16_adds_pending_commands_keeping_settled_ones(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  for version, sql in enumerate(MIGRATIONS[:15], start=1):
+    await conn.executescript(
+      f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+    )
+  await conn.execute(
+    'INSERT INTO debates (id, topic, config, status, created_at)'
+    " VALUES ('d1', 'Tema', '{}', 'paused', '2026-06-01T10:00:00+00:00')"
+  )
+  history = [
+    ('d1', 'c1', 'pause', '{"a": "ñ"}', 'accepted', None, None, 't1', 't2'),
+    ('d1', 'c2', 'stop', '{}', 'rejected', 'not_running', 'No.', 't3', 't4'),
+  ]
+  columns = (
+    'debate_id, command_id, type, payload, status, code, message,'
+    ' created_at, settled_at'
+  )
+  await conn.executemany(
+    f'INSERT INTO moderator_commands ({columns})'
+    ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    history,
+  )
+  await conn.commit()
+
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute(
+      f'SELECT {columns} FROM moderator_commands ORDER BY command_id'
+    ) as cursor:
+      kept = await cursor.fetchall()
+    pending = (
+      f'INSERT INTO moderator_commands ({columns}, observed_status)'
+      " VALUES ('d1', ?, 'start', '{}', ?, NULL, NULL, 't', 't', 'created')"
+    )
+    await conn.execute(pending, ('c3', 'pending'))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(pending, ('c4', 'garbage'))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(pending, ('c1', 'pending'))
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(pending.replace("'d1'", "'nope'"), ('c5', 'pending'))
+    await conn.commit()
+    await conn.execute("DELETE FROM debates WHERE id = 'd1'")
+    async with conn.execute('SELECT COUNT(*) FROM moderator_commands') as cur:
+      left = await cur.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert [tuple(row) for row in kept] == history
+  assert left == (0,)

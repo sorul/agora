@@ -3,17 +3,19 @@ from datetime import UTC, datetime
 import aiosqlite
 import pytest
 
-from agora.debate.commands import CommandRecord
+from agora.debate.commands import CommandRecord, PendingCommand
 from agora.debate.errors import DuplicateCommandError
-from agora.debate.models import Debate
+from agora.debate.models import Debate, DebateStatus
 from agora.debate.ports import ModeratorCommandRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.moderator_command_repository import (
   SqliteModeratorCommandRepository,
 )
+from agora.persistence.sqlite.transaction import transaction
 from tests.persistence.conftest import DEFAULT_PARTIES, seed_parties
 
 AT = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)
+LATER = datetime(2026, 11, 18, 10, 5, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -81,3 +83,48 @@ async def test_command_ids_are_unique_per_debate(
   stored = await repository.get('d1', 'c-1')
   assert stored is not None
   assert stored.type == 'stop'
+
+
+def pending(command_id: str = 'c-1') -> PendingCommand:
+  return PendingCommand(
+    debate_id='d1',
+    command_id=command_id,
+    type='pause',
+    payload={'nota': 'ñ'},
+    observed_status=DebateStatus.RUNNING,
+    created_at=AT,
+  )
+
+
+async def test_a_pending_command_is_settled_once(
+  repository: SqliteModeratorCommandRepository,
+) -> None:
+  await repository.insert_pending(pending())
+
+  assert await repository.get('d1', 'c-1') is None
+  assert await repository.pending('d1', 'c-1') == pending()
+  assert await repository.pending_commands() == [pending()]
+  with pytest.raises(DuplicateCommandError):
+    await repository.insert_pending(pending())
+
+  settled = record(type='pause', created_at=AT, settled_at=LATER)
+  await repository.add(settled)
+
+  assert await repository.get('d1', 'c-1') == settled
+  assert await repository.pending('d1', 'c-1') is None
+  assert await repository.pending_commands() == []
+  with pytest.raises(DuplicateCommandError):
+    await repository.add(record(type='pause', status='accepted', code=None))
+  assert await repository.get('d1', 'c-1') == settled
+
+
+async def test_save_writes_inside_the_callers_transaction(
+  repository: SqliteModeratorCommandRepository,
+  conn: aiosqlite.Connection,
+) -> None:
+  with pytest.raises(RuntimeError):
+    async with transaction(conn):
+      await repository.save(record())
+      raise RuntimeError('effect failed')
+
+  assert await repository.get('d1', 'c-1') is None

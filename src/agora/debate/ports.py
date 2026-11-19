@@ -4,7 +4,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
 
-from agora.debate.commands import CommandRecord
+from agora.debate.commands import CommandRecord, PendingCommand
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -106,13 +106,30 @@ class RoundRepository(Protocol):
 
 
 class ModeratorCommandRepository(Protocol):
-  """Settled moderator commands, unique per debate and command id."""
+  """Moderator commands, unique per debate and command id: settled, or
+  pending while their task effect runs."""
 
-  async def get(
+  async def get(self, debate_id: str, command_id: str) -> CommandRecord | None:
+    """The settled command (a pending one is not returned)."""
+    ...
+
+  async def pending(
     self, debate_id: str, command_id: str
-  ) -> CommandRecord | None: ...
+  ) -> PendingCommand | None: ...
+
+  async def pending_commands(self) -> list[PendingCommand]: ...
+
+  async def insert_pending(self, command: PendingCommand) -> None:
+    """Record a command before its effect (committed);
+    `DuplicateCommandError` when the id is already recorded."""
+    ...
 
   async def add(self, record: CommandRecord) -> None:
-    """Store a settled command with an id; `DuplicateCommandError` when
-    the id was already recorded for that debate."""
+    """Store a settled command with an id, or settle its pending row
+    (committed); `DuplicateCommandError` when the id was already settled
+    for that debate."""
+    ...
+
+  async def save(self, record: CommandRecord) -> None:
+    """`add` without committing, inside a caller-owned transaction."""
     ...

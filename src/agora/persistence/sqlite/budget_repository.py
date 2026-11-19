@@ -1,9 +1,11 @@
 """Debate budget changes (`budget_changes`, migration 14).
 
 `apply` replaces `debates.config.max_cost_eur` and appends the history
-row in one transaction, and only while the debate is not terminal (the
-guard and the write are one `UPDATE`), so a finished, stopped or failed
-debate never gets a new limit. Amounts are stored as decimal text.
+row in one transaction (`write` does the same inside a caller-owned
+transaction, e.g. next to the command record), and only while the
+debate is not terminal (the guard and the write are one `UPDATE`), so a
+finished, stopped or failed debate never gets a new limit. Amounts are
+stored as decimal text.
 """
 
 import json
@@ -27,40 +29,48 @@ class SqliteBudgetRepository:
   async def apply(self, change: BudgetChange) -> bool:
     """Store the new limit and its history row; False (nothing written)
     when the debate is unknown or terminal."""
-    terminal = sorted(s.value for s in TERMINAL_STATUSES)
-    placeholders = ', '.join('?' for _ in terminal)
     try:
-      async with self._conn.execute(
-        'SELECT config FROM debates WHERE id = ?', (change.debate_id,)
-      ) as cursor:
-        row = await cursor.fetchone()
-      if row is None:
-        return False
-      config = json.loads(row[0])
-      config['max_cost_eur'] = str(change.new_eur)
-      cursor = await self._conn.execute(
-        'UPDATE debates SET config = ?'
-        f' WHERE id = ? AND status NOT IN ({placeholders})',
-        (json.dumps(config), change.debate_id, *terminal),
-      )
-      if cursor.rowcount == 0:
-        await self._conn.rollback()
-        return False
-      await self._conn.execute(
-        f'INSERT INTO budget_changes ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)',
-        (
-          change.debate_id,
-          str(change.previous_eur),
-          str(change.new_eur),
-          str(change.committed_eur),
-          change.command_id,
-          change.created_at.isoformat(),
-        ),
-      )
+      written = await self.write(change)
     except BaseException:
       await self._conn.rollback()
       raise
+    if not written:
+      await self._conn.rollback()
+      return False
     await self._conn.commit()
+    return True
+
+  async def write(self, change: BudgetChange) -> bool:
+    """`apply` without committing, inside a caller-owned transaction;
+    False (nothing written) when the debate is unknown or terminal."""
+    terminal = sorted(s.value for s in TERMINAL_STATUSES)
+    placeholders = ', '.join('?' for _ in terminal)
+    async with self._conn.execute(
+      'SELECT config FROM debates WHERE id = ?', (change.debate_id,)
+    ) as cursor:
+      row = await cursor.fetchone()
+    if row is None:
+      return False
+    config = json.loads(row[0])
+    config['max_cost_eur'] = str(change.new_eur)
+    cursor = await self._conn.execute(
+      'UPDATE debates SET config = ?'
+      f' WHERE id = ? AND status NOT IN ({placeholders})',
+      (json.dumps(config), change.debate_id, *terminal),
+    )
+    if cursor.rowcount == 0:
+      return False
+    await self._conn.execute(
+      f'INSERT INTO budget_changes ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)',
+      (
+        change.debate_id,
+        str(change.previous_eur),
+        str(change.new_eur),
+        str(change.committed_eur),
+        change.command_id,
+        change.created_at.isoformat(),
+      ),
+    )
     return True
 
   async def list_changes(self, debate_id: str) -> list[BudgetChange]:

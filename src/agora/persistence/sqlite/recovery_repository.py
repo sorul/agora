@@ -4,8 +4,13 @@ from datetime import datetime
 
 import aiosqlite
 
+from agora.debate.commands import CommandRecord, PendingCommand
+from agora.debate.errors import DebateNotFoundError, DuplicateCommandError
 from agora.debate.lifecycle import ensure_transition
 from agora.debate.models import DebateStatus, RoundStatus
+from agora.persistence.sqlite.moderator_command_repository import (
+  SqliteModeratorCommandRepository,
+)
 from agora.verification.models import RoundVerificationStatus
 
 _UNSETTLED = frozenset(
@@ -146,6 +151,23 @@ class SqliteRecoveryRepository:
       await self._conn.rollback()
       raise
     await self._conn.commit()
+    return True
+
+  async def pending_commands(self) -> list[PendingCommand]:
+    return await SqliteModeratorCommandRepository(self._conn).pending_commands()
+
+  async def debate_status(self, debate_id: str) -> DebateStatus | None:
+    async with self._conn.execute(
+      'SELECT status FROM debates WHERE id = ?', (debate_id,)
+    ) as cursor:
+      row = await cursor.fetchone()
+    return None if row is None else DebateStatus(row[0])
+
+  async def settle_command(self, record: CommandRecord) -> bool:
+    try:
+      await SqliteModeratorCommandRepository(self._conn).add(record)
+    except (DuplicateCommandError, DebateNotFoundError):
+      return False
     return True
 
   async def _settle_cut_off_work(
