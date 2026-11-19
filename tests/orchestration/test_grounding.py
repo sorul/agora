@@ -199,3 +199,55 @@ async def test_search_errors_mean_no_evidence() -> None:
 
 async def test_missing_provider_means_no_evidence() -> None:
   assert await run_retrieval(None, FakeLogs()) == ()
+
+
+async def test_speaker_turn_reserves_passages_for_its_own_party() -> None:
+  # Imported here to keep the quota fixtures in one place.
+  from tests.knowledge.test_party_quota import PP, PSOE, FakeIndex, service
+
+  quota = service(FakeIndex(*PSOE, *PP))
+
+  async def provider() -> RetrievalService:
+    return quota
+
+  logs = FakeLogs()
+  evidence = await retrieve_evidence(
+    provider,
+    '¿Vivienda?',
+    debate_id='d1',
+    round_number=2,
+    agent_id='pp',
+    logs=logs,
+    party_id='pp',
+  )
+
+  assert [(e.marker, e.passage.chunk.chunk_id) for e in evidence] == [
+    ('F1', 'pp:0'),
+    ('F2', 'pp:1'),
+    ('F3', 'psoe:0'),
+    ('F4', 'psoe:1'),
+    ('F5', 'psoe:2'),
+    ('F6', 'psoe:3'),
+  ]
+  # One diagnostics row for the whole turn, over the merged result.
+  [entry] = logs.entries
+  assert entry.agent_id == 'pp'
+  assert entry.round_number == 2
+  assert entry.result_count == 6
+  assert entry.chunk_ids == tuple(e.passage.chunk.chunk_id for e in evidence)
+  assert entry.top_score == pytest.approx(0.90)
+
+
+async def test_without_a_party_the_turn_uses_the_global_search() -> None:
+  from tests.knowledge.test_party_quota import PP, PSOE, FakeIndex, service
+
+  quota = service(FakeIndex(*PSOE, *PP))
+
+  async def provider() -> RetrievalService:
+    return quota
+
+  evidence = await run_retrieval(provider, FakeLogs())
+
+  assert [e.passage.chunk.chunk_id for e in evidence] == [
+    p.chunk.chunk_id for p in PSOE
+  ]

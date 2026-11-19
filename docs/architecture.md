@@ -954,6 +954,19 @@ dedupe -> character budget (passages are skipped, never truncated). No
 match gives an explicit empty `RetrievalResult`. Every party's documents
 are searchable by every speaker, so speakers can cite opponents.
 
+A plain global ranking can still starve a party of its own programme:
+in a real debate every passage for both PSOE and PP came from
+`psoe.pdf`. `search_for_party` therefore reserves
+`ceil(top_k * AGORA_RETRIEVAL_OWN_PARTY_SHARE)` slots (3 of 6 by
+default) for the speaker's party. It embeds the query once and runs, in
+one worker thread, a search filtered to that party (limit = the
+reserved slots) and the global search (limit = `top_k`). Merge: the
+party's passages above the min score first, by score, then global
+passages by score; deduplicated by chunk id, at most `top_k`, same
+skip-not-truncate character budget. A party without documents gets the
+global result; a share of `0` is the plain global search. The
+fact-checker keeps the plain search.
+
 #### Threshold calibration
 
 E5 compresses cosine scores into a high band, so the floor is
@@ -970,6 +983,14 @@ gated test `test_real_model_retrieval_under_the_default_threshold` checks
 it. Recalibrate whenever `AGORA_EMBEDDING_MODEL` changes; the hashing
 backend needs about `0.05`.
 
+The own-party share uses the same floor. On the local index (560
+chunks; `pp.pdf` and `psoe.pdf`) the best five filtered chunks per party
+scored: «vivienda» PP 0.874–0.862, PSOE 0.878–0.865; «¿Qué propone
+para la vivienda?» PP 0.877–0.853, PSOE 0.883–0.870; topic plus a
+PSOE-worded reply PP 0.865–0.861, PSOE 0.892–0.877 (the global top 6
+was all PSOE). Every reserved PP slot clears 0.82, so no separate floor
+is needed.
+
 ## Grounded debates
 
 `grounding_mode` is part of `DebateConfig`: `simulation` (default,
@@ -981,11 +1002,13 @@ In documentary mode the speak node does, per turn:
 1. **Query**: the current topic (the question until the moderator
    changes it) plus the latest party intervention since that change,
    ≤ 1000 chars.
-2. **Retrieve** through the runtime's `RetrievalService`. Any error
+2. **Retrieve** through the runtime's `RetrievalService`, reserving
+   the speaker party's share (see [Retrieval](#retrieval)). Any error
    (model missing, Qdrant locked) degrades to "no evidence" with a
    warning; the debate continues.
-3. **Log** one `retrieval_logs` row: query sha256 and length, result
-   count, top score, chunk ids, latency. No query or passage text.
+3. **Log** one `retrieval_logs` row for the merged result: query sha256
+   and length, result count, top score (best of both searches), chunk
+   ids, latency. No query or passage text.
 4. **Prompt**: passages numbered `[F1]..[Fn]` in rank order inside a
    `<documentos>` block marked as untrusted data. Inside passages `<`/`>`
    become `‹`/`›` and `[F..]` becomes `(F..)`, so a document cannot close
@@ -1423,6 +1446,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_RETRIEVAL_TOP_K` | `6` | Passages per turn, at most. |
 | `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
 | `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
+| `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` reserved for the speaker's party in documentary turns (rounded up, 0–1; `0` disables). |
 | `AGORA_WEB_SEARCH_ENABLED` | `false` | `true` is rejected at startup. |
 
 Derived paths under `AGORA_DATA_DIR`: `models/` (model cache),

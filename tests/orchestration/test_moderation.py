@@ -364,6 +364,9 @@ class RecordingRetrieval:
     self.queries.append(query)
     raise RuntimeError('no index in this test')
 
+  async def search_for_party(self, query: str, party_id: str) -> Any:
+    return await self.search(query)
+
   async def provider(self) -> RetrievalService:
     return self  # type: ignore[return-value]
 

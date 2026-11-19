@@ -503,6 +503,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         agent_id=speaker.party.id,
         logs=ctx.retrieval_logs,
         documents=ctx.documents,
+        party_id=speaker.party.id,
       )
       messages = build_documentary_messages(
         question=memory.topic,

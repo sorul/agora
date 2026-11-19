@@ -378,11 +378,18 @@ class Lookup:
 class Search:
   def __init__(self, *passages: RetrievedPassage) -> None:
     self.passages = passages
+    self.parties: list[str] = []
 
   async def search(self, query: str) -> RetrievalReport:
     return RetrievalReport(
       result=RetrievalResult(passages=self.passages), latency_ms=1.0
     )
+
+  async def search_for_party(
+    self, query: str, party_id: str
+  ) -> RetrievalReport:
+    self.parties.append(party_id)
+    return await self.search(query)
 
 
 async def retrieve(lookup: Lookup | None, *passages: RetrievedPassage) -> Any:
@@ -514,6 +521,9 @@ async def test_speaker_prompt_shows_stored_document_metadata(env: Env) -> None:
   assert (await env.debate()).status is DebateStatus.FINISHED
   speeches = [r for r in llm.requests if is_intervention(r)]
   assert speeches
+  # Each documentary turn reserves passages for the speaker's party.
+  assert len(search.parties) == len(speeches)
+  assert set(search.parties) <= {p.party.id for p in PERSONAS}
   for request in speeches:
     user = request.messages[-1].content
     assert (

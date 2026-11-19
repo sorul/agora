@@ -1,8 +1,11 @@
 """Documentary grounding: evidence retrieval and citation validation.
 
 Before a documentary intervention the speak node retrieves local passages
-for a bounded query (the debate question plus the latest intervention),
-across every party's documents, and numbers them `F1..Fn` in rank order.
+for a bounded query (the debate question plus the latest intervention)
+and numbers them `F1..Fn` in rank order. With the speaker's `party_id`
+a share of the passages is reserved for that party's own documents
+(`RetrievalService.search_for_party`), the rest comes from every party's
+documents; without it the search is global.
 After streaming, `validate_citations` parses the `[Fn]` markers of the
 generated text (also grouped as `[F1, F3]` or chained as `[F1][F2]`) and
 keeps only those that match a passage retrieved for that same turn;
@@ -133,16 +136,22 @@ async def retrieve_evidence(
   agent_id: str,
   logs: RetrievalLogRepository | None,
   documents: DocumentLookup | None = None,
+  party_id: str | None = None,
 ) -> tuple[EvidencePassage, ...]:
   """Passages for this turn, with their document metadata when
-  `documents` is given; empty on any retrieval failure."""
+  `documents` is given; empty on any retrieval failure. `party_id`
+  reserves a share of them for that party's documents."""
   if provider is None:
     logger.warning('Debate %s: no retrieval service configured', debate_id)
     return ()
   try:
     service = await provider()
-    # No party filter: every agent may consult every party's documents.
-    report = await service.search(query)
+    # Every agent may consult every party's documents; the speaker's own
+    # party only gets a reserved share, never an exclusive filter.
+    if party_id is None:
+      report = await service.search(query)
+    else:
+      report = await service.search_for_party(query, party_id)
   except Exception as error:
     logger.warning(
       'Debate %s: retrieval unavailable (%s); continuing without evidence',

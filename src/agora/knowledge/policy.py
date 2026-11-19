@@ -80,6 +80,7 @@ def build_retrieval_service(
     top_k=settings.retrieval_top_k,
     min_score=settings.retrieval_min_score,
     max_context_chars=settings.retrieval_max_context_chars,
+    own_party_share=settings.retrieval_own_party_share,
   )
 
 

@@ -76,6 +76,11 @@ class Settings(BaseSettings):
   # AGORA_EMBEDDING_MODEL changes (the hashing dev backend needs ~0.05).
   retrieval_min_score: Annotated[float, Field(ge=-1, le=1)] = 0.82
   retrieval_max_context_chars: Annotated[int, Field(ge=1)] = 4000
+  # Share of `retrieval_top_k` reserved for the speaking party's own
+  # documents in documentary turns (rounded up); 0 disables the quota.
+  # Measured on the local index (e5-small, «vivienda»): a party's best
+  # chunks score ~0.85-0.88, so `retrieval_min_score` applies unchanged.
+  retrieval_own_party_share: Annotated[float, Field(ge=0, le=1)] = 0.5
   # Only the local corpus is consulted; web search does not exist yet.
   web_search_enabled: bool = False
 
