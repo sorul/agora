@@ -510,3 +510,53 @@ async def test_v16_adds_pending_commands_keeping_settled_ones(
   assert user_version == (len(MIGRATIONS),)
   assert [tuple(row) for row in kept] == history
   assert left == (0,)
+
+
+async def test_v19_adds_nullable_latency_to_v18_cost_rows(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(MIGRATIONS[:18], start=1):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.execute(
+      'INSERT INTO debates (id, topic, config, status, created_at)'
+      " VALUES ('d-1', 'Vivienda', '{}', 'finished',"
+      " '2026-01-01T00:00:00+00:00')"
+    )
+    await conn.execute(
+      'INSERT INTO cost_records (debate_id, agent_id, round_number, purpose,'
+      ' model, prompt_tokens, completion_tokens, cost_eur, estimated,'
+      ' pricing_source, created_at, call_id, accounting_status)'
+      " VALUES ('d-1', 'pfn', 1, 'intervention', 'fake/debate', 3, 4,"
+      " '0.1', 0, 'settings', '2026-01-01T00:00:00+00:00', 'c-1', 'actual')"
+    )
+    await conn.commit()
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    [legacy] = await SqliteCostRepository(conn).list_for_debate('d-1')
+    [stats] = await SqliteCostRepository(conn).usage_stats('d-1')
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert len(MIGRATIONS) >= 19
+  assert legacy.latency_ms is None
+  assert legacy.usage.total_tokens == 7
+  assert stats.avg_latency_ms is None
+  assert stats.calls == 1
+
+
+async def test_fresh_database_has_cost_latency_column(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA table_info(cost_records)') as cursor:
+      columns = {row[1]: row[2] for row in await cursor.fetchall()}
+  finally:
+    await conn.close()
+
+  assert columns['latency_ms'] == 'INTEGER'

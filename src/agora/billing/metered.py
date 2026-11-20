@@ -23,6 +23,15 @@ Flow per call (a write-ahead ledger, one row per call):
    reservation is settled with the recorded cost, so the guard's spend
    always matches the ledger, then the optional observer is notified.
 
+Diagnostics: each call's ledger `call_id` is its `llm_call_id`. It is
+bound with the request's attribution into the logging context while the
+metered client works on the call (the whole call for `complete`; for
+`stream`, around the metered steps only, since an async generator cannot
+hold a context across its yields), and every outcome is logged as an
+`llm.call.*` event (see `agora.observability.llm`). The row also stores
+the provider call's latency. The adapters do not retry, so `attempts` is
+always 1; a caller that retries makes a new call with its own row.
+
 The final update runs to completion even if the calling task is cancelled
 (again) meanwhile; the cancellation is re-raised afterwards. Providers
 may bill slightly more than an incomplete estimate (for example tokens
@@ -33,16 +42,24 @@ are flagged as estimates.
 import asyncio
 import inspect
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from agora.billing.budget import BudgetGuard, TokenCounter, cost_eur
-from agora.billing.models import AccountingStatus, CostRecord, TokenUsage
+from agora.billing.models import (
+  AccountingStatus,
+  CostRecord,
+  TokenUsage,
+  format_eur,
+)
 from agora.billing.ports import CostRepository
 from agora.billing.pricing import ModelPrice, PricingProvider
+from agora.llm.errors import LLMError, LLMTimeoutError
 from agora.llm.ports import (
   ChatMessage,
   LLMClient,
@@ -52,6 +69,8 @@ from agora.llm.ports import (
   StreamEvent,
   TextDelta,
 )
+from agora.observability.context import bind_log_context
+from agora.observability.llm import log_llm_event, provider_of
 from agora.shared.types import utc_now
 
 logger = logging.getLogger(__name__)
@@ -83,6 +102,7 @@ class _Call:
   request: LLMRequest
   price: ModelPrice
   pending: CostRecord
+  started: float
 
   @property
   def model(self) -> str:
@@ -113,6 +133,7 @@ class MeteredLLMClient:
     clock: Callable[[], datetime] = utc_now,
     observer: CostObserver | None = None,
     default_max_tokens: int = DEFAULT_MAX_TOKENS,
+    monotonic: Callable[[], float] = time.monotonic,
   ) -> None:
     self._inner = inner
     self._pricing = pricing
@@ -124,25 +145,32 @@ class MeteredLLMClient:
     self._clock = clock
     self._observer = observer
     self._default_max_tokens = default_max_tokens
+    self._monotonic = monotonic
 
   @property
   def budget(self) -> BudgetGuard:
     return self._budget
 
   async def complete(self, request: LLMRequest) -> LLMResponse:
-    call = await self._open(request)
-    try:
-      response = await self._inner.complete(call.request)
-    except BaseException:
-      await self._close_incomplete(call, '')
-      raise
-    await _run_to_completion(self._finish_response(call, response))
-    return response
+    call_id = uuid4().hex
+    with bind_log_context(**_log_ids(request, call_id)):
+      call = await self._open(request, call_id)
+      try:
+        response = await self._inner.complete(call.request)
+      except BaseException as error:
+        await self._close_incomplete(call, '', error)
+        raise
+      await _run_to_completion(self._finish_response(call, response))
+      return response
 
   async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
-    call = await self._open(request)
+    call_id = uuid4().hex
+    ids = _log_ids(request, call_id)
+    with bind_log_context(**ids):
+      call = await self._open(request, call_id)
     received: list[str] = []
     settled = False
+    error: BaseException | None = None
     events = self._inner.stream(call.request)
     try:
       async for event in events:
@@ -150,8 +178,14 @@ class MeteredLLMClient:
           received.append(event.text)
         elif isinstance(event, StreamCompleted) and not settled:
           settled = True
-          await _run_to_completion(self._finish_response(call, event.response))
+          with bind_log_context(**ids):
+            await _run_to_completion(
+              self._finish_response(call, event.response)
+            )
         yield event
+    except BaseException as exc:
+      error = exc
+      raise
     finally:
       try:
         aclose = getattr(events, 'aclose', None)
@@ -159,9 +193,10 @@ class MeteredLLMClient:
           await aclose()
       finally:
         if not settled:
-          await self._close_incomplete(call, ''.join(received))
+          with bind_log_context(**ids):
+            await self._close_incomplete(call, ''.join(received), error)
 
-  async def _open(self, request: LLMRequest) -> _Call:
+  async def _open(self, request: LLMRequest, call_id: str) -> _Call:
     """Reserve the worst case and write the call's `pending` row."""
     missing = [k for k in _REQUIRED_METADATA if not request.metadata.get(k)]
     if missing:
@@ -184,6 +219,7 @@ class MeteredLLMClient:
     self._budget.reserve(estimate)
     metadata = forwarded.metadata
     pending = CostRecord(
+      call_id=call_id,
       debate_id=metadata['debate_id'],
       agent_id=metadata['agent_id'],
       round_number=int(metadata.get('round_number', '0')),
@@ -201,27 +237,40 @@ class MeteredLLMClient:
     except BaseException:
       self._budget.release(estimate)
       raise
-    return _Call(forwarded, price, pending)
+    log_llm_event(
+      'llm.call.started',
+      logging.DEBUG,
+      _event_fields(pending, estimate=estimate, max_tokens=max_tokens),
+    )
+    return _Call(forwarded, price, pending, self._monotonic())
 
   async def _finish_response(self, call: _Call, response: LLMResponse) -> None:
+    outcome = _Outcome(
+      'llm.call.completed',
+      logging.INFO,
+      {'finish_reason': response.finish_reason},
+    )
     if response.usage is None:
-      await self._finish(call, 'estimated', call.pending.usage)
+      await self._finish(call, 'estimated', call.pending.usage, outcome)
     else:
-      await self._finish(call, 'actual', response.usage)
+      await self._finish(call, 'actual', response.usage, outcome)
 
-  async def _close_incomplete(self, call: _Call, received: str) -> None:
+  async def _close_incomplete(
+    self, call: _Call, received: str, error: BaseException | None
+  ) -> None:
     """Record an interrupted call; never masks the original exception."""
     usage = TokenUsage(
       prompt_tokens=call.prompt_tokens,
       completion_tokens=self._count_output(call.model, received),
     )
+    outcome = _interrupted(error)
     try:
-      await _run_to_completion(self._finish(call, 'incomplete', usage))
-    except Exception as error:
+      await _run_to_completion(self._finish(call, 'incomplete', usage, outcome))
+    except Exception as write_error:
       logger.error(
         'Could not record interrupted LLM call %s: %s',
         call.pending.call_id,
-        type(error).__name__,
+        type(write_error).__name__,
       )
 
   def _count_output(self, model: str, text: str) -> int:
@@ -232,7 +281,11 @@ class MeteredLLMClient:
     )
 
   async def _finish(
-    self, call: _Call, status: AccountingStatus, usage: TokenUsage
+    self,
+    call: _Call,
+    status: AccountingStatus,
+    usage: TokenUsage,
+    outcome: '_Outcome',
   ) -> None:
     if status == 'estimated':
       cost = call.estimate_eur
@@ -245,9 +298,15 @@ class MeteredLLMClient:
         'usage': usage,
         'cost_eur': cost,
         'accounting_status': status,
+        'latency_ms': _elapsed_ms(call.started, self._monotonic()),
       }
     )
     await self._costs.save(record)
+    log_llm_event(
+      outcome.event,
+      outcome.level,
+      {**_event_fields(record, estimate=call.estimate_eur), **outcome.extra},
+    )
     if self._observer is not None:
       by_agent = await self._costs.totals_by_agent(record.debate_id)
       update = CostUpdate(
@@ -260,6 +319,86 @@ class MeteredLLMClient:
       result = self._observer(update)
       if inspect.isawaitable(result):
         await result
+
+
+@dataclass(frozen=True)
+class _Outcome:
+  """The `llm.call.*` event that closes a call."""
+
+  event: str
+  level: int
+  extra: dict[str, object] = field(default_factory=dict)
+
+
+def _interrupted(error: BaseException | None) -> _Outcome:
+  """Classify why a call ended without a completed response.
+
+  Only the error *type* (and an adapter's safe provider diagnostics) is
+  logged, never its message, which may echo request details.
+  """
+  if isinstance(error, asyncio.CancelledError):
+    return _Outcome('llm.call.cancelled', logging.INFO, {'reason': 'cancelled'})
+  if isinstance(error, GeneratorExit):
+    return _Outcome(
+      'llm.call.cancelled', logging.INFO, {'reason': 'closed_early'}
+    )
+  if error is None:
+    return _Outcome(
+      'llm.call.failed',
+      logging.WARNING,
+      {'error_type': 'stream_ended_without_completion'},
+    )
+  extra: dict[str, object] = {'error_type': type(error).__name__}
+  if isinstance(error, LLMError):
+    extra['provider_error'] = error.provider_error
+    extra['status_code'] = error.status_code
+  if isinstance(error, LLMTimeoutError | TimeoutError):
+    return _Outcome('llm.call.timeout', logging.WARNING, extra)
+  return _Outcome('llm.call.failed', logging.WARNING, extra)
+
+
+def _log_ids(request: LLMRequest, call_id: str) -> dict[str, str | None]:
+  """Correlation ids of one call (missing metadata is left unbound)."""
+  metadata = request.metadata
+  return {
+    'llm_call_id': call_id,
+    'debate_id': metadata.get('debate_id') or None,
+    'agent_id': metadata.get('agent_id') or None,
+    'intervention_id': metadata.get('intervention_id') or None,
+    'round_id': metadata.get('round_number') or None,
+  }
+
+
+def _event_fields(
+  record: CostRecord, *, estimate: Decimal, max_tokens: int | None = None
+) -> dict[str, object]:
+  """Diagnostic fields of a call; never any prompt or reply text."""
+  fields: dict[str, object] = {
+    'llm_call_id': record.call_id,
+    'model': record.model,
+    'provider': provider_of(record.model),
+    'purpose': record.purpose,
+    'agent_id': record.agent_id,
+    'debate_id': record.debate_id,
+    'round_number': record.round_number,
+    'intervention_id': record.intervention_id,
+    'prompt_tokens': record.usage.prompt_tokens,
+    'completion_tokens': record.usage.completion_tokens,
+    'estimated_cost_eur': format_eur(estimate),
+    'cost_eur': format_eur(record.cost_eur),
+    'latency_ms': record.latency_ms,
+    'attempts': 1,
+    'cache_hit': False,
+    'accounting_status': record.accounting_status,
+    'pricing_source': record.pricing_source,
+  }
+  if max_tokens is not None:
+    fields['max_tokens'] = max_tokens
+  return fields
+
+
+def _elapsed_ms(started: float, now: float) -> int:
+  return max(0, round((now - started) * 1000))
 
 
 async def _run_to_completion[T](coro: Coroutine[Any, Any, T]) -> T:

@@ -302,6 +302,30 @@ twice.
   `actual_eur` (confirmed), `estimated_eur` (`estimated` + `incomplete` +
   `pending`) and `has_incomplete`.
 - Legacy rows: flag `estimated` -> `estimated`, otherwise `actual`.
+- `latency_ms` (migration 19): wall time of the provider call, set when
+  the row is closed; `NULL` while pending and on older rows.
+
+### Attribution, role models and usage statistics
+
+Purposes (`agora.billing.attribution`): `intervention`,
+`claim_extraction`, `fact_check`, and (Phase 5, no callers yet)
+`coordination` and `summary`. System agent ids: `fact_checker`,
+`coordinator`, `summarizer`; every other `agent_id` is a participant.
+The metered client does not reject unknown values; the sets only tell
+system agents from participants in diagnostics.
+
+Role models: `resolve_role_model(role, debate_model, settings)`
+(`agora.llm.catalog`, roles `fact_check`, `coordinator`, `summary`)
+returns the profile of `AGORA_FACT_CHECK_MODEL`,
+`AGORA_COORDINATOR_MODEL` or `AGORA_SUMMARY_MODEL` when set, else of the
+debate's model, synthesized outside the catalog, so token budgets derive
+from the model that really runs.
+
+`SqliteCostRepository.usage_stats(debate_id)` aggregates the ledger per
+`(agent_id, purpose)`: calls, incomplete calls (`incomplete` +
+`pending`), prompt/completion tokens, exact EUR cost, mean latency (rows
+without latency ignored) and `system_agent`. Additive: `totals_by_agent`
+and the cost payloads are unchanged.
 
 ### Word limit
 
@@ -958,6 +982,7 @@ Phase 5:
 | # | Change |
 |---|--------|
 | 18 | `debate_trace_events(id AUTOINCREMENT, debate_id, ts, kind, round_number, intervention_id, agent_id, payload, created_at)`: FK cascade on debate, index `(debate_id, id)`; no existing table changes (see [Observability](#observability)) |
+| 19 | `cost_records.latency_ms INTEGER` (nullable; older rows keep `NULL`) |
 
 Debates stored before 18 have no trace events (`[]`).
 
@@ -1587,6 +1612,34 @@ values. Prompts, passages and interventions are never logged in full:
 `content_summary(text)` gives length and a 12-hex sha256, plus a
 redacted preview only with `AGORA_LOG_CONTENT=true`.
 
+### LLM call diagnostics
+
+`MeteredLLMClient` is the single choke point, so it logs every call
+(logger `agora.llm.calls`, `agora.observability.llm`). The ledger
+`call_id` is the `llm_call_id`; it is bound with `debate_id`,
+`agent_id`, `intervention_id` and `round_id` while the metered client
+works on the call (the whole `complete`; for `stream`, around the metered
+steps only, since an async generator cannot hold a context across its
+yields).
+
+| Event | Level | When |
+|-------|-------|------|
+| `llm.call.started` | DEBUG | Worst case reserved, `pending` row written |
+| `llm.call.completed` | INFO | Response received (`actual` / `estimated`), with `finish_reason` |
+| `llm.call.failed` | WARNING | Error: `error_type` (class name), adapter `provider_error` / `status_code`; never the message |
+| `llm.call.timeout` | WARNING | `LLMTimeoutError` / `TimeoutError` |
+| `llm.call.cancelled` | INFO | Task cancelled (`reason=cancelled`) or stream closed early (`closed_early`) |
+| `llm.cache.hit` | INFO | Answer served from a cache without a call (verification cache) |
+
+Fields: `llm_call_id`, `model`, `provider` (the LiteLLM `provider/`
+prefix, `unknown` without one), `purpose`, `agent_id`, `debate_id`,
+`round_number`, `intervention_id`, `prompt_tokens`,
+`completion_tokens`, `estimated_cost_eur` (worst case),
+`cost_eur`, `latency_ms`, `attempts` (always 1: the adapters do not
+retry; the fact-checker's truncation retry is a separate call and row),
+`cache_hit`, `accounting_status`, `pricing_source`. No prompt or reply
+text, no keys.
+
 ### Diagnostic trace
 
 `debate_trace_events` (migration 18) is an operational trace, separate
@@ -1633,6 +1686,8 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
 | `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature of speaker turns, every catalog model included (the fact-checker uses `0.0`). |
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
+| `AGORA_COORDINATOR_MODEL` | unset | Model of the LLM coordinator fallback (Phase 5); unset uses each debate's model. |
+| `AGORA_SUMMARY_MODEL` | unset | Model of the memory summarizer (Phase 5); unset uses each debate's model. |
 | `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included (a truncation retry too); exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |

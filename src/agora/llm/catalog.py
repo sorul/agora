@@ -24,12 +24,18 @@ backend does not offer is listed first with its catalog profile when it
 has one (the profile the runtime applies), else a synthesized profile
 with the pre-catalog limits, so existing setups keep working.
 
+System roles (fact-checker, coordinator, summarizer) run on the
+debate's model unless `AGORA_FACT_CHECK_MODEL`, `AGORA_COORDINATOR_MODEL`
+or `AGORA_SUMMARY_MODEL` overrides it; `resolve_role_model` returns the
+profile of either (synthesized outside the catalog), so token budgets
+derive from the model that really runs.
+
 Temperature: curated profiles leave it unset, so the client applies
 `AGORA_LLM_TEMPERATURE` (Gemini accepts it, reasoning or not).
 """
 
 from decimal import Decimal
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -41,15 +47,19 @@ __all__ = [
   'CURATED_PROFILES',
   'FAKE_PROFILE',
   'ModelProfile',
+  'ModelRole',
   'available_profiles',
   'default_profile',
   'find_available',
   'intervention_max_tokens',
   'profile_for',
+  'resolve_role_model',
   'synthesized_profile',
 ]
 
 PositiveInt = Annotated[int, Field(ge=1)]
+
+ModelRole = Literal['fact_check', 'coordinator', 'summary']
 
 # Limits before the catalog existed (and the `DebateConfig` bounds).
 _LEGACY_MIN_WORDS = 20
@@ -169,6 +179,23 @@ def profile_for(model_id: str) -> ModelProfile:
   backend no longer offers it.
   """
   return _KNOWN.get(model_id) or synthesized_profile(model_id)
+
+
+def resolve_role_model(
+  role: ModelRole, debate_model: str, settings: Settings
+) -> ModelProfile:
+  """Profile of the model a system role uses in a debate.
+
+  The role's setting when set, else `debate_model`; either way through
+  `profile_for`, so a model outside the catalog gets a synthesized
+  profile with the pre-catalog token budgets.
+  """
+  overrides: dict[ModelRole, str | None] = {
+    'fact_check': settings.fact_check_model,
+    'coordinator': settings.coordinator_model,
+    'summary': settings.summary_model,
+  }
+  return profile_for(overrides[role] or debate_model)
 
 
 def available_profiles(settings: Settings) -> tuple[ModelProfile, ...]:

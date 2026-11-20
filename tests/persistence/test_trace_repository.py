@@ -52,7 +52,7 @@ async def test_fresh_database_has_the_trace_table(tmp_path: Path) -> None:
   try:
     await apply_migrations(conn)
     assert 'debate_trace_events' in await table_names(conn)
-    assert await user_version(conn) == len(MIGRATIONS) == 18
+    assert await user_version(conn) == len(MIGRATIONS) >= 18
   finally:
     await conn.close()
 
@@ -70,7 +70,7 @@ async def test_v17_database_upgrades_keeping_its_debates(
 
     await apply_migrations(conn)
 
-    assert await user_version(conn) == 18
+    assert await user_version(conn) == len(MIGRATIONS)
     async with conn.execute('SELECT id FROM debates') as cursor:
       assert [r[0] for r in await cursor.fetchall()] == ['old']
     traces = SqliteTraceRepository(conn)

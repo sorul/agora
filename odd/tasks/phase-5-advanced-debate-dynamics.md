@@ -60,11 +60,12 @@ and persistence. 6. Diagnostic transparency.
   migration 18 for a separate diagnostic event table (operational
   trace, not the transcript) + fail-safe writer. Route: delegated
   (writer trigger: 2+ non-trivial files). Commit `9094cda`.
-- [ ] **T2 LLM diagnostics + role models** — `llm_call_id`, model,
+- [x] **T2 LLM diagnostics + role models** — `llm_call_id`, model,
   provider, tokens, estimated/actual cost, latency, timeouts,
   cancellations, retries, cache hits logged from the metered client;
   `AGORA_COORDINATOR_MODEL` / `AGORA_SUMMARY_MODEL` resolution; new
-  purposes `coordination` and `summary`. Route: delegated.
+  purposes `coordination` and `summary`. Route: delegated (writer
+  trigger: 2+ non-trivial files). Commit: see T2 evidence.
 - [ ] **T3 Direct challenges and reply requests** — structured mention
   intents (challenge, clarification, question, reply request) linked to
   target intervention ids; target validation; persisted challenges with
@@ -120,7 +121,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 ## Progress
 
 Branch created; mapping done (coordinator, memory, metered client,
-SQLite, logging, frontend). T1 done (`9094cda`). Next: T2.
+SQLite, logging, frontend). T1 done (`9094cda`). T2 done. Next: T3.
 
 ### T1 evidence
 
@@ -139,6 +140,34 @@ SQLite, logging, frontend). T1 done (`9094cda`). Next: T2.
   Integrated kinds: `speaker_selected`, `budget_paused`,
   `execution_failed`. RDD off: no native review.
 
+### T2 evidence
+
+- Test-first: new tests failed (ImportError / missing resolver /
+  missing cache-hit event) before the implementation, then passed.
+- `poetry run pytest -q tests`: 1210 passed, 2 skipped; ruff check /
+  format clean; mypy: no issues (253 files).
+- Known flake (pre-existing, reproduced on the base without T2 changes,
+  1 of 4 runs of `tests/api`): a WebSocket test occasionally hangs in
+  `tests/api/helpers.py::read_until` (seen in
+  `test_moderator_commands.py::test_a_matching_expected_status_is_accepted`);
+  reruns pass.
+- Design: the ledger `call_id` is the `llm_call_id` (generated before
+  `_open`, bound in contextvars for `complete`; around metered steps
+  only for `stream`). Events `llm.call.started/completed/failed/
+  timeout/cancelled` + `llm.cache.hit` (verification cache) on logger
+  `agora.llm.calls`; `attempts` is always 1 (adapters do not retry).
+  Migration 19 adds nullable `cost_records.latency_ms`: justified since
+  the T9 view needs latency per agent/purpose from SQLite, not logs.
+  `SqliteCostRepository.usage_stats` aggregates per (agent, purpose).
+  `resolve_role_model(role, debate_model, settings)` in the catalog;
+  `agora.billing.attribution` lists purposes and system agent ids (no
+  validation added: the metered client had no allowlist).
+- Pending: `orchestration/runner.py:926` still resolves the fact-check
+  profile inline (`profile_for(settings.fact_check_model or profile.id)`,
+  behaviourally identical); runner.py was outside T2's edit surface, so
+  the swap to `resolve_role_model('fact_check', ...)` is left for T4/T5.
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -150,4 +179,7 @@ AGORA_LOG_JSON_CONSOLE=false
 # true logs redacted previews of prompts/passages (length + hash otherwise)
 AGORA_LOG_CONTENT=false
 AGORA_LOG_QUEUE_SIZE=10000
+# Models of the system roles; unset uses each debate's model
+# AGORA_COORDINATOR_MODEL=gemini/gemini-flash-lite-latest
+# AGORA_SUMMARY_MODEL=gemini/gemini-flash-lite-latest
 ```

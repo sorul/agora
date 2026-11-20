@@ -47,6 +47,10 @@ class Settings(BaseSettings):
   fake_stream_delay_seconds: Annotated[float, Field(ge=0)] = 0.0
   # Model of the independent fact-checker; `None` uses `default_model`.
   fact_check_model: str | None = None
+  # Models of the system roles (Phase 5); `None` uses the debate's model.
+  # Resolved with `agora.llm.catalog.resolve_role_model`.
+  coordinator_model: str | None = None
+  summary_model: str | None = None
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0

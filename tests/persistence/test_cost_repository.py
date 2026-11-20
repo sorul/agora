@@ -135,3 +135,59 @@ def test_legacy_estimated_flag_maps_to_a_status() -> None:
   )
   assert make_record('pfn', '1').accounting_status == 'actual'
   assert make_record('pfn', '1', accounting_status='pending').estimated
+
+
+async def test_round_trips_latency(costs: SqliteCostRepository) -> None:
+  timed = make_record('pfn', '0.1', latency_ms=1234)
+  untimed = make_record('ufs', '0.2')
+
+  await costs.add(timed)
+  await costs.add(untimed)
+
+  assert await costs.list_for_debate('debate-1') == [timed, untimed]
+
+
+async def test_usage_stats_aggregate_per_agent_and_purpose(
+  costs: SqliteCostRepository,
+) -> None:
+  await costs.add(make_record('pfn', '0.1', latency_ms=100))
+  await costs.add(
+    make_record(
+      'pfn',
+      '0.2',
+      latency_ms=300,
+      usage=TokenUsage(prompt_tokens=5, completion_tokens=7),
+    )
+  )
+  await costs.add(
+    make_record(
+      'fact_checker',
+      '0.05',
+      purpose='fact_check',
+      accounting_status='incomplete',
+    )
+  )
+  await costs.add(
+    make_record('fact_checker', '0.01', purpose='claim_extraction')
+  )
+
+  stats = await costs.usage_stats('debate-1')
+
+  assert [(s.agent_id, s.purpose) for s in stats] == [
+    ('fact_checker', 'claim_extraction'),
+    ('fact_checker', 'fact_check'),
+    ('pfn', 'intervention'),
+  ]
+  extraction, check, speaker = stats
+  assert speaker.calls == 2
+  assert speaker.prompt_tokens == 15
+  assert speaker.completion_tokens == 27
+  assert speaker.cost_eur == Decimal('0.3')
+  assert speaker.avg_latency_ms == 200.0
+  assert speaker.incomplete_calls == 0
+  assert speaker.system_agent is False
+  assert check.system_agent is True
+  assert check.incomplete_calls == 1
+  assert check.avg_latency_ms is None
+  assert extraction.cost_eur == Decimal('0.01')
+  assert await costs.usage_stats('other') == []

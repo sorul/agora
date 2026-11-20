@@ -1,14 +1,18 @@
 from decimal import Decimal
 
+import pytest
+
 from agora.config import Settings
 from agora.llm.catalog import (
   CURATED_PROFILES,
   FAKE_PROFILE,
+  ModelRole,
   available_profiles,
   default_profile,
   find_available,
   intervention_max_tokens,
   profile_for,
+  resolve_role_model,
 )
 
 GEMINI_IDS = [
@@ -120,3 +124,50 @@ def test_fake_backend_with_a_curated_default_uses_the_curated_profile() -> None:
 def test_curated_profiles_leave_the_temperature_to_the_settings() -> None:
   # `None`: the client applies `AGORA_LLM_TEMPERATURE`.
   assert all(p.temperature is None for p in CURATED_PROFILES)
+
+
+def test_role_models_fall_back_to_the_debate_model() -> None:
+  config = settings()
+
+  for role in ('fact_check', 'coordinator', 'summary'):
+    resolved = resolve_role_model(role, 'gemini/gemini-flash-latest', config)
+    assert resolved == profile_for('gemini/gemini-flash-latest')
+
+
+def test_role_model_overrides_apply_per_role() -> None:
+  config = settings(
+    fact_check_model='gemini/gemini-pro-latest',
+    coordinator_model='gemini/gemini-flash-lite-latest',
+    summary_model='custom/summarizer',
+  )
+
+  def resolve(role: ModelRole) -> str:
+    return resolve_role_model(role, 'fake/debate', config).id
+
+  assert resolve('fact_check') == 'gemini/gemini-pro-latest'
+  assert resolve('coordinator') == 'gemini/gemini-flash-lite-latest'
+  assert resolve('summary') == 'custom/summarizer'
+
+
+def test_role_model_outside_the_catalog_is_synthesized() -> None:
+  config = settings(summary_model='custom/summarizer')
+
+  profile = resolve_role_model('summary', 'fake/debate', config)
+
+  assert profile.label == 'custom/summarizer'
+  assert profile.fact_check_extraction_tokens == (
+    FAKE_PROFILE.fact_check_extraction_tokens
+  )
+
+
+def test_role_model_settings_read_the_environment(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  monkeypatch.setenv('AGORA_COORDINATOR_MODEL', 'gemini/gemini-pro-latest')
+  monkeypatch.setenv('AGORA_SUMMARY_MODEL', 'gemini/gemini-flash-latest')
+
+  config = settings()
+
+  assert config.coordinator_model == 'gemini/gemini-pro-latest'
+  assert config.summary_model == 'gemini/gemini-flash-latest'
+  assert config.fact_check_model is None

@@ -77,6 +77,7 @@ from agora.llm.ports import (
   LLMResponse,
   ReasoningEffort,
 )
+from agora.observability.llm import log_llm_cache_hit
 from agora.personas.models import Participant
 from agora.shared.types import utc_now
 from agora.verification.errors import VerificationFailedError
@@ -643,6 +644,15 @@ class _Run:
     cached = await self._c._repo.get_cached(item.cache_key)
     if cached is None:
       return None
+    # A cache hit bypasses the metered client: log it so cache
+    # statistics exist next to the `llm.call.*` events.
+    log_llm_cache_hit(
+      'verification',
+      purpose=VERIFICATION_PURPOSE,
+      agent_id=FACT_CHECKER_AGENT_ID,
+      model=cached.model,
+      debate_id=self._debate_id,
+    )
     markers = {p.passage.chunk.chunk_id: p.marker for p in item.passages}
     evidence = tuple(
       e.model_copy(update={'marker': markers[e.chunk_id]})

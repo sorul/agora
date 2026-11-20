@@ -499,4 +499,9 @@ MIGRATIONS: tuple[str, ...] = (
   CREATE INDEX debate_trace_events_debate
     ON debate_trace_events (debate_id, id);
   """,
+  # 19: latency of each LLM call (ms), for the per-agent/per-purpose usage
+  # statistics. Nullable: pending rows and older rows have none.
+  """
+  ALTER TABLE cost_records ADD COLUMN latency_ms INTEGER;
+  """,
 )

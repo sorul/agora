@@ -9,6 +9,12 @@ from agora.observability.context import (
   bind_log_context,
   current_log_context,
 )
+from agora.observability.llm import (
+  LLM_LOGGER_NAME,
+  log_llm_cache_hit,
+  log_llm_event,
+  provider_of,
+)
 from agora.observability.logging_setup import (
   ConsoleFormatter,
   DroppingQueueHandler,
@@ -32,6 +38,7 @@ from agora.observability.trace import (
 
 __all__ = [
   'CORRELATION_KEYS',
+  'LLM_LOGGER_NAME',
   'REDACTED',
   'ConsoleFormatter',
   'DroppingQueueHandler',
@@ -45,6 +52,9 @@ __all__ = [
   'configure_logging',
   'content_summary',
   'current_log_context',
+  'log_llm_cache_hit',
+  'log_llm_event',
+  'provider_of',
   'redact',
   'redact_text',
   'shutdown_logging',
