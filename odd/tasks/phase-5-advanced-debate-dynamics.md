@@ -639,7 +639,7 @@ coordination 1 / 1885.
 ### Commits (`git log main..HEAD --oneline`)
 
 ```text
-<fix>   test(e2e): script every turn of the phase 5 scenario
+49e5432 test(e2e): script every turn of the phase 5 scenario
 17a9444 docs: record phase 5 close evidence
 6cd5a54 test(e2e): cover phase 5 dynamics end to end with FakeLLM
 a79e157 docs(odd): record phase 5 T9 evidence
@@ -666,7 +666,7 @@ b9f6ec8 feat(debate): add direct challenges and reply requests
 9094cda feat(observability): add structured json logging and debate trace
 ```
 
-The `<fix>` commit also carries this document's update. Branch diff before T10: 127 files, +17444 / −468.
+The `49e5432` commit also carries this document's update. Branch diff before T10: 127 files, +17444 / −468.
 `chore(release): close phase 4` (`2736fc2`) was the user's merge commit
 into `main`; its Phase 5 counterpart is the user's merge, so no marker
 commit is created here.
