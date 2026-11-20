@@ -180,6 +180,7 @@ from agora.debate.questions import (
   QUESTION_UNANSWERABLE,
   DirectedQuestion,
 )
+from agora.knowledge.cache import RetrievalCache
 from agora.llm.catalog import (
   ModelProfile,
   intervention_max_tokens,
@@ -992,6 +993,9 @@ class DebateRunner:
     documents = SqliteDocumentRepository(conn)
     profile = self._debate_profile(debate)
     checker = resolve_role_model('fact_check', profile.id, self._settings)
+    # Per run: repeated queries reuse one embedding and search; the
+    # corpus version invalidates it.
+    retrieval_cache = RetrievalCache()
     coordinator_model = resolve_role_model(
       'coordinator', profile.id, self._settings
     )
@@ -1030,6 +1034,7 @@ class DebateRunner:
       model_profile=profile,
       retrieval=self._retrieval,
       retrieval_logs=SqliteRetrievalLogRepository(conn),
+      retrieval_cache=retrieval_cache,
       documents=documents,
       # The same metered client: verification calls count towards the
       # budget and are recorded in the ledger like interventions.

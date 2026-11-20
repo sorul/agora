@@ -19,6 +19,14 @@ error) are logged and treated as "no evidence": the debate goes on and no
 other source is ever consulted. Each successful search is logged in
 `retrieval_logs` with a hash of the query, never its text.
 
+Every search (failed ones included) also emits the structured log event
+`rag.retrieval` and, with a `TraceRecorder`, a compact `retrieval` trace
+event: duration, passages returned, top / lowest returned score
+(rounded), the party filter and quota, document ids, whether the run's
+`RetrievalCache` answered it and, for an empty result, why
+(`no_index`, `no_documents`, `below_min_score`, `filtered_out`). Neither
+ever carries the query or any passage text.
+
 Each passage carries its document's temporal metadata (`SourceContext`),
 joined from SQLite by `document_id` with one `list_documents` query per
 turn (Qdrant payloads are never used for it). A missing row or a failed
@@ -28,10 +36,12 @@ lookup leaves the metadata unknown; the evidence itself is kept.
 import hashlib
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 
 from agora.debate.models import EvidenceStatus, Intervention
+from agora.knowledge.cache import RetrievalCache
 from agora.knowledge.metadata import source_context
 from agora.knowledge.models import (
   Citation,
@@ -42,6 +52,8 @@ from agora.knowledge.models import (
 )
 from agora.knowledge.ports import RetrievalLogRepository
 from agora.knowledge.retrieval import RetrievalReport, RetrievalService
+from agora.observability.context import bind_log_context
+from agora.observability.trace import TraceRecorder
 from agora.verification.ports import DocumentLookup
 
 logger = logging.getLogger(__name__)
@@ -50,6 +62,8 @@ RetrievalProvider = Callable[[], Awaitable[RetrievalService]]
 """Returns the retrieval service; may raise `KnowledgeUnavailableError`."""
 
 MAX_QUERY_CHARS = 1000
+EMPTY_NO_INDEX = 'no_index'
+DIAGNOSTIC_DOCUMENT_IDS = 20
 
 # `[F1]`, `[F1, F3]`, `[F1; F2]`; chained markers match one by one.
 _MARKER_GROUP = re.compile(r'\[\s*(F\d+(?:\s*[,;]\s*F\d+)*)\s*\]')
@@ -139,32 +153,132 @@ async def retrieve_evidence(
   logs: RetrievalLogRepository | None,
   documents: DocumentLookup | None = None,
   party_id: str | None = None,
+  cache: RetrievalCache | None = None,
+  trace: TraceRecorder | None = None,
 ) -> tuple[EvidencePassage, ...]:
   """Passages for this turn, with their document metadata when
   `documents` is given; empty on any retrieval failure. `party_id`
-  reserves a share of them for that party's documents."""
+  reserves a share of them for that party's documents; `cache` answers
+  repeated queries of the run (identical passages)."""
+  diagnostics = _Diagnostics(
+    debate_id, round_number, agent_id, party_id, query, trace
+  )
   if provider is None:
     logger.warning('Debate %s: no retrieval service configured', debate_id)
+    await diagnostics.emit(None, error='not_configured')
     return ()
   try:
     service = await provider()
-    # Every agent may consult every party's documents; the speaker's own
-    # party only gets a reserved share, never an exclusive filter.
-    if party_id is None:
-      report = await service.search(query)
-    else:
-      report = await service.search_for_party(query, party_id)
+    if party_id is not None and isinstance(service, RetrievalService):
+      diagnostics.quota = service.own_limit
+    report = await _search(service, query, party_id, cache)
   except Exception as error:
     logger.warning(
       'Debate %s: retrieval unavailable (%s); continuing without evidence',
       debate_id,
       type(error).__name__,
     )
+    await diagnostics.emit(None, error=type(error).__name__)
     return ()
+  await diagnostics.emit(report)
   evidence = number_passages(report.result.passages)
   if logs is not None:
     await _log(logs, report, query, debate_id, round_number, agent_id)
   return await attach_sources(evidence, documents, debate_id=debate_id)
+
+
+async def _search(
+  service: RetrievalService,
+  query: str,
+  party_id: str | None,
+  cache: RetrievalCache | None,
+) -> RetrievalReport:
+  # Every agent may consult every party's documents; the speaker's own
+  # party only gets a reserved share, never an exclusive filter. Only the
+  # real service is cached (it carries the corpus version).
+  if cache is None or not isinstance(service, RetrievalService):
+    if party_id is None:
+      return await service.search(query)
+    return await service.search_for_party(query, party_id)
+  if party_id is None:
+    return await cache.search(service, query)
+  return await cache.search_for_party(service, query, party_id)
+
+
+class _Diagnostics:
+  """`rag.retrieval` log and `retrieval` trace of one search."""
+
+  def __init__(
+    self,
+    debate_id: str,
+    round_number: int,
+    agent_id: str,
+    party_id: str | None,
+    query: str,
+    trace: TraceRecorder | None,
+  ) -> None:
+    self._debate_id = debate_id
+    self._round = round_number
+    self._agent_id = agent_id
+    self._party_id = party_id
+    self._query_length = len(query)
+    self._trace = trace
+    self._started = time.perf_counter()
+    self.quota = 0
+
+  async def emit(
+    self, report: RetrievalReport | None, *, error: str | None = None
+  ) -> None:
+    payload = self.payload(report, error=error)
+    with bind_log_context(round_id=self._round, agent_id=self._agent_id):
+      logger.info(
+        'Retrieval: %d passages (%s)',
+        payload['passages'],
+        payload['empty_reason'] or 'ok',
+        extra={
+          'event': 'rag.retrieval',
+          'debate_id': self._debate_id,
+          **payload,
+        },
+      )
+    if self._trace is not None:
+      await self._trace.record(
+        self._debate_id,
+        'retrieval',
+        round_number=self._round,
+        agent_id=self._agent_id,
+        payload=payload,
+      )
+
+  def payload(
+    self, report: RetrievalReport | None, *, error: str | None = None
+  ) -> dict[str, object]:
+    """Compact diagnostics: no query, no passage text."""
+    passages = () if report is None else report.result.passages
+    scores = [p.score for p in passages]
+    documents = list(dict.fromkeys(p.chunk.document_id for p in passages))
+    elapsed = (time.perf_counter() - self._started) * 1000
+    return {
+      # Wall time of the whole lookup (service, embedding, cache).
+      'duration_ms': round(elapsed, 1),
+      'query_length': self._query_length,
+      'passages': len(passages),
+      'candidates': 0 if report is None else report.candidate_count,
+      'top_score': _rounded(None if report is None else report.top_score),
+      'min_score': _rounded(min(scores, default=None)),
+      'party_filter': self._party_id,
+      'party_quota': self.quota,
+      'document_ids': documents[:DIAGNOSTIC_DOCUMENT_IDS],
+      'cache_hit': False if report is None else report.cache_hit,
+      'empty_reason': (
+        EMPTY_NO_INDEX if report is None else report.empty_reason
+      ),
+      'error': error,
+    }
+
+
+def _rounded(score: float | None) -> float | None:
+  return None if score is None else round(score, 3)
 
 
 async def attach_sources(

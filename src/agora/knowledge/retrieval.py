@@ -12,7 +12,12 @@ from agora.knowledge.models import (
   RetrievalResult,
   RetrievedPassage,
 )
-from agora.knowledge.ports import Embedder, VectorIndex
+from agora.knowledge.ports import Embedder, VectorIndex, VersionedIndex
+
+# Why a search returned no passage (see `RetrievalReport.empty_reason`).
+EMPTY_NO_DOCUMENTS = 'no_documents'
+EMPTY_BELOW_MIN_SCORE = 'below_min_score'
+EMPTY_FILTERED_OUT = 'filtered_out'
 
 
 class RetrievalReport(BaseModel):
@@ -20,6 +25,11 @@ class RetrievalReport(BaseModel):
 
   `top_score` is the best raw candidate score, even when it fell below
   `min_score`, so "insufficient evidence" can be told from "no corpus".
+  `empty_reason` says why no passage came back: `no_documents` (the
+  index matched nothing), `below_min_score` (every candidate scored too
+  low) or `filtered_out` (good candidates removed by deduplication or
+  the char budget); `None` when passages were returned or the query was
+  empty. `cache_hit` is set by `RetrievalCache`.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -28,6 +38,8 @@ class RetrievalReport(BaseModel):
   latency_ms: float
   top_score: float | None = None
   candidate_count: int = 0
+  empty_reason: str | None = None
+  cache_hit: bool = False
 
 
 class RetrievalService:
@@ -67,6 +79,30 @@ class RetrievalService:
     self._own_limit = _share_of(top_k, own_party_share)
     self._own_chars = _share_of(max_context_chars, own_party_share)
 
+  @property
+  def corpus_version(self) -> int:
+    """The index's write count (`VersionedIndex`); 0 when it has none."""
+    if isinstance(self._index, VersionedIndex):
+      return self._index.version
+    return 0
+
+  @property
+  def min_score(self) -> float:
+    return self._min_score
+
+  @property
+  def top_k(self) -> int:
+    return self._top_k
+
+  @property
+  def own_limit(self) -> int:
+    """Slots reserved for the speaking party (0: plain global search)."""
+    return self._own_limit
+
+  def embed_query(self, query: str) -> list[float]:
+    """The query vector (blocking); `RetrievalCache` reuses it."""
+    return self._embedder.embed_query(query)
+
   def embed_passages(self, texts: Sequence[str]) -> list[list[float]]:
     """Embed texts as passages with this service's local embedder
     (blocking; used by the repetition check of debate runs)."""
@@ -88,47 +124,68 @@ class RetrievalService:
     *,
     filters: RetrievalFilters | None = None,
     limit: int | None = None,
+    vector: Sequence[float] | None = None,
   ) -> RetrievalReport:
-    """Like `retrieve`, with latency and score diagnostics."""
+    """Like `retrieve`, with latency and score diagnostics. `vector` is
+    `query`'s embedding when the caller already has it."""
     if not query.strip():
       return RetrievalReport(result=RetrievalResult(), latency_ms=0.0)
     started = time.perf_counter()
     candidates = await asyncio.to_thread(
-      self._search_sync, query, filters, limit or self._top_k
+      self._search_sync, query, filters, limit or self._top_k, vector
     )
     passages = self._select(_by_score(candidates))
+    top = max((c.score for c in candidates), default=None)
     return RetrievalReport(
       result=RetrievalResult(passages=passages),
       latency_ms=(time.perf_counter() - started) * 1000,
-      top_score=max((c.score for c in candidates), default=None),
+      top_score=top,
       candidate_count=len(candidates),
+      empty_reason=self._empty_reason(passages, top),
     )
 
   async def search_for_party(
-    self, query: str, party_id: str
+    self,
+    query: str,
+    party_id: str,
+    *,
+    vector: Sequence[float] | None = None,
   ) -> RetrievalReport:
     """Up to the own-party share from `party_id`'s documents first, then
     the global ranking; deduplicated, at most `top_k`, within the char
     budget. A party without documents simply gets the global result."""
     if self._own_limit == 0:
-      return await self.search(query)
+      return await self.search(query, vector=vector)
     if not query.strip():
       return RetrievalReport(result=RetrievalResult(), latency_ms=0.0)
     started = time.perf_counter()
     # One embedding, both searches in the same worker thread.
     own, overall = await asyncio.to_thread(
-      self._search_party_sync, query, party_id
+      self._search_party_sync, query, party_id, vector
     )
     passages = self._select(
       self._own_part(own), _by_score(overall), cap=self._top_k
     )
     unique = {c.chunk.chunk_id: c.score for c in (*own, *overall)}
+    top = max(unique.values(), default=None)
     return RetrievalReport(
       result=RetrievalResult(passages=passages),
       latency_ms=(time.perf_counter() - started) * 1000,
-      top_score=max(unique.values(), default=None),
+      top_score=top,
       candidate_count=len(unique),
+      empty_reason=self._empty_reason(passages, top),
     )
+
+  def _empty_reason(
+    self, passages: Sequence[RetrievedPassage], top: float | None
+  ) -> str | None:
+    if passages:
+      return None
+    if top is None:
+      return EMPTY_NO_DOCUMENTS
+    if top < self._min_score:
+      return EMPTY_BELOW_MIN_SCORE
+    return EMPTY_FILTERED_OUT
 
   def _own_part(
     self, own: Iterable[RetrievedPassage]
@@ -148,9 +205,10 @@ class RetrievalService:
     return chosen
 
   def _search_party_sync(
-    self, query: str, party_id: str
+    self, query: str, party_id: str, vector: Sequence[float] | None
   ) -> tuple[list[RetrievedPassage], list[RetrievedPassage]]:
-    vector = self._embedder.embed_query(query)
+    if vector is None:
+      vector = self._embedder.embed_query(query)
     own = self._index.search(
       vector,
       limit=self._own_limit,
@@ -160,9 +218,14 @@ class RetrievalService:
     return own, overall
 
   def _search_sync(
-    self, query: str, filters: RetrievalFilters | None, limit: int
+    self,
+    query: str,
+    filters: RetrievalFilters | None,
+    limit: int,
+    vector: Sequence[float] | None,
   ) -> list[RetrievedPassage]:
-    vector = self._embedder.embed_query(query)
+    if vector is None:
+      vector = self._embedder.embed_query(query)
     return self._index.search(vector, limit=limit, filters=filters)
 
   def _select(

@@ -120,6 +120,7 @@ from agora.debate.repetition import (
   REPEATED_ANSWERED_REASON,
   RepetitionFlag,
 )
+from agora.knowledge.cache import RetrievalCache
 from agora.knowledge.ports import RetrievalLogRepository
 from agora.llm.catalog import (
   FAKE_PROFILE,
@@ -284,6 +285,8 @@ class DebateContext:
   model_profile: ModelProfile = FAKE_PROFILE
   retrieval: RetrievalProvider | None = None
   retrieval_logs: RetrievalLogRepository | None = None
+  # Repeated queries of this run (identical passages, one search).
+  retrieval_cache: RetrievalCache | None = None
   documents: DocumentLookup | None = None
   fact_check: RoundFactCheckStage | None = None
   # The guard behind `llm`, so `set_budget` can change the live limit.
@@ -943,6 +946,8 @@ async def _prepare_turn(
       logs=ctx.retrieval_logs,
       documents=ctx.documents,
       party_id=speaker.party.id,
+      cache=ctx.retrieval_cache,
+      trace=ctx.trace,
     )
     messages = build_documentary_messages(
       question=memory.topic,
