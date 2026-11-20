@@ -111,9 +111,10 @@ and persistence. 6. Diagnostic transparency.
   warnings) + backing endpoint. Route: delegated (writer trigger: 2+
   non-trivial files). Commits `f91a62a` (diagnostics endpoint +
   repetition flags on interventions), `f233b05` (frontend).
-- [ ] **T10 E2E FakeLLM scenarios, regression, docs, close** — full
+- [x] **T10 E2E FakeLLM scenarios, regression, docs, close** — full
   backend + frontend suites, architecture.md, final report.
-  Route: delegated.
+  Route: delegated (preparation trigger: e2e scenarios over many
+  modules). Commits: see [Close](#close).
 
 ## Acceptance criteria
 
@@ -136,7 +137,7 @@ Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
 T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). T8 done (`14aee47`, `42ee338`).
-T9 done (`f91a62a`, `f233b05`). Next: T10.
+T9 done (`f91a62a`, `f233b05`). T10 done. Phase 5 is closed.
 
 ### T1 evidence
 
@@ -440,7 +441,224 @@ T9 done (`f91a62a`, `f233b05`). Next: T10.
   build clean.
 - RDD off: no native review.
 
+### T10 evidence
+
+- Gaps closed with tests (no source change was needed; no bug found):
+  `tests/orchestration/test_phase5_e2e.py` — circular exchange on a full
+  run (detector → `circular_exchange` flag persisted and traced → the
+  coordinator state after the flagged turn caps the pair; an injected
+  A↔B challenge no longer wins `pending_reply`, a C→B one does);
+  `_replay` rebuilds the circular pair after a mid-round pause/resume
+  and the flagged-party mark after a between-rounds pause, both with
+  the same runner and after a restart (new runner + recovery). Mutation
+  check: disabling the repetition block in `_replay` fails all three
+  replay tests.
+- `tests/integration/test_phase5_dynamics.py`: full documentary
+  scenario over the real app (REST + WS), historical compatibility
+  (DB downgraded to v17, schema equal to a fresh v17, checkpoints
+  stripped of Phase 5 coordinator fields, upgrade, identical REST
+  history, resume to `finished`), litellm adapter guard (autouse in
+  both files: constructing or calling `LiteLLMClient` fails).
+- Test-first: not applicable as RED/GREEN (tests over existing
+  behaviour); they passed once the scenario scripts were right. Probes
+  fixed test setup only (budget too low for the priced fake, re-upload
+  of programmes).
+- Finding: trace kinds `moderator_command` and `topic_changed` are
+  declared but never written (already stated in the docs' «Written
+  today»); recorded as a known limitation, not fixed.
+- Docs: architecture.md title, Phase 5 overview table, module map,
+  attribution purposes, «Data stored before 18–23», known limitations,
+  `.env.example` note, deferred table (Phase 6 only).
+- RDD off: no native review.
+
+## Close
+
+Phase 5 is closed. Phase 6 requires explicit authorization. Push, PR
+and merge remain the user's decisions.
+
+### Implemented capabilities
+
+| Capability | Summary |
+|------------|---------|
+| Observability | JSON logs (queue, rotation, redaction, correlation ids), per-call LLM diagnostics, `debate_trace_events` |
+| Direct challenges | `challenge` / `question` / `clarification` / `reply_request` from `@ACRONYM` mentions, target validation, resolution, expiry, drop on topic change |
+| Hybrid coordinator | Deterministic chain first; the model only breaks real balance ties with a value signal |
+| Hybrid memory | Last N turns in full + incremental structured summary with references and epistemic categories |
+| Parallel openings | Round-1 openings stream concurrently under an aggregate budget hold, persisted in configured order |
+| Anti-repetition | Exact / near duplicate / circular exchange / repeated challenge flags, no LLM call |
+| Token optimization | Retrieval cache, claim-extraction cache, bounded contexts |
+| Diagnostics | `GET /api/debates/{id}/diagnostics`, `repetition_flags` on interventions, frontend panel |
+
+### Architecture changes
+
+New modules: `agora.observability`, `billing.attribution`,
+`debate.challenges` / `summaries` / `repetition`, `knowledge.cache`,
+`llm.fake_coordinator` / `fake_summary`, `orchestration.challenges` /
+`hybrid_coordinator` / `memory_keeper` / `summary` /
+`parallel_openings` / `repetition`, `coordinator.ambiguity`, four SQLite
+repositories (challenge, memory summary, repetition flag, trace).
+`graph.speak` split into prepare / stream / persist. REST, WS and the
+graph state are additive only.
+
+### Hybrid coordinator behaviour
+
+Rule chain `moderator_priority`, `pending_reply` (challenge-driven),
+`reply_request`, `opening`, `balance`. When balance chooses and ≥ 2
+guarded candidates tie on turns with a value signal
+(`answered_challenge`, `open_contradiction`, `topic_changed`,
+`repetition`), the coordinator model gets strict JSON validated against
+the candidates; reason `balance_llm` + note. Rejected / failed /
+skipped (`disabled`, `call_cap`, timeout) keeps the balance choice.
+Max `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` per round.
+
+### Memory design and token savings
+
+Older turns beyond `memory_recent_interventions` are summarized every
+`AGORA_MEMORY_SUMMARY_BATCH` turns into a versioned, validated summary
+(no invented ids or citations, never evidence), bounded by
+`AGORA_MEMORY_SUMMARY_MAX_CHARS`; a rejected version falls back to
+bounded excerpts. On the e2e fixture (4 parties, 10 turns, recent
+window 2) the summaries replace the full older transcript in later
+turn prompts; T8 measured the remaining savings mostly in skipped
+calls/embeddings (intervention prompts 55176 → 54960 chars on the
+2-party fixture).
+
+### Parallel execution design
+
+Shared prepared snapshot per opener, `BudgetGuard.reserve_batch` (all
+or nothing), semaphore `AGORA_MAX_PARALLEL_LLM_CALLS`, isolated streams
+by intervention id, ordered persistence under `write_lock` (also every
+cost statement), one batch per run, pause/stop cancels every call.
+
+### Anti-repetition
+
+Lexical (normalized exact, word 3-gram Jaccard) + local embedding
+cosine (documentary debates only); exemptions for new evidence,
+clarifications and meaningful change. Flags never alter text: they
+deprioritize the party in balance, cap a circular pair for the round,
+drop a repeated challenge, add a Spanish prompt note.
+
+### Observability architecture
+
+Logs: `agora.*` loggers → queue → rotated JSON file (+ optional JSON
+console), redacted, contextvar ids (debate, round, agent, intervention,
+`llm_call_id`). Trace: fail-safe `TraceRecorder` on its own connection
+(one commit per event; errors logged and dropped). Read side:
+`load_diagnostics` (usage from the ledger, cache counters, latest 50
+decisions and warnings).
+
+### Migrations 18–23
+
+| # | Change |
+|---|--------|
+| 18 | `debate_trace_events` |
+| 19 | `cost_records.latency_ms` |
+| 20 | `challenges` |
+| 21 | `memory_summaries` |
+| 22 | `repetition_flags` |
+| 23 | `claim_extraction_cache` |
+
+All additive; pre-Phase-5 data and checkpoints stay readable (covered
+end to end).
+
+### Test and integration results (close, after `6cd5a54`)
+
+| Check | Result |
+|-------|--------|
+| `timeout 900 poetry run pytest -q tests -o faulthandler_timeout=60` | 1418 passed, 2 skipped (126 s); WebSocket flake did not occur |
+| `poetry run ruff check .` / `ruff format --check .` | clean (309 files formatted) |
+| `poetry run mypy` | no issues (295 files) |
+| `npm test` | 365 passed (20 files) |
+| `npm run typecheck` / `lint` / `build` | clean / clean / built |
+
+Phase 5 grew the backend suite from 1189 (T1 baseline) to 1418 and the
+frontend from 349 (T6) to 365.
+
+### Performance and cost measurements (FakeLLM)
+
+E2E fixture (4 parties, 2 rounds × 6, documentary, recent window 2,
+summary batch 2, `AGORA_FAKE_PRICE_USD_PER_1K_TOKENS=0.005`):
+
+| Purpose (agent) | Calls | Prompt tok | Completion tok | Cost EUR |
+|-----------------|-------|-----------|----------------|----------|
+| intervention (parties) | 10 | 11555 | 320 | 0.054625 |
+| summary (summarizer) | 4 | 1439 | 464 | 0.0087538 |
+| claim_extraction (fact_checker) | 2 | 862 | 180 | 0.0047932 |
+| fact_check (fact_checker) | 1 | 649 | 16 | 0.003059 |
+| coordination (coordinator) | 1 | 246 | 12 | 0.0011868 |
+| total | 18 | 14751 | 992 | 0.0724178 |
+
+System roles cost ≈ 25 % of the total on this fixture (summary 12 %,
+fact-check 11 %, coordination 1.6 %). Retrieval: 10 searches, 0 cache
+hits; verification: 2 attempts, 0 cache hits (fresh fixture). T8 prompt
+sizes (2-party fixture): intervention 9 calls / 54960 chars,
+claim_extraction 3 / 8939, fact_check 3 / 10098, summary 1 / 3368,
+coordination 1 / 1885.
+
+### Known limitations
+
+- A failed parallel opener leaves a sequence gap.
+- Retrieval logs of the other openers stay when a batch falls back
+  (duplicates once they really open).
+- Challenge expiry rarely happens naturally in short debates (leftovers
+  expire at finish).
+- Diagnostics reason codes are English machine reasons.
+- Retrieval-cache hit rate in ordinary turns is low.
+- Trace kinds `moderator_command` / `topic_changed` are declared but
+  never written.
+- The circular pair cap is often pre-empted by the repeated-challenge
+  drop.
+- Simulation debates use lexical repetition signals only.
+- A resumed round counts hybrid-coordinator calls from zero.
+- Verification prompts do not share passages across claims (T8, not
+  done).
+- Real-model summary quality is unmeasured (FakeLLM only).
+
+### Commits (`git log main..HEAD --oneline`)
+
+```text
+6cd5a54 test(e2e): cover phase 5 dynamics end to end with FakeLLM
+a79e157 docs(odd): record phase 5 T9 evidence
+f233b05 feat(frontend): show direct challenges, pending replies, repetition badges and moderator diagnostics
+f91a62a feat(api): add debate diagnostics endpoint and repetition flags on interventions
+85c468e docs(odd): record phase 5 T8 evidence
+42ee338 perf(verification): cache claim extraction and add verification and usage diagnostics
+14aee47 perf(knowledge): cache retrieval per debate and log RAG diagnostics
+ae15485 docs(odd): record phase 5 T7 evidence
+58b03b8 feat(orchestration): detect repetition and circular exchanges
+b39c3cd fix(coordinator): drop party_reaction as a standalone ambiguity signal
+71dee11 docs(odd): record phase 5 T6 evidence
+591b582 feat(orchestration): stream round-1 openings in parallel
+2c34ea0 docs(odd): record phase 5 T5 evidence
+5fad0c3 feat(memory): add incremental structured summaries of older turns
+7d1da21 docs(odd): record phase 5 T4 evidence
+1675569 feat(coordinator): break real balance ties with a hybrid LLM coordinator
+83fa246 fix(challenges): expire pending challenges when the debate finishes
+23eeef9 docs(odd): record phase 5 T3 evidence
+b9f6ec8 feat(debate): add direct challenges and reply requests
+18feae8 docs(odd): record phase 5 T2 evidence
+1cc4f29 feat(observability): add llm call diagnostics and role models
+029ba7d docs(odd): record phase 5 T1 evidence
+9094cda feat(observability): add structured json logging and debate trace
+```
+
+Plus `docs: record phase 5 close evidence` (this document and
+architecture.md). Branch diff before T10: 127 files, +17444 / −468.
+`chore(release): close phase 4` (`2736fc2`) was the user's merge commit
+into `main`; its Phase 5 counterpart is the user's merge, so no marker
+commit is created here.
+
+### Pending Phase 6 work
+
+Not started. Its scope is not defined in the repository; it requires
+explicit authorization.
+
 ## Manual `.env.example` additions
+
+All 21 `AGORA_*` settings added in Phase 5, checked against
+`src/agora/config.py` (`git diff main..HEAD`); defaults shown (the
+commented ones are unset by default). `.env.example` is user-owned:
+append manually.
 
 ```dotenv
 # Structured logs (JSON lines, rotated). Default dir: <AGORA_DATA_DIR>/logs

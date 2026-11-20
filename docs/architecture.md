@@ -1,4 +1,4 @@
-# Agora architecture (Phase 4.2)
+# Agora architecture (Phase 5)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -97,6 +97,34 @@ turns and the verifier's JSON:
 | `GET /api/models`, `config.model`, Spanish 422 messages | [HTTP API](#http-api) |
 | `AGORA_RETRIEVAL_OWN_PARTY_SHARE`, catalog per backend | [Settings](#settings) |
 
+Phase 5 makes debates more natural and efficient while keeping human
+moderation, documentary grounding and verification first. Every new
+decision stays deterministic first; an LLM is asked only where a
+semantic choice adds value, through `MeteredLLMClient` and the budget
+guard, and any failure falls back to the deterministic path:
+
+| Feature | Where to read |
+|---------|---------------|
+| Structured JSON logs, correlation ids, diagnostic trace table | [Observability](#observability), [Diagnostic trace](#diagnostic-trace) |
+| Per-call LLM diagnostics, role models, usage per agent and purpose | [LLM call diagnostics](#llm-call-diagnostics), [Attribution, role models and usage statistics](#attribution-role-models-and-usage-statistics) |
+| Direct challenges, questions, clarifications and reply requests between parties | [Direct challenges](#direct-challenges) |
+| Hybrid coordinator: the model breaks real balance ties only | [Hybrid coordinator](#hybrid-coordinator) |
+| Hybrid memory: last N turns in full plus an incremental structured summary | [Hybrid memory](#hybrid-memory) |
+| Parallel round-1 openings with an aggregate budget hold | [Parallel openings](#parallel-openings) |
+| Repetition and circular-exchange detection (no LLM call) | [Repetition and circularity](#repetition-and-circularity) |
+| Retrieval cache, claim-extraction cache, bounded contexts | [Token and cost optimizations](#token-and-cost-optimizations), [RAG and verification diagnostics](#rag-and-verification-diagnostics) |
+| `GET /api/debates/{id}/diagnostics`, `repetition_flags` on interventions | [Moderator diagnostics](#moderator-diagnostics) |
+| Challenge chips, pending replies, repetition badges, diagnostics panel | [Direct challenges, repetition and diagnostics (Phase 5)](#direct-challenges-repetition-and-diagnostics-phase-5) |
+| Migrations 18–23; pre-Phase-5 data and checkpoints stay readable | [Migrations](#migrations) |
+| New `AGORA_*` settings | [Settings](#settings) |
+
+End-to-end coverage: `tests/integration/test_phase5_dynamics.py` (one
+documentary debate through every feature, the diagnostics/ledger
+agreement, a migration-17 database upgraded and resumed) and
+`tests/orchestration/test_phase5_e2e.py` (circular exchange on a full
+run, repetition state rebuilt on resume and restart, moderator controls
+over the Phase 5 features).
+
 ## Quick path
 
 | Goal | Command |
@@ -138,15 +166,15 @@ The backend uses a screaming layout: top-level packages name features.
 
 | Package | Role | Kind |
 |---------|------|------|
-| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`), directed-question states (`questions`), direct challenges (`challenges`), `UnitOfWork`, `DirectedQuestionRepository` and `ChallengeRepository` ports | Domain + port |
+| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`), directed-question states (`questions`), direct challenges (`challenges`), memory summary schema (`summaries`), repetition flags (`repetition`), `UnitOfWork`, `DirectedQuestionRepository`, `ChallengeRepository`, `MemorySummaryRepository` and `RepetitionFlagRepository` ports | Domain + port |
 | `agora.personas` | `Party` (with `color`), `Spokesperson`, `Participant`; the single real catalog + idempotent seeding | Domain |
-| `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
-| `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
-| `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator, `@ACRONYM` mention parsing and intent classification | Application |
-| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`, `memory_keeper`, `summary`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), startup recovery (`recovery`) | Application |
-| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge repositories | Adapter |
-| `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
-| `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
+| `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard` (with batch holds), `MeteredLLMClient`, purposes and system agents (`attribution`), LiteLLM price adapter | Domain + application |
+| `agora.llm` | `LLMClient` port, `FakeLLM` (with deterministic coordinator, summary and fact-check responders), LiteLLM adapter, model catalog and role models, composition factory | Port + adapters |
+| `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator, `@ACRONYM` mention parsing and intent classification, ambiguity detection for the hybrid coordinator (`ambiguity`) | Application |
+| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`, `memory_keeper`, `summary`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), hybrid coordinator call (`hybrid_coordinator`), parallel openings (`parallel_openings`), repetition detection (`repetition`), startup recovery (`recovery`) | Application |
+| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge/memory-summary/repetition-flag/trace repositories | Adapter |
+| `agora.api` | FastAPI factory + lifespan, REST routes (diagnostics included), WebSocket route, schemas, read models (`queries`) | Inbound adapter |
+| `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, per-run retrieval cache (`cache`), source policy, `KnowledgeRuntime` | Domain + application + adapters |
 | `agora.verification` | Claims, verdicts, round verifications; repository and document-lookup ports; `FactChecker` service, Spanish prompts, JSON schemas, `round_report` serializer | Domain + port + application |
 | `agora.observability` | Structured JSON logging (queue, rotation, redaction, correlation ids) and the fail-safe diagnostic `TraceRecorder` / `TraceEvent` | Infrastructure |
 | `agora.config` | `Settings` (pydantic-settings, `AGORA_*`) | Composition |
@@ -308,8 +336,8 @@ twice.
 ### Attribution, role models and usage statistics
 
 Purposes (`agora.billing.attribution`): `intervention`,
-`claim_extraction`, `fact_check`, and (Phase 5, no callers yet)
-`coordination` and `summary`. System agent ids: `fact_checker`,
+`claim_extraction`, `fact_check`, `coordination` (hybrid coordinator)
+and `summary` (memory summarizer). System agent ids: `fact_checker`,
 `coordinator`, `summarizer`; every other `agent_id` is a participant.
 The metered client does not reject unknown values; the sets only tell
 system agents from participants in diagnostics.
@@ -1319,8 +1347,19 @@ Phase 5:
 | 22 | `repetition_flags(id, debate_id, intervention_id, speaker_id, kind, ngram_score, embedding_score, compared_intervention_id, counterpart_id, challenge_id, after_topic_change, reason, created_at)`: CHECK on `kind`, FK cascade on debate and flagged turn, index `(debate_id, intervention_id)`; no backfill (see [Repetition and circularity](#repetition-and-circularity)) |
 | 23 | `claim_extraction_cache(cache_key PK, output, model, created_at)`: parsed claim-extraction replies by prompt hash (see [Token and cost optimizations](#token-and-cost-optimizations)) |
 
-Debates stored before 18 have no trace events (`[]`); before 20, no
-challenges (`[]`).
+| Data stored before 18–23 | Reads as |
+|--------------------------|----------|
+| Debates | No trace events (`[]`): diagnostics show usage from the ledger, no decisions and no warnings |
+| Cost rows | `latency_ms` `null` (`avg_latency_ms` ignores them) |
+| Challenges | None (`GET …/challenges` returns `[]`); mentions are never backfilled |
+| Memory | No summary: older turns fall back to bounded transcript excerpts until a summary is made |
+| Interventions | `repetition_flags` `[]`; turns are never re-checked |
+| LangGraph checkpoints | Valid: the graph state keys did not change, the coordinator is rebuilt by `initialize` from storage on resume, and every Phase 5 coordinator field has a default |
+
+Covered end to end: a database downgraded to migration 17 (schema
+compared with a fresh v17 one) and checkpoints stripped of the Phase 5
+coordinator fields upgrade, read back identically over REST and resume
+(`tests/integration/test_phase5_dynamics.py`).
 
 ## Knowledge (local RAG)
 
@@ -2404,6 +2443,16 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Previous turn in the query | The retrieval query still includes the previous speaker's turn, so the global block leans towards that speaker's party; the reserved share only guarantees a floor for the current one. |
 | Own char share skips | An own passage that would exceed the own share of the character budget is skipped (never truncated) after the first one, even if the whole budget had room. |
 | Party attribution | Relies on the explicit `party_id` given at upload; unattributed documents never prove a party position. |
+| Sequence gaps on failed openers | A parallel opener whose call fails leaves a gap in the intervention sequences (it opens later with a new one). |
+| Retrieval logs on batch fallback | When a parallel batch falls back to the sequential path, the other openers' retrieval logs from the shared preparation stay, so they appear twice once those parties really open. |
+| Challenge expiry is rare | Pending challenges expire after `AGORA_CHALLENGE_EXPIRY_ROUNDS` started rounds; in short debates most leftovers expire only when the debate finishes. |
+| English reason codes | Diagnostics show machine reasons (`llm_skipped:call_cap`, `repeated_answered`, repetition reasons such as `exact repeat of its intervention #3`) in English; the panel's labels are Spanish. |
+| Low retrieval-cache hit rate | Each turn's query includes the latest intervention, so ordinary turns rarely hit; the gains are one embedding per text across party quotas and filtered/global claim searches. |
+| Trace kinds not written | `moderator_command` and `topic_changed` are declared trace kinds but nothing writes them yet; commands live in `moderator_commands`, topic changes in the transcript. |
+| Circular cap is often pre-empted | A circular exchange usually also repeats an answered challenge, which is dropped at once; the round-wide pair cap then matters only for challenges created later in the round. |
+| Repetition semantics in simulation | Only documentary debates embed turns (local model already loaded); simulation debates use the lexical signals only, so paraphrases there are missed. |
+| Hybrid coordinator scope | The model is asked only on a balance tie with a value signal, at most `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` times per round; a resumed round counts its calls from zero. |
+| Memory is not evidence | Summaries keep intervention references and epistemic categories, but a real model may still summarize poorly; a rejected version falls back to excerpts and the batch is not retried until more turns accumulate. |
 
 ### `.env.example`
 
@@ -2414,13 +2463,17 @@ It does not list the Phase 2 knowledge settings yet; the README gives
 the lines to append
 (the defaults apply without them). Since Phase 4.1 it lists
 `AGORA_MAX_BUDGET_EUR=100` (`Decimal` > 0, the cap for `set_budget`).
+The Phase 5 settings are not in it yet (the file is user-owned); the
+lines to append are in `odd/tasks/phase-5-advanced-debate-dynamics.md`
+(«Manual `.env.example` additions»), and the defaults apply without
+them.
 
 ## Deferred on purpose
 
 | Item | Phase |
 |------|-------|
 | OCR for scanned PDFs | Later |
-| LLM coordinator fallback and the rest of Phase 5 (needs explicit authorization) | 5 |
+| Phase 6 (scope not defined yet; not started; needs explicit authorization) | 6 |
 | Semantic checking of the visible correction wording | Later |
 | Debate history browser | Later |
 | Web search (wired only when enabled, so a disabled debate has no code path to the web) | Later |
