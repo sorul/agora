@@ -4,8 +4,9 @@ migration 20).
 Every write is no-commit: `insert` and `resolve` run inside the
 transaction of the turn the challenge comes from or that resolves it,
 `expire` inside the round start's, `drop_pending` inside the topic
-change's. Writes return the rows they changed, read by the same
-statement (`RETURNING`).
+change's, and `expire_on_finish` inside the debate's `finished` status
+change (see `SqliteDebateRepository.update_status`). Writes return the
+rows they changed, read by the same statement (`RETURNING`).
 """
 
 from collections.abc import Sequence
@@ -20,7 +21,11 @@ from agora.debate.challenges import (
   ChallengeKind,
   ChallengeStatus,
 )
+from agora.debate.models import DebateStatus
 from agora.shared.types import utc_now
+
+# Reason of the challenges still pending when their debate finishes.
+FINISHED_REASON = 'debate_finished'
 
 _COLUMNS = (
   'id, debate_id, source_intervention_id, source_agent_id,'
@@ -28,6 +33,31 @@ _COLUMNS = (
   ' resolved_by_intervention_id, resolved_round, reason, created_at,'
   ' resolved_at'
 )
+
+
+async def expire_on_finish(
+  conn: aiosqlite.Connection, debate_id: str, status: DebateStatus
+) -> list[Challenge]:
+  """Expire, without committing, the debate's pending challenges when
+  `status` is `finished` (reason `debate_finished`, resolved in the
+  debate's last round); none otherwise."""
+  if status is not DebateStatus.FINISHED:
+    return []
+  async with conn.execute(
+    'UPDATE challenges SET status = ?, reason = ?, resolved_at = ?,'
+    ' resolved_round = (SELECT MAX(number) FROM rounds WHERE debate_id = ?)'
+    " WHERE debate_id = ? AND status = 'pending'"
+    f' RETURNING {_COLUMNS}',
+    (
+      ChallengeStatus.EXPIRED.value,
+      FINISHED_REASON,
+      utc_now().isoformat(),
+      debate_id,
+      debate_id,
+    ),
+  ) as cursor:
+    rows = await cursor.fetchall()
+  return sorted(map(_challenge, rows), key=lambda c: c.id or 0)
 
 
 class SqliteChallengeRepository:

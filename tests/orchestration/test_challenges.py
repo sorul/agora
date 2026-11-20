@@ -141,7 +141,17 @@ async def test_a_challenge_links_the_targets_latest_turn(env: Env) -> None:
   assert row.target_intervention_id == next(
     r.id for r in rows if r.speaker_id == B
   )
-  assert row.status is ChallengeStatus.PENDING  # The round was full.
+  # The round was full: still pending at the end, then expired with
+  # the debate.
+  assert row.status is ChallengeStatus.EXPIRED
+  assert (row.reason, row.resolved_round) == ('debate_finished', 1)
+  # Announced after the final status, in the status change's commit.
+  final, last = env.bus.events[-2:]
+  assert (final.type, final.payload['status']) == ('debate.status', 'finished')
+  [expired] = events(env, 'challenge.resolved')
+  assert (expired['id'], expired['status']) == (row.id, 'expired')
+  assert expired['reason'] == 'debate_finished'
+  assert last.type == 'challenge.resolved'
 
 
 async def test_invalid_targets_are_ignored_and_traced(env: Env) -> None:

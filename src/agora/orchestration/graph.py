@@ -309,7 +309,13 @@ class DebateContext:
     `InvalidStatusTransitionError` before anything is published. A
     terminal status settles the pending directed questions in the same
     commit; they are announced (`question.updated`) after the status.
+    `finished` also expires the pending challenges in that commit
+    (reason `debate_finished`), announced last (`challenge.resolved`).
     """
+    finishing: set[int] = set()
+    if status is DebateStatus.FINISHED and self.challenges is not None:
+      pending = await self.challenges.pending(self.debate_id)
+      finishing = {c.id for c in pending if c.id is not None}
     settled = await self.debates.update_status(
       self.debate_id, status, reason=reason
     )
@@ -322,6 +328,13 @@ class DebateContext:
     )
     for question in settled:
       await publish_question(self.sink, question)
+    if finishing and self.challenges is not None:
+      expired = [
+        c
+        for c in await self.challenges.list_for_debate(self.debate_id)
+        if c.id in finishing and c.status is ChallengeStatus.EXPIRED
+      ]
+      await self.announce_challenges(expired, 'resolved')
 
   async def feedback_candidates(
     self, round_number: int

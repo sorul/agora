@@ -404,8 +404,11 @@ the others stay pending. Statuses move once: `pending` → `answered`
 (`no_reply`, when round `round_number + AGORA_CHALLENGE_EXPIRY_ROUNDS`
 starts, in a short transaction before `round.started`), → `dropped`
 (`topic_changed`, every pending row, in the topic change's transaction;
-kept simple on purpose: nothing is matched against the new topic). A
-debate that ends keeps its pending rows as history.
+kept simple on purpose: nothing is matched against the new topic), or
+→ `expired` (`debate_finished`, every row still pending when the debate
+reaches `finished`, in the status change's commit through
+`expire_on_finish`, whatever path finished it; announced as
+`challenge.resolved` after the final `debate.status`).
 
 The graph reads the pending rows before every decision
 (`CoordinatorState.challenges`, `challenge_tracking`), so they carry

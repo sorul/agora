@@ -33,6 +33,7 @@ from agora.debate.models import (
 )
 from agora.debate.questions import DirectedQuestion
 from agora.knowledge.models import Citation
+from agora.persistence.sqlite.challenge_repository import expire_on_finish
 from agora.persistence.sqlite.question_repository import settle_pending
 
 _CITATIONS = TypeAdapter(tuple[Citation, ...])
@@ -136,9 +137,11 @@ class SqliteDebateRepository:
     if changed:
       # A terminal status settles the pending directed questions in the
       # same commit (see `agora.debate.questions`); the rows it settled
-      # are returned for the caller to announce.
+      # are returned for the caller to announce. `finished` also expires
+      # the pending challenges (`expire_on_finish`).
       try:
         settled = await settle_pending(self._conn, debate_id, status)
+        await expire_on_finish(self._conn, debate_id, status)
       except BaseException:
         await self._conn.rollback()
         raise
