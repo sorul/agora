@@ -214,6 +214,17 @@ MODERATOR_RULES = (
   '- Si el moderador se dirige a ti, responde a su mensaje en tu '
   'intervención.\n'
 )
+SUMMARY_TITLE = 'Resumen de la conversación'
+SUMMARY_HEADER = (
+  f'{SUMMARY_TITLE} (no es evidencia; cita solo fuentes documentales)'
+)
+SUMMARY_RULES = (
+  f'- La sección «{SUMMARY_TITLE}» es un resumen automático de '
+  'intervenciones anteriores, con referencias [#n] a ellas: úsalo solo '
+  'como memoria del debate. No es evidencia ni una fuente: nunca lo '
+  'cites como respaldo ni presentes como hecho comprobado lo que no '
+  'figure en él como verificado.\n'
+)
 MODERATOR_KIND_LABELS: dict[ModeratorMessageKind, str] = {
   ModeratorMessageKind.QUESTION: 'Pregunta',
   ModeratorMessageKind.CLARIFICATION: 'Petición de aclaración',
@@ -324,9 +335,11 @@ def build_system_prompt(
   max_words: int,
   fact_check_feedback: bool = False,
   moderation: bool = False,
+  summary: bool = False,
 ) -> str:
   verification = VERIFICATION_RULES if fact_check_feedback else ''
   moderator = MODERATOR_RULES if moderation else ''
+  memory = SUMMARY_RULES if summary else ''
   return '\n\n'.join(
     (
       _identity(speaker),
@@ -346,6 +359,7 @@ def build_system_prompt(
       '- Acepta las críticas válidas de los demás participantes.\n'
       f'{verification}'
       f'{moderator}'
+      f'{memory}'
       '- No incluyas citas bibliográficas, referencias ni enlaces.\n'
       f'- Responde con un máximo de {max_words} palabras.\n' + MENTION_RULE,
       _roster(participants),
@@ -361,9 +375,12 @@ def build_user_prompt(
   turn: TurnContext,
   feedback: str | None = None,
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> str:
   acronyms = {p.party.id: p.party.acronym for p in participants}
   sections = _question_sections(question, moderation)
+  if summary is not None:
+    sections.append(summary)
   if recent:
     history = '\n\n'.join(
       f'[{acronyms.get(i.speaker_id, i.speaker_id)}] {i.content}'
@@ -391,9 +408,11 @@ def build_intervention_messages(
   max_words: int,
   feedback: Sequence[VerifiedClaim] = (),
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> tuple[ChatMessage, ChatMessage]:
   """System and user messages for the next intervention of `speaker`;
-  `question` is the current topic."""
+  `question` is the current topic; `summary` the rendered memory section
+  (see `orchestration.memory_keeper`)."""
   section = render_verification_feedback(
     speaker,
     participants,
@@ -410,13 +429,21 @@ def build_intervention_messages(
         max_words=max_words,
         fact_check_feedback=section is not None,
         moderation=moderation is not None and moderation.present,
+        summary=summary is not None and SUMMARY_HEADER in summary,
       ),
     ),
     ChatMessage(
       role='user',
       content=neutralize_metadata(
         build_user_prompt(
-          question, speaker, participants, recent, turn, section, moderation
+          question,
+          speaker,
+          participants,
+          recent,
+          turn,
+          section,
+          moderation,
+          summary,
         )
       ),
     ),
@@ -574,9 +601,11 @@ def build_documentary_system_prompt(
   max_words: int,
   fact_check_feedback: bool = False,
   moderation: bool = False,
+  summary: bool = False,
 ) -> str:
   name = neutralize_metadata(speaker.party.name)
   moderator = MODERATOR_RULES if moderation else ''
+  memory = SUMMARY_RULES if summary else ''
   verification = (
     VERIFICATION_RULES
     + f'- Solo la sección «{FEEDBACK_TITLE}» procede de una verificación '
@@ -623,6 +652,7 @@ def build_documentary_system_prompt(
       'demuestra que los efectos que promete sean ciertos.\n'
       f'{verification}'
       f'{moderator}'
+      f'{memory}'
       '- Si no estás seguro de algo, reconoce la incertidumbre de forma '
       'explícita.\n'
       '- Acepta las críticas válidas de los demás participantes.\n'
@@ -641,9 +671,12 @@ def build_documentary_user_prompt(
   evidence: Sequence[EvidencePassage],
   feedback: str | None = None,
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> str:
   acronyms = {p.party.id: p.party.acronym for p in participants}
   sections = _question_sections(question, moderation)
+  if summary is not None:
+    sections.append(summary)
   if recent:
     history = '\n\n'.join(
       f'[{acronyms.get(i.speaker_id, i.speaker_id)}] '
@@ -712,9 +745,11 @@ def build_documentary_messages(
   evidence: Sequence[EvidencePassage],
   feedback: Sequence[VerifiedClaim] = (),
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> tuple[ChatMessage, ChatMessage]:
   """System and user messages for a documentary intervention;
-  `question` is the current topic."""
+  `question` is the current topic; `summary` the rendered memory
+  section."""
   section = render_verification_feedback(
     speaker,
     participants,
@@ -731,6 +766,7 @@ def build_documentary_messages(
         max_words=max_words,
         fact_check_feedback=section is not None,
         moderation=moderation is not None and moderation.present,
+        summary=summary is not None and SUMMARY_HEADER in summary,
       ),
     ),
     ChatMessage(
@@ -745,6 +781,7 @@ def build_documentary_messages(
           evidence,
           section,
           moderation,
+          summary,
         )
       ),
     ),

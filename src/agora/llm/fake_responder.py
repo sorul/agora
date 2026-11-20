@@ -35,8 +35,9 @@ scripted verdicts.
 
 Fact-checker requests (`purpose` `claim_extraction` or `fact_check`) are
 answered by `FactCheckResponder`, and hybrid-coordinator requests
-(`coordination`) by `FakeCoordinatorResponder`, with deterministic JSON;
-neither counts as a debate call.
+(`coordination`) by `FakeCoordinatorResponder` and memory-summarizer
+requests (`summary`) by `FakeSummaryResponder`, with deterministic JSON;
+none counts as a debate call.
 """
 
 import hashlib
@@ -49,6 +50,7 @@ from agora.llm.fake_coordinator import (
   FakeCoordinatorResponder,
 )
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES, FactCheckResponder
+from agora.llm.fake_summary import SUMMARY_PURPOSE, FakeSummaryResponder
 from agora.llm.ports import LLMRequest
 from agora.orchestration.correction_stream import (
   CorrectionMarker,
@@ -116,6 +118,7 @@ class SpanishDebateResponder:
     self._calls = 0
     self._fact_check = FactCheckResponder()
     self.coordinator = FakeCoordinatorResponder()
+    self.summarizer = FakeSummaryResponder()
 
   def __call__(self, request: LLMRequest) -> str:
     purpose = request.metadata.get('purpose')
@@ -124,6 +127,8 @@ class SpanishDebateResponder:
       return self._fact_check(request)
     if purpose == COORDINATION_PURPOSE:
       return self.coordinator(request)
+    if purpose == SUMMARY_PURPOSE:
+      return self.summarizer(request)
     self._calls += 1
     seed = self._seed(request)
     sentences = [_OPENERS[seed % len(_OPENERS)]]

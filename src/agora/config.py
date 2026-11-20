@@ -64,6 +64,13 @@ class Settings(BaseSettings):
   hybrid_coordination_enabled: bool = True
   coordinator_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 8.0
   coordinator_max_calls_per_round: Annotated[int, Field(ge=0, le=50)] = 2
+  # Hybrid memory (Phase 5): the summarizer runs once this many party
+  # turns left a debate's recent window since its last summary version;
+  # a summary's rendered prompt section is at most `max_chars` (also the
+  # budget of the transcript excerpts used as fallback).
+  memory_summary_batch: Annotated[int, Field(ge=1, le=50)] = 4
+  memory_summary_max_chars: Annotated[int, Field(ge=200, le=20000)] = 2000
+  memory_summary_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 20.0
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0

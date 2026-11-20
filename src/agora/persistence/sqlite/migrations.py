@@ -532,4 +532,25 @@ MIGRATIONS: tuple[str, ...] = (
   );
   CREATE INDEX challenges_debate_status ON challenges (debate_id, status);
   """,
+  # 21: versions of each debate's conversational memory summary (see
+  # `agora.debate.summaries`). Every attempt gets the next version; a
+  # rejected one keeps no content. Older debates simply have none: their
+  # turns fall back to transcript excerpts until a summary is made.
+  """
+  CREATE TABLE memory_summaries (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    covers_through_intervention_id TEXT,
+    covers_through_sequence INTEGER NOT NULL,
+    content TEXT,
+    chars INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('valid', 'rejected')),
+    reason TEXT,
+    model TEXT,
+    llm_call_id TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (debate_id, version)
+  );
+  """,
 )

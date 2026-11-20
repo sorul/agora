@@ -189,6 +189,7 @@ from agora.orchestration.memory import (
   DeriveDirected,
   select_turn_memory,
 )
+from agora.orchestration.memory_keeper import MemoryDigest, MemoryKeeper
 from agora.orchestration.prompts import (
   ChallengeNote,
   TurnContext,
@@ -274,6 +275,9 @@ class DebateContext:
   # Hybrid coordinator (LLM on real balance ties); `None` keeps the
   # coordinator purely deterministic and detects no ambiguity.
   hybrid: HybridCoordination | None = None
+  # Hybrid memory summaries (`orchestration.memory_keeper`); `None`, or
+  # `memory_summary_enabled` off, keeps the recent window only.
+  memory: MemoryKeeper | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -554,6 +558,9 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
 
   async def select_speaker(state: DebateGraphState) -> dict[str, Any]:
     coordinator = _coordinator(state)
+    # Outside the transcript lock; a pause or stop cancels it like any
+    # other step, and a failure never stops the debate.
+    await _update_memory(ctx, coordinator.round_number)
     async with ctx.transcript_lock:
       transcript = await ctx.debates.list_interventions(ctx.debate_id)
       update: dict[str, Any] = {
@@ -673,6 +680,10 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     )
     recent = list(memory.recent)
     moderation = memory.moderator_context()
+    digest: MemoryDigest | None = None
+    if ctx.memory is not None and config.memory_summary_enabled:
+      digest = await ctx.memory.digest(transcript, memory.recent)
+    summary = None if digest is None else digest.text
     turn = TurnContext(
       round_number=coordinator.round_number,
       is_opening=is_opening,
@@ -706,6 +717,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         evidence=evidence,
         feedback=feedback,
         moderation=moderation,
+        summary=summary,
       )
     else:
       messages = build_intervention_messages(
@@ -717,6 +729,16 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         max_words=config.max_words_per_intervention,
         feedback=feedback,
         moderation=moderation,
+        summary=summary,
+      )
+    if digest is not None or ctx.memory is not None:
+      _log_context_built(
+        ctx,
+        round_number=coordinator.round_number,
+        agent_id=speaker.party.id,
+        recent=len(recent),
+        digest=digest,
+        context_chars=sum(len(m.content) for m in messages),
       )
     # Own contradicted claims whose resolution can still move forward
     # (`open`, or `acknowledged` → `corrected`; `corrected` is final):
@@ -1155,6 +1177,53 @@ async def _break_tie(
     calls_this_round=coordinator.llm_calls,
   )
   return ambiguity, outcome
+
+
+async def _update_memory(ctx: DebateContext, round_number: int) -> None:
+  """Let the memory keeper summarize the turns that left the recent
+  window, when due, and trace the stored attempt."""
+  config = ctx.debate.config
+  if ctx.memory is None or not config.memory_summary_enabled:
+    return
+  transcript = await ctx.debates.list_interventions(ctx.debate_id)
+  outcome = await ctx.memory.update(
+    transcript,
+    recent_limit=config.memory_recent_interventions,
+    round_number=round_number,
+  )
+  if outcome is not None:
+    await ctx.record_trace(
+      'memory_updated',
+      round_number=round_number,
+      intervention_id=outcome.record.covers_through_intervention_id,
+      agent_id='summarizer',
+      payload=outcome.trace(),
+    )
+
+
+def _log_context_built(
+  ctx: DebateContext,
+  *,
+  round_number: int,
+  agent_id: str,
+  recent: int,
+  digest: MemoryDigest | None,
+  context_chars: int,
+) -> None:
+  with bind_log_context(round_id=round_number, agent_id=agent_id):
+    logger.info(
+      'Memory context built',
+      extra={
+        'event': 'memory.context_built',
+        'debate_id': ctx.debate_id,
+        'recent_count': recent,
+        'summary_version': None if digest is None else digest.summary_version,
+        'summary_chars': 0 if digest is None else digest.summary_chars,
+        'excerpts': 0 if digest is None else digest.excerpts,
+        'truncations': 0 if digest is None else digest.truncations,
+        'context_chars': context_chars,
+      },
+    )
 
 
 def _topic_changed_since_last_turn(transcript: Sequence[Intervention]) -> bool:

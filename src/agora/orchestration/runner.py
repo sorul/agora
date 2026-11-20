@@ -217,6 +217,7 @@ from agora.orchestration.graph import (
 )
 from agora.orchestration.grounding import RetrievalProvider
 from agora.orchestration.hybrid_coordinator import HybridCoordination
+from agora.orchestration.memory_keeper import MemoryKeeper, SummaryConfig
 from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
 from agora.persistence.sqlite.challenge_repository import (
@@ -227,6 +228,9 @@ from agora.persistence.sqlite.database import open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
+)
+from agora.persistence.sqlite.memory_summary_repository import (
+  SqliteMemorySummaryRepository,
 )
 from agora.persistence.sqlite.moderator_command_repository import (
   SqliteModeratorCommandRepository,
@@ -970,12 +974,33 @@ class DebateRunner:
     coordinator_model = resolve_role_model(
       'coordinator', profile.id, self._settings
     )
+    summary_model = resolve_role_model('summary', profile.id, self._settings)
+    verifications = SqliteVerificationRepository(conn)
+    challenges = SqliteChallengeRepository(conn)
+    transactions = SqliteUnitOfWork(conn)
+    memory = MemoryKeeper(
+      debate_id=debate.id,
+      initial_topic=debate.topic,
+      acronyms={p.party.id: p.party.acronym for p in participants},
+      repo=SqliteMemorySummaryRepository(conn),
+      transactions=transactions,
+      # The same metered client: summaries count towards the budget.
+      llm=llm,
+      config=SummaryConfig(
+        model=summary_model.id,
+        batch=self._settings.memory_summary_batch,
+        max_chars=self._settings.memory_summary_max_chars,
+        timeout_seconds=self._settings.memory_summary_timeout_seconds,
+      ),
+      verifications=verifications,
+      challenges=challenges,
+    )
     return DebateContext(
       debate=debate,
       participants=participants,
       debates=debates,
       rounds=SqliteRoundRepository(conn),
-      transactions=SqliteUnitOfWork(conn),
+      transactions=transactions,
       llm=llm,
       sink=self._sink,
       default_model=profile.id,
@@ -988,7 +1013,8 @@ class DebateRunner:
       # The same metered client: verification calls count towards the
       # budget and are recorded in the ledger like interventions.
       questions=SqliteDirectedQuestionRepository(conn),
-      challenges=SqliteChallengeRepository(conn),
+      challenges=challenges,
+      memory=memory,
       challenge_expiry_rounds=self._settings.challenge_expiry_rounds,
       max_pair_exchanges=self._settings.max_pair_exchanges,
       hybrid=HybridCoordination(
@@ -999,7 +1025,7 @@ class DebateRunner:
       ),
       fact_check=RoundFactCheckStage(
         llm=llm,
-        verifications=SqliteVerificationRepository(conn),
+        verifications=verifications,
         documents=documents,
         costs=costs,
         sink=self._sink,

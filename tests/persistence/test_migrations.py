@@ -560,3 +560,47 @@ async def test_fresh_database_has_cost_latency_column(tmp_path: Path) -> None:
     await conn.close()
 
   assert columns['latency_ms'] == 'INTEGER'
+
+
+async def test_v21_adds_memory_summaries_to_a_v20_database(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(MIGRATIONS[:20], start=1):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.execute(
+      'INSERT INTO debates (id, topic, config, status, created_at)'
+      " VALUES ('d-1', 'Vivienda', '{}', 'paused',"
+      " '2026-01-01T00:00:00+00:00')"
+    )
+    await conn.commit()
+    await apply_migrations(conn)
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute('PRAGMA table_info(memory_summaries)') as cursor:
+      columns = [row[1] for row in await cursor.fetchall()]
+    async with conn.execute('SELECT COUNT(*) FROM debates') as cursor:
+      debates = await cursor.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert len(MIGRATIONS) >= 21
+  assert debates == (1,)
+  assert columns == [
+    'id',
+    'debate_id',
+    'version',
+    'covers_through_intervention_id',
+    'covers_through_sequence',
+    'content',
+    'chars',
+    'status',
+    'reason',
+    'model',
+    'llm_call_id',
+    'created_at',
+  ]

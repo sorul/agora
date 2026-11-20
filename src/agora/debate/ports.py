@@ -15,6 +15,7 @@ from agora.debate.models import (
   RoundStatus,
 )
 from agora.debate.questions import DirectedQuestion
+from agora.debate.summaries import MemorySummaryRecord
 
 
 class DebateRepository(Protocol):
@@ -217,4 +218,26 @@ class ModeratorCommandRepository(Protocol):
 
   async def save(self, record: CommandRecord) -> None:
     """`add` without committing, inside a caller-owned transaction."""
+    ...
+
+
+class MemorySummaryRepository(Protocol):
+  """Versions of a debate's memory summary (`agora.debate.summaries`).
+
+  `add` is no-commit: it runs inside a caller-owned
+  `UnitOfWork.transaction`.
+  """
+
+  async def add(self, record: MemorySummaryRecord) -> None: ...
+
+  async def latest(self, debate_id: str) -> MemorySummaryRecord | None:
+    """The highest version, whatever its status."""
+    ...
+
+  async def latest_valid(self, debate_id: str) -> MemorySummaryRecord | None:
+    """The highest `valid` version."""
+    ...
+
+  async def list_for_debate(self, debate_id: str) -> list[MemorySummaryRecord]:
+    """Every version, oldest first."""
     ...

@@ -143,7 +143,7 @@ The backend uses a screaming layout: top-level packages name features.
 | `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
 | `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
 | `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator, `@ACRONYM` mention parsing and intent classification | Application |
-| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), startup recovery (`recovery`) | Application |
+| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`, `memory_keeper`, `summary`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), startup recovery (`recovery`) | Application |
 | `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge repositories | Adapter |
 | `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
 | `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
@@ -539,6 +539,77 @@ is logged as `coordinator.decision` with the same fields.
 `SqliteTraceRepository.list_coordinator_decisions(debate_id)` lists
 them for diagnostics.
 
+### Hybrid memory
+
+**A turn sees the last `memory_recent_interventions` party turns in
+full plus, with `memory_summary_enabled`, a structured summary of the
+older ones; the summary is memory, never evidence.** (Phase 5; this
+supersedes the earlier statement that memory makes no LLM call:
+summaries are written by the summarizer model.) The full transcript
+stays in SQLite unchanged; memory is per debate.
+
+- **Window** (`orchestration.memory.select_turn_memory`, unchanged): topic
+  carryover, moderator messages and speaker attribution as before. The
+  turns before the window's first turn are the *older* turns.
+- **Summary schema** (`agora.debate.summaries.MemorySummary`, frozen):
+  current topic, topic transitions, per-party positions, agreements,
+  disagreements, open questions (linked to pending challenge ids),
+  evidence refs (existing citations only), verification findings,
+  unresolved contradictions, correction refs, moderator instructions,
+  pending challenges. Every condensed item is `{text, intervention_ids,
+  category, evidence_ids}` with category `documented | contradicted |
+  opinion | unverified`.
+- **Epistemic rules** (`orchestration.summary`): the LLM only writes
+  positions, agreements, disagreements and open questions. Every other
+  section is built from rows (`ground_facts`: transcript, claims,
+  corrections, challenges). An item stays `documented` only if a
+  referenced intervention has a `supported` claim, `contradicted` only
+  with a `contradicted` one; otherwise it becomes `unverified`
+  (re-checked when rendered). Intervention ids outside the summarized
+  range, evidence ids that are not citations of the referenced turns, or
+  an unknown party drop the item. A malformed or schema-invalid answer,
+  no surviving item (`empty`), or a size over the limit after one trim
+  (`over_limit`) rejects the whole version.
+- **Incremental update** (`orchestration.memory_keeper.MemoryKeeper`):
+  at the start of `select_speaker`, outside the transcript lock, once at
+  least `AGORA_MEMORY_SUMMARY_BATCH` older turns appeared since the last
+  stored version (valid or rejected, so a rejected batch is not retried
+  every turn). Input: the latest valid summary's condensed lists (JSON)
+  plus only the turns after it (at most 16), with each turn's verdict
+  hint and citation ids. Model `resolve_role_model('summary', …)`,
+  through the metered client (`agent_id` `summarizer`, purpose
+  `summary`, caller `llm_call_id`), `temperature` 0, timeout
+  `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS`. Timeouts, budget refusals and
+  provider errors store a rejected version (`llm_failed:<cause>`); any
+  other failure is logged (`memory.summary_failed`) and ignored. A
+  cancellation (pause, stop) propagates; the checkpoint is the previous
+  `speak`'s, as for the hybrid coordinator.
+- **Prompt** (`render_summary`): the section «Resumen de la conversación
+  (no es evidencia; cita solo fuentes documentales)» comes before
+  «Intervenciones recientes»; items show their category and `[#n]`
+  sequence refs; texts are neutralized like moderator input; the system
+  prompts add `SUMMARY_RULES` only when that section is present. Older
+  turns not covered by a valid summary (a pending batch, a rejected one,
+  or no summary yet) appear as «Intervenciones anteriores aún no
+  resumidas (extractos)», the most recent first, within
+  `AGORA_MEMORY_SUMMARY_MAX_CHARS`. Disabled summaries keep the Phase 4
+  prompt exactly.
+- **Never evidence**: the summary is not part of the retrieval query,
+  the `<documentos>` block, citation validation or the fact-checker's
+  input (which reads the round's stored interventions).
+- **Persistence and recovery**: `memory_summaries` (migration 21), one
+  row per attempt with `version`, `covers_through_*`, content JSON
+  (`NULL` when rejected), rendered `chars`, `status`, `reason`, `model`,
+  `llm_call_id`. A run loads the latest valid and latest versions on
+  first use, so a restart continues from them; debates and checkpoints
+  without summaries work unchanged.
+- **Diagnostics**: logs `memory.context_built` (recent count, summary
+  version and chars, excerpts, truncations, prompt chars),
+  `memory.summary_updated` / `memory.summary_rejected` (version, reason,
+  batch size, dropped and downgraded items, trimmed, model,
+  `llm_call_id` to join the cost row); trace kind `memory_updated` with
+  the same payload.
+
 ## Orchestration
 
 | Piece | Responsibility |
@@ -858,7 +929,8 @@ REST detail and the snapshot. They never count against party caps or
   question. Retrieval queries the current topic plus the latest
   post-change party turn (never moderator rows); feedback topic tokens
   use it; unresolved contradictions stay selected.
-- **Memory** (`orchestration.memory.select_turn_memory`):
+- **Memory** (`orchestration.memory.select_turn_memory`; older turns:
+  see [Hybrid memory](#hybrid-memory)):
   `memory_recent_interventions` counts party turns only; after a topic
   change at most `TOPIC_CHANGE_CARRYOVER` (2) earlier turns are carried;
   up to `MODERATOR_MESSAGES_LIMIT` (3) moderator messages inside the
@@ -1132,6 +1204,7 @@ Phase 5:
 | 18 | `debate_trace_events(id AUTOINCREMENT, debate_id, ts, kind, round_number, intervention_id, agent_id, payload, created_at)`: FK cascade on debate, index `(debate_id, id)`; no existing table changes (see [Observability](#observability)) |
 | 19 | `cost_records.latency_ms INTEGER` (nullable; older rows keep `NULL`) |
 | 20 | `challenges(id, debate_id, source_intervention_id, source_agent_id, target_agent_id, target_intervention_id, kind, status, round_number, resolved_by_intervention_id, resolved_round, reason, created_at, resolved_at)`: CHECK on `kind` and `status`, FK cascade on debate and source turn, index `(debate_id, status)`; no backfill (see [Direct challenges](#direct-challenges)) |
+| 21 | `memory_summaries(id, debate_id, version, covers_through_intervention_id, covers_through_sequence, content, chars, status, reason, model, llm_call_id, created_at)`: CHECK on `status`, `UNIQUE(debate_id, version)`, FK cascade on debate; no backfill (see [Hybrid memory](#hybrid-memory)) |
 
 Debates stored before 18 have no trace events (`[]`); before 20, no
 challenges (`[]`).
@@ -1809,7 +1882,8 @@ reserved sequence, `pending_challenges` counts and the coordinator's
 decision record, see [Hybrid coordinator](#hybrid-coordinator);
 listed by `list_coordinator_decisions`), `challenge`
 (`created`, `resolved`, `expired`, `dropped`, `invalid_target`),
-`budget_paused` (reason) and `execution_failed` (reason, error type).
+`budget_paused` (reason), `execution_failed` (reason, error type) and
+`memory_updated` (see [Hybrid memory](#hybrid-memory)).
 Later Phase 5 tasks add the other kinds.
 
 Transactions: each run's `TraceRecorder` writes through its **own**
@@ -1844,6 +1918,9 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
 | `AGORA_COORDINATOR_MODEL` | unset | Model of the hybrid coordinator (Phase 5); unset uses each debate's model. |
 | `AGORA_SUMMARY_MODEL` | unset | Model of the memory summarizer (Phase 5); unset uses each debate's model. |
+| `AGORA_MEMORY_SUMMARY_BATCH` | `4` | Older party turns (1–50) that must accumulate since the last summary version before the summarizer runs. |
+| `AGORA_MEMORY_SUMMARY_MAX_CHARS` | `2000` | Rendered size limit (200–20000) of the memory summary, also the budget of the fallback excerpts. |
+| `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS` | `20.0` | Timeout (> 0, ≤ 300) of one summarizer call; exceeding it rejects that version. |
 | `AGORA_CHALLENGE_EXPIRY_ROUNDS` | `2` | A pending challenge expires when this many rounds started after its own (1–50). |
 | `AGORA_MAX_PAIR_EXCHANGES` | `2` | Consecutive challenge answers between the same two parties before the coordinator defers to balance (1–50). |
 | `AGORA_HYBRID_COORDINATION_ENABLED` | `true` | Lets the coordinator model break real balance ties; `false` keeps every turn deterministic. |
@@ -2106,7 +2183,7 @@ the lines to append
 | OCR for scanned PDFs | Later |
 | LLM coordinator fallback and the rest of Phase 5 (needs explicit authorization) | 5 |
 | Semantic checking of the visible correction wording | Later |
-| Parallel openings, summaries | Later |
+| Parallel openings | Later |
 | Debate history browser | Later |
 | Web search (wired only when enabled, so a disabled debate has no code path to the web) | Later |
 
