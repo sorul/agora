@@ -170,3 +170,66 @@ async def test_coordinator_decisions_are_listed_from_the_trace(
     assert listed[0].payload == decision
   finally:
     await conn.close()
+
+
+async def test_recent_coordinator_decisions_keep_the_latest(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    await add_debate(conn, 'd1')
+    traces = SqliteTraceRepository(conn)
+    for minute in range(5):
+      await traces.append(
+        event('d1', 'speaker_selected', minute, payload={'n': minute})
+      )
+
+    listed = await traces.list_coordinator_decisions('d1', limit=2)
+
+    assert [e.payload['n'] for e in listed] == [3, 4]
+  finally:
+    await conn.close()
+
+
+async def test_warnings_select_only_problem_events(tmp_path: Path) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    await add_debate(conn, 'd1')
+    await add_debate(conn, 'd2')
+    traces = SqliteTraceRepository(conn)
+    kept = [
+      ('repetition', {'kind': 'exact'}),
+      ('challenge', {'event': 'expired'}),
+      ('challenge', {'event': 'dropped'}),
+      ('challenge', {'event': 'invalid_target'}),
+      ('speaker_selected', {'fallback_reason': 'llm_failed:timeout'}),
+      ('speaker_selected', {'fallback_reason': 'llm_rejected:unknown'}),
+      ('budget_paused', {'reason': 'budget_exhausted'}),
+      ('execution_failed', {'reason': 'internal_error'}),
+      ('openings_batch', {'event': 'fallback'}),
+      ('memory_updated', {'status': 'rejected'}),
+      ('verification', {'status': 'failed'}),
+    ]
+    ignored = [
+      ('challenge', {'event': 'created'}),
+      ('challenge', {'event': 'resolved'}),
+      ('speaker_selected', {'fallback_reason': None}),
+      ('speaker_selected', {'fallback_reason': 'llm_skipped:cap'}),
+      ('openings_batch', {'event': 'started'}),
+      ('memory_updated', {'status': 'valid'}),
+      ('verification', {'status': 'completed'}),
+      ('retrieval', {'cache_hit': False}),
+    ]
+    for minute, (kind, payload) in enumerate([*ignored, *kept], 1):
+      await traces.append(event('d1', kind, minute, payload=payload))
+    await traces.append(event('d2', 'repetition', 99))
+
+    listed = await traces.list_warnings('d1')
+    latest = await traces.list_warnings('d1', limit=3)
+
+    assert [(e.kind, dict(e.payload)) for e in listed] == kept
+    assert [dict(e.payload) for e in latest] == [p for _, p in kept[-3:]]
+  finally:
+    await conn.close()

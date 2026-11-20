@@ -28,6 +28,23 @@ _COLUMNS = (
 )
 
 
+# Trace events listed as warnings (see `list_warnings`).
+_WARNING_FILTER = (
+  "kind IN ('repetition', 'budget_paused', 'execution_failed')"
+  " OR (kind = 'challenge' AND json_extract(payload, '$.event')"
+  " IN ('expired', 'dropped', 'invalid_target'))"
+  " OR (kind = 'speaker_selected'"
+  " AND (json_extract(payload, '$.fallback_reason') LIKE 'llm_failed:%'"
+  " OR json_extract(payload, '$.fallback_reason') LIKE 'llm_rejected:%'))"
+  " OR (kind = 'openings_batch'"
+  " AND json_extract(payload, '$.event') = 'fallback')"
+  " OR (kind = 'memory_updated'"
+  " AND json_extract(payload, '$.status') = 'rejected')"
+  " OR (kind = 'verification'"
+  " AND json_extract(payload, '$.status') = 'failed')"
+)
+
+
 class CacheCounters(BaseModel):
   """Cache use of one debate, counted from its trace events.
 
@@ -104,18 +121,38 @@ class SqliteTraceRepository:
     return [_event(row) for row in rows]
 
   async def list_coordinator_decisions(
-    self, debate_id: str
+    self, debate_id: str, *, limit: int | None = None
   ) -> list[TraceEvent]:
     """The coordinator's turn decisions of `debate_id` (its
     `speaker_selected` events: rule, deferred rules, eligible speakers,
-    ambiguity, LLM use and fallback reason), oldest first."""
-    async with self._conn.execute(
+    ambiguity, LLM use and fallback reason), oldest first; with `limit`,
+    only the latest `limit` of them."""
+    return await self._latest("kind = 'speaker_selected'", debate_id, limit)
+
+  async def list_warnings(
+    self, debate_id: str, *, limit: int | None = None
+  ) -> list[TraceEvent]:
+    """Events of `debate_id` worth a moderator's attention, oldest
+    first (with `limit`, the latest `limit`): repetition flags, expired,
+    dropped or invalid challenges, coordinator LLM failures and
+    rejections, budget pauses, execution failures, parallel-opening
+    fallbacks, rejected memory summaries and failed verifications."""
+    return await self._latest(_WARNING_FILTER, debate_id, limit)
+
+  async def _latest(
+    self, condition: str, debate_id: str, limit: int | None
+  ) -> list[TraceEvent]:
+    query = (
       f'SELECT {_COLUMNS} FROM debate_trace_events'
-      " WHERE debate_id = ? AND kind = 'speaker_selected' ORDER BY id",
-      (debate_id,),
-    ) as cursor:
+      f' WHERE debate_id = ? AND ({condition}) ORDER BY id DESC'
+    )
+    params: tuple[str | int, ...] = (debate_id,)
+    if limit is not None:
+      query += ' LIMIT ?'
+      params = (debate_id, max(0, limit))
+    async with self._conn.execute(query, params) as cursor:
       rows = await cursor.fetchall()
-    return [_event(row) for row in rows]
+    return [_event(row) for row in reversed(list(rows))]
 
   async def cache_counters(self, debate_id: str) -> CacheCounters:
     """Retrieval, verification and claim-extraction cache counters."""

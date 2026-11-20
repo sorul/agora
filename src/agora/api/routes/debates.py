@@ -14,12 +14,17 @@ from agora.api.dependencies import (
   get_runner,
   get_write_lock,
 )
-from agora.api.queries import load_challenges, load_debate_detail
+from agora.api.queries import (
+  load_challenges,
+  load_debate_detail,
+  load_diagnostics,
+)
 from agora.api.schemas import (
   ChallengeOut,
   DebateCreateIn,
   DebateDefaultsOut,
   DebateDetailOut,
+  DebateDiagnosticsOut,
   DebateOut,
 )
 from agora.config import Settings
@@ -195,3 +200,15 @@ async def list_debate_challenges(
   if await SqliteDebateRepository(database).get(debate_id) is None:
     raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
   return await load_challenges(database, debate_id)
+
+
+@router.get('/{debate_id}/diagnostics')
+async def get_debate_diagnostics(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+) -> DebateDiagnosticsOut:
+  """Moderator diagnostics: token usage and cost per agent and purpose,
+  cache counters and the latest coordinator decisions and warnings."""
+  if await SqliteDebateRepository(database).get(debate_id) is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+  return await load_diagnostics(database, debate_id)

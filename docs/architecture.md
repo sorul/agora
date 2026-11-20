@@ -332,7 +332,8 @@ without latency ignored) and `system_agent`. Additive: `totals_by_agent`
 and the cost payloads are unchanged.
 
 `agora.api.queries.load_usage_diagnostics(conn, debate_id)` (Phase 5
-T8, no endpoint yet: the T9 diagnostics view exposes it) returns a
+T8; exposed by `GET /api/debates/{id}/diagnostics`, see
+[Moderator diagnostics](#moderator-diagnostics)) returns a
 `UsageDiagnostics`: `by_agent` (the `usage_stats` rows: tokens and cost
 per role), `by_purpose` (totals over every agent), `summary` (the memory
 summarizer's share, purpose `summary`) and `caches`
@@ -555,8 +556,8 @@ adopts when it is a fresh 32-digit hex id), `llm_rejected` (`speaker`,
 `cause`), `fallback_reason`, `note`, plus `sequence` and
 `pending_challenges`; no new table. Every decision (an ended round too)
 is logged as `coordinator.decision` with the same fields.
-`SqliteTraceRepository.list_coordinator_decisions(debate_id)` lists
-them for diagnostics.
+`SqliteTraceRepository.list_coordinator_decisions(debate_id, limit=)`
+lists them (with `limit`, only the latest) for diagnostics.
 
 ### Repetition and circularity
 
@@ -1845,7 +1846,31 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `DELETE` | `/api/documents/{id}` | `204`; `404` unknown |
 | `GET` | `/api/documents/{id}/chunks/{chunk_id}` | The stored passage (file, page, section, text); `404` if not in the active index |
 | `GET` | `/api/debates/{id}/challenges` | The debate's direct challenges, oldest first (same fields as the `challenge.*` events); `404` if unknown |
+| `GET` | `/api/debates/{id}/diagnostics` | Moderator diagnostics (see [Moderator diagnostics](#moderator-diagnostics)); `404` if unknown |
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
+
+### Moderator diagnostics
+
+`GET /api/debates/{id}/diagnostics` (Phase 5, `DebateDiagnosticsOut`,
+built by `api.queries.load_diagnostics`) returns `debate_id`; `usage`
+(per agent and purpose: `system_agent`, `calls`, `incomplete_calls`,
+`prompt_tokens`, `completion_tokens`, `cost_eur` decimal string,
+`avg_latency_ms`); `by_purpose` and `total` (same counters summed);
+`caches` (the five `CacheCounters`); `decisions`, the latest `limit`
+(50) coordinator decisions, oldest first (`id`, `ts`, `round_number`,
+`sequence`, `selected`, `reason`, `rule`, `eligible`, `deferred`,
+`ambiguity_signals`, `llm_called`, `llm_used`, `fallback_reason`,
+`note`); and `warnings`, the latest `limit` warning events (`id`, `ts`,
+`kind` — `repetition`, `challenge_expired`, `challenge_dropped`,
+`challenge_invalid_target`, `coordinator_fallback`, `budget_paused`,
+`execution_failed`, `openings_fallback`, `memory_rejected`,
+`verification_failed` —, `round_number`, `intervention_id`, `agent_id`,
+`reason`, `detail`). Only whitelisted trace fields are copied (strings
+cut at 200 characters): never prompts, model output or transcript text.
+
+REST interventions (detail and snapshot) also carry `repetition_flags`
+(Phase 5, additive: the `intervention.flagged` payload fields, oldest
+first; `[]` for unflagged turns), so badges survive a reload.
 
 `config.fact_check_enabled` (default `true`) is accepted on creation and
 returned by the defaults; it only takes effect in documentary mode.
@@ -2062,6 +2087,12 @@ from the immutable transcript: one row per event with `kind`
 over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
 `SqliteTraceRepository.list_for_debate` returns a debate's events in
 recording order (`id`, AUTOINCREMENT) for reconstruction.
+`list_warnings(debate_id, limit=)` selects the events worth the
+moderator's attention (repetition flags, expired / dropped / invalid
+challenges, coordinator decisions with an `llm_failed:*` or
+`llm_rejected:*` fallback, budget pauses, execution failures,
+parallel-opening fallbacks, rejected memory summaries and failed
+verifications), oldest first.
 
 Written today: `speaker_selected` (select_speaker step: reason,
 reserved sequence, `pending_challenges` counts and the coordinator's
