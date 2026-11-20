@@ -105,10 +105,12 @@ and persistence. 6. Diagnostic transparency.
   Route: delegated (writer trigger: 2+ non-trivial files). Commits
   `14aee47` (retrieval cache + RAG diagnostics), `42ee338` (extraction
   cache, verification/usage diagnostics, prompt sizes, bounded contexts).
-- [ ] **T9 Frontend** — challenge targets, pending replies, repetition /
+- [x] **T9 Frontend** — challenge targets, pending replies, repetition /
   unresolved warnings, lightweight moderator diagnostics view (tokens,
   cost by participant and system agent, coordinator decisions,
-  warnings) + backing endpoint. Route: delegated.
+  warnings) + backing endpoint. Route: delegated (writer trigger: 2+
+  non-trivial files). Commits `f91a62a` (diagnostics endpoint +
+  repetition flags on interventions), `f233b05` (frontend).
 - [ ] **T10 E2E FakeLLM scenarios, regression, docs, close** — full
   backend + frontend suites, architecture.md, final report.
   Route: delegated.
@@ -134,7 +136,7 @@ Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
 T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). T8 done (`14aee47`, `42ee338`).
-Next: T9.
+T9 done (`f91a62a`, `f233b05`). Next: T10.
 
 ### T1 evidence
 
@@ -401,6 +403,41 @@ Next: T9.
   did not occur); ruff check / format clean; mypy: no issues (292
   files). `14aee47` checked alone in a worktree: focused tests (167
   passed) and mypy clean.
+- RDD off: no native review.
+
+### T9 evidence
+
+- Test-first: partial. Backend: the trace-repository tests
+  (`list_coordinator_decisions(limit=)`, `list_warnings`) and
+  `tests/api/test_diagnostics_api.py` failed before the implementation,
+  then passed. Frontend: the reducer tests (challenges, flags) failed
+  before the reducer change (5 of 6), then passed; the component and
+  container tests were written after the components and passed first
+  run.
+- Design: `GET /api/debates/{id}/diagnostics` (`DebateDiagnosticsOut`,
+  `api.queries.load_diagnostics`) = `load_usage_diagnostics` (usage per
+  agent/purpose with `system_agent`, `by_purpose`, new `total`, cost as
+  decimal strings) + cache counters + latest 50 coordinator decisions +
+  latest 50 warnings (`SqliteTraceRepository.list_warnings`: SQL filter
+  on trace kind and payload; only whitelisted fields copied, strings cut
+  at 200 chars; test asserts an extra `prompt` payload field never
+  leaks). Accepted addition (not in the brief): REST/snapshot
+  interventions carry `repetition_flags` (additive), since flags were
+  only live and badges would vanish on reload.
+- Frontend: challenges are not in the snapshot, so `DebateContainer`
+  fetches `GET …/challenges` on every (re)connect; the reducer merges by
+  id (settled entries are final) and keeps them across same-debate
+  snapshots. Cards: challenge chips (kind + target party badge),
+  «Responde a @SIGLAS» link, repetition badges with Spanish tooltip,
+  muted `selection_note` on live cards. `PendingReplies` hidden when
+  empty. `DiagnosticsContainer` collapsed after the transcript, fetch on
+  open / «Actualizar» / `costs.total_eur` change. Reducer now returns
+  the state for unhandled event types (previously an unknown type that
+  slipped past the parser would have produced a broken state).
+- `poetry run pytest -q tests`: 1410 passed, 2 skipped (WebSocket flake
+  did not occur); ruff check / format clean; mypy: no issues (293
+  files). Frontend: 365 Vitest passed; typecheck, lint (oxlint) and
+  build clean.
 - RDD off: no native review.
 
 ## Manual `.env.example` additions
