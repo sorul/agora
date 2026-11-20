@@ -4,9 +4,10 @@ migration 20).
 Every write is no-commit: `insert` and `resolve` run inside the
 transaction of the turn the challenge comes from or that resolves it,
 `expire` inside the round start's, `drop_pending` inside the topic
-change's, and `expire_on_finish` inside the debate's `finished` status
-change (see `SqliteDebateRepository.update_status`). Writes return the
-rows they changed, read by the same statement (`RETURNING`).
+change's, `drop` inside the repetition check's (after the turn), and
+`expire_on_finish` inside the debate's `finished` status change (see
+`SqliteDebateRepository.update_status`). Writes return the rows they
+changed, read by the same statement (`RETURNING`).
 """
 
 from collections.abc import Sequence
@@ -144,6 +145,30 @@ class SqliteChallengeRepository:
         round_number,
         utc_now().isoformat(),
         debate_id,
+      ),
+    )
+
+  async def drop(
+    self,
+    ids: Sequence[int],
+    *,
+    debate_id: str,
+    reason: str,
+    round_number: int,
+  ) -> list[Challenge]:
+    if not ids:
+      return []
+    placeholders = ', '.join('?' for _ in ids)
+    return await self._update(
+      'SET status = ?, reason = ?, resolved_round = ?, resolved_at = ?'
+      f" WHERE debate_id = ? AND status = 'pending' AND id IN ({placeholders})",
+      (
+        ChallengeStatus.DROPPED.value,
+        reason,
+        round_number,
+        utc_now().isoformat(),
+        debate_id,
+        *ids,
       ),
     )
 

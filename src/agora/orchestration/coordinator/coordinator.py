@@ -165,14 +165,42 @@ def record_turn(
       'exchange_pair': pair,
       'exchange_count': exchanges,
       'reply_requests_used': used,
+      # Its new turn has not been checked yet (see `apply_repetition`).
+      'repetition_flagged': tuple(
+        p for p in state.repetition_flagged if p != speaker_id
+      ),
     }
   )
 
 
+def apply_repetition(
+  state: CoordinatorState,
+  speaker_id: str,
+  *,
+  flagged: bool,
+  circular_with: Sequence[str] = (),
+) -> CoordinatorState:
+  """Record the repetition check of `speaker_id`'s last turn: a flagged
+  party is deprioritized in balance tie-breaks until its next turn, and
+  each circular exchange ends the pair's challenge-driven priority for
+  the rest of the round."""
+  marked = tuple(p for p in state.repetition_flagged if p != speaker_id)
+  if flagged:
+    marked = (*marked, speaker_id)
+  pairs = list(state.circular_pairs)
+  for other in circular_with:
+    a, b = sorted((speaker_id, other))
+    if other != speaker_id and (a, b) not in pairs:
+      pairs.append((a, b))
+  return state.model_copy(
+    update={'repetition_flagged': marked, 'circular_pairs': tuple(pairs)}
+  )
+
+
 def start_round(state: CoordinatorState, round_number: int) -> CoordinatorState:
-  """Reset per-round data (the hybrid LLM call count included);
-  debate-wide history, last speaker, pending
-  challenges and the exchange count remain."""
+  """Reset per-round data (the hybrid LLM call count and the circular
+  pairs included); debate-wide history, last speaker, pending
+  challenges, the exchange count and repetition flags remain."""
   return CoordinatorState.model_validate(
     {
       **state.model_dump(),
@@ -181,5 +209,6 @@ def start_round(state: CoordinatorState, round_number: int) -> CoordinatorState:
       'pending_replies': (),
       'reply_requests_used': (),
       'llm_calls': 0,
+      'circular_pairs': (),
     }
   )

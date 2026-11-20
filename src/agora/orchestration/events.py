@@ -80,13 +80,24 @@ Event types and payload fields:
   `None`), `kind` (`challenge`|`question`|`clarification`|
   `reply_request`), `status` (`pending`|`answered`|`expired`|`dropped`),
   `round_number`, `resolved_by_intervention_id`, `resolved_round`,
-  `reason` (`no_reply`|`topic_changed`, or `None`), `created_at`,
+  `reason` (`no_reply`|`topic_changed`|`debate_finished`|
+  `repeated_answered`, or `None`), `created_at`,
   `resolved_at`. A turn's are published right after its
   `intervention.completed` (resolved first, then created), whose payload
   also lists the challenges it created (`challenges`: `id`,
   `target_agent_id`, `kind`); expiries right after `round.started`;
   drops right after the topic change's `intervention.completed`.
   Clients replace by `id`; `GET /debates/{id}/challenges` lists them.
+  A challenge that repeats one already answered is `dropped`
+  (`repeated_answered`) right after its turn's `intervention.flagged`.
+- `intervention.flagged`: a persisted party turn was flagged for
+  repetition (see `agora.debate.repetition`); diagnostic only, its text
+  is never changed. Published after the turn's own events, one per flag:
+  `id`, `kind` (`exact`|`near_duplicate`|`circular_exchange`|
+  `repeated_challenge`), `speaker_id`, `compared_intervention_id`,
+  `counterpart_id`, `challenge_id`, `after_topic_change`,
+  `ngram_score`, `embedding_score` (or `None`), `reason`, `created_at`;
+  `intervention_id` is the flagged turn's.
 - `error`: `code`, `message` (Spanish).
 
 Connection-only messages (`ConnectionMessageType`) are sent by the
@@ -123,6 +134,7 @@ EventType = Literal[
   'question.updated',
   'challenge.created',
   'challenge.resolved',
+  'intervention.flagged',
   'error',
 ]
 

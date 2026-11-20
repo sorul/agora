@@ -15,6 +15,7 @@ from agora.debate.models import (
   RoundStatus,
 )
 from agora.debate.questions import DirectedQuestion
+from agora.debate.repetition import RepetitionFlag
 from agora.debate.summaries import MemorySummaryRecord
 
 
@@ -141,6 +142,17 @@ class ChallengeRepository(Protocol):
     """Drop every pending challenge of the debate with `reason`."""
     ...
 
+  async def drop(
+    self,
+    ids: Sequence[int],
+    *,
+    debate_id: str,
+    reason: str,
+    round_number: int,
+  ) -> list[Challenge]:
+    """Drop the pending ones of `ids` with `reason`; the updated ones."""
+    ...
+
   async def list_for_debate(self, debate_id: str) -> list[Challenge]: ...
 
   async def pending(self, debate_id: str) -> list[Challenge]:
@@ -240,4 +252,24 @@ class MemorySummaryRepository(Protocol):
 
   async def list_for_debate(self, debate_id: str) -> list[MemorySummaryRecord]:
     """Every version, oldest first."""
+    ...
+
+
+class RepetitionFlagRepository(Protocol):
+  """Repetition flags of party turns (`agora.debate.repetition`).
+
+  `add` is no-commit: it runs inside the short transaction written after
+  the flagged turn was persisted.
+  """
+
+  async def add(self, flag: RepetitionFlag) -> RepetitionFlag:
+    """Store a flag; returns it with its `id`."""
+    ...
+
+  async def for_intervention(
+    self, debate_id: str, intervention_id: str
+  ) -> list[RepetitionFlag]: ...
+
+  async def list_for_debate(self, debate_id: str) -> list[RepetitionFlag]:
+    """Every flag of the debate, oldest first."""
     ...

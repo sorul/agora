@@ -116,6 +116,10 @@ from agora.debate.ports import (
   UnitOfWork,
 )
 from agora.debate.questions import DirectedQuestion
+from agora.debate.repetition import (
+  REPEATED_ANSWERED_REASON,
+  RepetitionFlag,
+)
 from agora.knowledge.ports import RetrievalLogRepository
 from agora.llm.catalog import (
   FAKE_PROFILE,
@@ -150,6 +154,7 @@ from agora.orchestration.coordinator import (
   ParticipantRef,
   SignalContext,
   SpeakerSelected,
+  apply_repetition,
   classify_mentions,
   detect_ambiguity,
   explain,
@@ -205,6 +210,12 @@ from agora.orchestration.prompts import (
   TurnContext,
   build_documentary_messages,
   build_intervention_messages,
+)
+from agora.orchestration.repetition import (
+  RepetitionDetection,
+  TurnFacts,
+  check_repetition,
+  flag_payload,
 )
 from agora.orchestration.state import DebateGraphState
 from agora.personas.models import Participant
@@ -317,6 +328,9 @@ class DebateContext:
   round_ending: bool = False
   # Diagnostic trace (fail-safe, its own connection); `None` records none.
   trace: TraceRecorder | None = None
+  # Repetition detection after each turn (`orchestration.repetition`);
+  # `None` checks nothing.
+  repetition: RepetitionDetection | None = None
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -713,7 +727,8 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         addressed_by=addressed_by,
       )
     streamed = await _stream_turn(ctx, turn)
-    updated = await _persist_turn(ctx, coordinator, turn, streamed)
+    updated, stored = await _persist_turn(ctx, coordinator, turn, streamed)
+    updated = await _check_repetition(ctx, updated, turn, stored)
     return {
       'coordinator': updated.model_dump(mode='json'),
       'decision': None,
@@ -910,6 +925,9 @@ async def _prepare_turn(
     is_opening=is_opening,
     addressed_by=(None if addressed_by is None else ctx.by_party[addressed_by]),
     challenges=_challenge_notes(ctx, pending, speaker.party.id, transcript),
+    repeated_sequence=await _repeated_sequence(
+      ctx, transcript, speaker.party.id
+    ),
   )
   documentary = config.grounding_mode == 'documentary'
   evidence: tuple[EvidencePassage, ...] = ()
@@ -1073,10 +1091,10 @@ async def _persist_turn(
   coordinator: CoordinatorState,
   turn: _PreparedTurn,
   streamed: _StreamedTurn,
-) -> CoordinatorState:
+) -> tuple[CoordinatorState, '_StoredTurn']:
   """Process the turn's mentions, validate its citations, persist it
   (with its corrections, answered question and challenges) and return
-  the coordinator after it."""
+  the coordinator after it, with what was stored."""
   live = turn.live
   speaker_id = turn.speaker.party.id
   content = streamed.content
@@ -1135,12 +1153,158 @@ async def _persist_turn(
     answers=None if turn.answering is None else turn.answering[0].id,
     challenges=plan,
   )
-  return record_turn(
+  updated = record_turn(
     coordinator,
     speaker_id,
     addressed_to,
     exchange_with=None if plan is None else plan.resolution.exchange_with,
     used_reply_request=plan is not None and plan.resolution.used_reply_request,
+  )
+  return updated, _StoredTurn(intervention, plan)
+
+
+@dataclass(frozen=True)
+class _StoredTurn:
+  intervention: Intervention
+  plan: ChallengePlan | None
+
+
+async def _check_repetition(
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  turn: _PreparedTurn,
+  stored: _StoredTurn,
+) -> CoordinatorState:
+  """Check the persisted turn for repetition (no LLM call; see
+  `orchestration.repetition`), store its flags and drop the repeated
+  challenges in one short transaction under `write_lock`, then announce
+  them. The published text is never touched. A failure only loses the
+  flags: the debate goes on."""
+  detection = ctx.repetition
+  if detection is None:
+    return coordinator
+  intervention = stored.intervention
+  speaker = intervention.speaker_id
+  try:
+    flags, dropped = await _detect_and_store(ctx, detection, turn, stored)
+  except Exception:  # a cancellation is never caught
+    logger.exception(
+      'Debate %s: repetition check of %s failed',
+      ctx.debate_id,
+      intervention.id,
+      extra={'event': 'repetition.check_failed'},
+    )
+    return coordinator
+  for flag in flags:
+    await _announce_flag(ctx, intervention, flag)
+  await ctx.announce_challenges(dropped, 'resolved')
+  return apply_repetition(
+    coordinator,
+    speaker,
+    flagged=bool(flags),
+    circular_with=[
+      f.counterpart_id
+      for f in flags
+      if f.kind == 'circular_exchange' and f.counterpart_id is not None
+    ],
+  )
+
+
+async def _detect_and_store(
+  ctx: DebateContext,
+  detection: RepetitionDetection,
+  turn: _PreparedTurn,
+  stored: _StoredTurn,
+) -> tuple[list[RepetitionFlag], list[Challenge]]:
+  intervention, plan = stored.intervention, stored.plan
+  history: list[Challenge] = []
+  if ctx.challenges is not None:
+    history = await ctx.challenges.list_for_debate(ctx.debate_id)
+  answered = set() if plan is None else set(plan.resolution.ids)
+  exchange = None if plan is None else plan.resolution.exchange_with
+  facts = TurnFacts(
+    intervention=intervention,
+    transcript=turn.transcript,
+    answered_kinds=frozenset(c.kind for c in turn.pending if c.id in answered),
+    counterparts=tuple(
+      dict.fromkeys(
+        [*intervention.addressed_to, *([exchange] if exchange else [])]
+      )
+    ),
+    created=[c for c in history if c.source_intervention_id == intervention.id],
+    history=history,
+  )
+  check = await check_repetition(facts, detection.config, detection.cache)
+  if check.exemption is not None:
+    logger.info(
+      'Repetition check of %s: exempted (%s)',
+      intervention.id,
+      check.exemption,
+      extra={
+        'event': 'repetition.exempted',
+        'debate_id': ctx.debate_id,
+        'intervention_id': intervention.id,
+        'exemption': check.exemption,
+      },
+    )
+  if not check.flags:
+    return [], []
+  drop = [
+    f.challenge_id
+    for f in check.flags
+    if f.kind == 'repeated_challenge' and f.challenge_id is not None
+  ]
+  async with ctx.write_lock, ctx.transactions.transaction():
+    flags = [await detection.flags.add(f) for f in check.flags]
+    dropped: list[Challenge] = []
+    if drop and ctx.challenges is not None:
+      dropped = await ctx.challenges.drop(
+        drop,
+        debate_id=ctx.debate_id,
+        reason=REPEATED_ANSWERED_REASON,
+        round_number=intervention.round_number,
+      )
+  return flags, dropped
+
+
+async def _announce_flag(
+  ctx: DebateContext, intervention: Intervention, flag: RepetitionFlag
+) -> None:
+  with bind_log_context(
+    round_id=intervention.round_number, agent_id=flag.speaker_id
+  ):
+    logger.info(
+      'Repetition detected: %s',
+      flag.reason,
+      extra={
+        'event': 'repetition.detected',
+        'debate_id': ctx.debate_id,
+        'intervention_id': intervention.id,
+        'kind': flag.kind,
+        'reason': flag.reason,
+      },
+    )
+  await ctx.sink.publish(
+    'intervention.flagged',
+    ctx.debate_id,
+    flag_payload(flag),
+    intervention_id=intervention.id,
+  )
+  await ctx.record_trace(
+    'repetition',
+    round_number=intervention.round_number,
+    intervention_id=intervention.id,
+    agent_id=flag.speaker_id,
+    payload={
+      'kind': flag.kind,
+      'compared_intervention_id': flag.compared_intervention_id,
+      'counterpart_id': flag.counterpart_id,
+      'challenge_id': flag.challenge_id,
+      'after_topic_change': flag.after_topic_change,
+      'ngram_score': flag.ngram_score,
+      'embedding_score': flag.embedding_score,
+      'reason': flag.reason,
+    },
   )
 
 
@@ -1272,8 +1436,11 @@ async def _run_batch(
         await _opening_failed(ctx, turn, result)
         continue
       async with ctx.write_lock:
-        coordinator = await _persist_turn(ctx, coordinator, turn, result)
+        coordinator, stored = await _persist_turn(
+          ctx, coordinator, turn, result
+        )
       persisted.append(turn.speaker.party.id)
+      coordinator = await _check_repetition(ctx, coordinator, turn, stored)
   finally:
     for task in tasks:
       task.cancel()
@@ -1392,10 +1559,15 @@ async def _replay(
   per-party counts, pending replies and the last speaker carry on. A
   cancelled intervention was never persisted, so it does not count.
   The anti-loop count and the reply requests used come from the
-  challenges each turn resolved (see `resolution_of`)."""
+  challenges each turn resolved (see `resolution_of`); repetition marks
+  and circular pairs from the stored repetition flags."""
   stored: list[Challenge] = []
   if ctx.challenges is not None:
     stored = await ctx.challenges.list_for_debate(ctx.debate_id)
+  flags: dict[str, list[RepetitionFlag]] = {}
+  if ctx.repetition is not None:
+    for flag in await ctx.repetition.flags.list_for_debate(ctx.debate_id):
+      flags.setdefault(flag.intervention_id, []).append(flag)
   for intervention in await ctx.debates.list_interventions(ctx.debate_id):
     # Moderator rows are never turns: they count against no cap.
     if (
@@ -1417,6 +1589,18 @@ async def _replay(
       exchange_with=resolved.exchange_with,
       used_reply_request=resolved.used_reply_request,
     )
+    if ctx.repetition is not None:
+      own = flags.get(intervention.id, [])
+      coordinator = apply_repetition(
+        coordinator,
+        intervention.speaker_id,
+        flagged=bool(own),
+        circular_with=[
+          f.counterpart_id
+          for f in own
+          if f.kind == 'circular_exchange' and f.counterpart_id is not None
+        ],
+      )
   if include_open and coordinator.round_number == number:
     return coordinator
   return start_round(coordinator, number)
@@ -1634,6 +1818,27 @@ def _challenge_counterpart(
     )
     return next(requests, None)
   return None
+
+
+async def _repeated_sequence(
+  ctx: DebateContext, transcript: Sequence[Intervention], speaker_id: str
+) -> int | None:
+  """The sequence of the speaker's last turn when it was flagged for
+  repetition (its prompt then asks for something new)."""
+  if ctx.repetition is None:
+    return None
+  last = next(
+    (
+      i
+      for i in reversed(transcript)
+      if i.is_party_turn and i.speaker_id == speaker_id
+    ),
+    None,
+  )
+  if last is None:
+    return None
+  flags = await ctx.repetition.flags.for_intervention(ctx.debate_id, last.id)
+  return last.sequence if flags else None
 
 
 def _challenge_notes(

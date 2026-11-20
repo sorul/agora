@@ -3,7 +3,7 @@
 import asyncio
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
@@ -66,6 +66,11 @@ class RetrievalService:
     self._max_context_chars = max_context_chars
     self._own_limit = _share_of(top_k, own_party_share)
     self._own_chars = _share_of(max_context_chars, own_party_share)
+
+  def embed_passages(self, texts: Sequence[str]) -> list[list[float]]:
+    """Embed texts as passages with this service's local embedder
+    (blocking; used by the repetition check of debate runs)."""
+    return self._embedder.embed_passages(texts)
 
   async def retrieve(
     self,

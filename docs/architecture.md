@@ -479,6 +479,7 @@ rules that deferred before it and the eligible speakers (`decide` is
 | `answered_challenge` | A challenge was answered this round (rebuttal opportunity). |
 | `open_contradiction` | The debate has contradicted claims still `open` (from verified earlier rounds). |
 | `topic_changed` | The moderator changed the topic after the last party turn. |
+| `repetition` | A tied candidate or the last speaker was flagged for repetition in its last turn (see [Repetition and circularity](#repetition-and-circularity)). |
 
 "A party already spoke this round" is deliberately **not** a signal
 (it was, as `party_reaction`, until Phase 5 T7): it holds at almost
@@ -542,6 +543,66 @@ adopts when it is a fresh 32-digit hex id), `llm_rejected` (`speaker`,
 is logged as `coordinator.decision` with the same fields.
 `SqliteTraceRepository.list_coordinator_decisions(debate_id)` lists
 them for diagnostics.
+
+### Repetition and circularity
+
+`orchestration.repetition` checks every persisted party turn (the
+sequential path and each parallel opening) with **no LLM call**:
+deterministic lexical signals plus the cosine of the *local* embedder
+(the knowledge runtime's, via `RetrievalService.embed_passages`, only in
+documentary debates, whose runtime is already in use; a simulation
+debate keeps to the lexical signals, so the check never loads a model by
+itself). Each intervention is embedded once per run and cached by its
+id; an embedder failure falls back to the lexical signals
+(`repetition.embedding_unavailable`).
+
+| Signal | Rule |
+|--------|------|
+| Exact | Equal normalized text (case, accents, punctuation and bracketed tags such as `[F1]` / `[sin verificar]` ignored). |
+| Shingles | Word 3-gram Jaccard ≥ `AGORA_REPETITION_NGRAM_THRESHOLD` (0.5). |
+| Embedding | Cosine ≥ `AGORA_REPETITION_SIMILARITY_THRESHOLD` (0.94). |
+
+| Kind | Compared with |
+|------|---------------|
+| `exact` / `near_duplicate` | The speaker's latest 8 turns: in the current topic segment, or before the latest topic change (flag `after_topic_change`). An exact match wins; the newest match is reported. |
+| `circular_exchange` | For each party the turn addresses or answers: the pair's last turns in the segment alternate `B1, A1, B2, A2` (the new turn) with `A2` repeating `A1` and `B2` repeating `B1` (the same back-and-forth twice). |
+| `repeated_challenge` | Each challenge the turn created, against the challenges the same target already **answered** from the same source (the turn repeats that challenge's source turn). |
+
+Exemptions (a valid argument is never flagged; the same topic alone is
+never repetition):
+
+- **New evidence**: the turn cites a passage (chunk) the speaker had not
+  cited in the segment: nothing is flagged.
+- **Legitimate clarification**: the turn answers a `clarification` or
+  `question` challenge addressed to it: own and circular repetition are
+  not flagged (a repeated challenge it makes still is).
+- **Meaningful change**: the sentences not contained in the compared
+  turn (3-gram containment below the n-gram threshold) hold ≥ 40 % of
+  the words and, with an embedder, that novel part is not itself similar
+  to the compared turn. A paraphrase is entirely "novel" lexically, so
+  its whole-text cosine decides.
+
+Threshold calibration (offline, `multilingual-e5-small` cached in
+`data/models`, `passage:` vectors): four Spanish paraphrase pairs scored
+0.967–0.977 and four pairs of different arguments on the same topic
+0.876–0.908 (e5 scores are compressed), so the default 0.94 sits between
+them. Tests use the hashing backend or stub vectors with injected
+thresholds.
+
+Effects (the published text is never altered and nothing is
+regenerated, so there is no loop):
+
+| Effect | Behaviour |
+|--------|-----------|
+| Persistence | Flags go to `repetition_flags` (migration 22) in a short transaction under `DebateContext.write_lock`, after the turn's own transaction and announcements; a failure is logged (`repetition.check_failed`) and only loses the flags. |
+| Events | `intervention.flagged` (additive, one per flag, after the turn's events), trace kind `repetition`, log `repetition.detected` with the reason; exemptions log `repetition.exempted`. |
+| Repeated challenge | The new challenge is set `dropped` (reason `repeated_answered`) in the same transaction and announced `challenge.resolved`; the `pending_reply` rule never sees it. |
+| Coordinator | `CoordinatorState.repetition_flagged`: a party flagged in its last turn loses balance tie-breaks (after turns this round, before recency) until its next turn. `circular_pairs`: a `circular_exchange` ends the pair's challenge-driven priority for the rest of the round, as if `AGORA_MAX_PAIR_EXCHANGES` had been reached (`pair_capped`). Both are rebuilt from the table on resume (`_replay`); older checkpoints load (defaults). |
+| Ambiguity | Signal `repetition` (see [Hybrid coordinator](#hybrid-coordinator)). |
+| Prompt | The flagged party's next prompt adds one bounded Spanish note naming its turn by number (never quoting it): «Tu intervención n.º N repetía un argumento que ya habías expuesto. No lo repitas: aporta evidencia nueva o atiende otro punto del debate.» |
+
+`AGORA_REPETITION_DETECTION_ENABLED=false` checks nothing (no flags,
+no notes, no effect on the coordinator).
 
 ### Hybrid memory
 
@@ -1105,7 +1166,12 @@ in one transaction: the intervention and its citations, the correction
 rows and resolution moves, and the directed question it answers. After
 the commit it publishes, in order, `intervention.completed`,
 `claim.resolved`, `correction.recorded` and `question.updated`;
-`event_seq` stays a separate, idempotent post-publish write.
+`event_seq` stays a separate, idempotent post-publish write. The
+repetition check then runs outside any transaction (its embedding off
+the loop) and writes its flags and repeated-challenge drops in a second
+short transaction under the run's `write_lock` (see
+[Repetition and circularity](#repetition-and-circularity)); a crash
+between the two only loses that turn's flags.
 
 **Cancellation semantics.** aiosqlite runs every queued statement on
 its worker thread even when the awaiting task is cancelled, so `BEGIN`
@@ -1235,6 +1301,7 @@ Phase 5:
 | 19 | `cost_records.latency_ms INTEGER` (nullable; older rows keep `NULL`) |
 | 20 | `challenges(id, debate_id, source_intervention_id, source_agent_id, target_agent_id, target_intervention_id, kind, status, round_number, resolved_by_intervention_id, resolved_round, reason, created_at, resolved_at)`: CHECK on `kind` and `status`, FK cascade on debate and source turn, index `(debate_id, status)`; no backfill (see [Direct challenges](#direct-challenges)) |
 | 21 | `memory_summaries(id, debate_id, version, covers_through_intervention_id, covers_through_sequence, content, chars, status, reason, model, llm_call_id, created_at)`: CHECK on `status`, `UNIQUE(debate_id, version)`, FK cascade on debate; no backfill (see [Hybrid memory](#hybrid-memory)) |
+| 22 | `repetition_flags(id, debate_id, intervention_id, speaker_id, kind, ngram_score, embedding_score, compared_intervention_id, counterpart_id, challenge_id, after_topic_change, reason, created_at)`: CHECK on `kind`, FK cascade on debate and flagged turn, index `(debate_id, intervention_id)`; no backfill (see [Repetition and circularity](#repetition-and-circularity)) |
 
 Debates stored before 18 have no trace events (`[]`); before 20, no
 challenges (`[]`).
@@ -1810,7 +1877,8 @@ Client messages are the nine moderator commands of the
 | `correction.recorded` | `intervention_id`, `claim_id`, `ref`, `kind` | Every stored correction row, after any `claim.resolved` of that intervention. |
 | `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete`, `committed_eur` | Decimal strings; see the call ledger. `committed_eur` = `max(total, guard.committed)`. |
 | `budget.updated` | `max_cost_eur`, `previous_eur`, `committed_eur`, `remaining_eur`, `command_id` | After a `set_budget` is stored. |
-| `challenge.created` / `challenge.resolved` | A `GET …/challenges` entry | After the commit: a turn's right after its `intervention.completed` (resolved, then created; that payload also lists `challenges`: `id`, `target_agent_id`, `kind`), expiries right after `round.started`, drops right after the topic change; replace by `id`. |
+| `challenge.created` / `challenge.resolved` | A `GET …/challenges` entry | After the commit: a turn's right after its `intervention.completed` (resolved, then created; that payload also lists `challenges`: `id`, `target_agent_id`, `kind`), expiries right after `round.started`, drops right after the topic change, a `repeated_answered` drop right after its turn's `intervention.flagged`; replace by `id`. |
+| `intervention.flagged` | `id`, `kind`, `speaker_id`, `compared_intervention_id`, `counterpart_id`, `challenge_id`, `after_topic_change`, `ngram_score`, `embedding_score`, `reason`, `created_at` | A persisted party turn was flagged for repetition (diagnostic; its text never changes), after the turn's own events; `intervention_id` is the flagged turn. |
 | `question.updated` | Same shape as a `directed_questions` entry | After the commit of a creation, an answer or a terminal outcome (see [Directed questions](#directed-questions)); replace by `id`. |
 | `command.accepted` | `command_id`, `type` | Sender only, `seq: null`, after the effect is persisted. |
 | `command.rejected` | `command_id`, `type`, `code`, `message` | Sender only, `seq: null`. Phase 4.1 codes: `question_unanswerable`, `command_interrupted`. A resent `command_id` replays the stored ack. |
@@ -1901,7 +1969,7 @@ text, no keys.
 from the immutable transcript: one row per event with `kind`
 (`speaker_selected`, `moderator_command`, `challenge`, `topic_changed`,
 `retrieval`, `verification`, `memory_updated`, `budget_paused`,
-`execution_failed`, `openings_batch`), optional `round_number` / `intervention_id` /
+`execution_failed`, `openings_batch`, `repetition`), optional `round_number` / `intervention_id` /
 `agent_id`, and a small JSON payload (redacted; strings cut, a payload
 over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
 `SqliteTraceRepository.list_for_debate` returns a debate's events in
@@ -1914,7 +1982,9 @@ listed by `list_coordinator_decisions`), `challenge`
 (`created`, `resolved`, `expired`, `dropped`, `invalid_target`),
 `budget_paused` (reason), `execution_failed` (reason, error type; also a
 failed parallel opening), `openings_batch` (see
-[Parallel openings](#parallel-openings)) and
+[Parallel openings](#parallel-openings)), `repetition` (kind, scores,
+compared turn, reason; see
+[Repetition and circularity](#repetition-and-circularity)) and
 `memory_updated` (see [Hybrid memory](#hybrid-memory)).
 Later Phase 5 tasks add the other kinds.
 
@@ -1954,6 +2024,9 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_MEMORY_SUMMARY_MAX_CHARS` | `2000` | Rendered size limit (200–20000) of the memory summary, also the budget of the fallback excerpts. |
 | `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS` | `20.0` | Timeout (> 0, ≤ 300) of one summarizer call; exceeding it rejects that version. |
 | `AGORA_MAX_PARALLEL_LLM_CALLS` | `3` | Opening statements streaming at once (1–16) when a debate's `parallel_openings` is on. |
+| `AGORA_REPETITION_DETECTION_ENABLED` | `true` | Checks every party turn for repetition and circularity (no LLM call); `false` flags nothing. |
+| `AGORA_REPETITION_SIMILARITY_THRESHOLD` | `0.94` | Local embedding cosine (0–1) at which two turns are near duplicates (calibrated for e5-small, see [Repetition and circularity](#repetition-and-circularity)). |
+| `AGORA_REPETITION_NGRAM_THRESHOLD` | `0.5` | Word 3-gram Jaccard (> 0, ≤ 1) at which two turns are near duplicates. |
 | `AGORA_CHALLENGE_EXPIRY_ROUNDS` | `2` | A pending challenge expires when this many rounds started after its own (1–50). |
 | `AGORA_MAX_PAIR_EXCHANGES` | `2` | Consecutive challenge answers between the same two parties before the coordinator defers to balance (1–50). |
 | `AGORA_HYBRID_COORDINATION_ENABLED` | `true` | Lets the coordinator model break real balance ties; `false` keeps every turn deterministic. |

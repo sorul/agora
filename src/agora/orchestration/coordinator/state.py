@@ -106,6 +106,8 @@ class CoordinatorState(BaseModel):
   exchange_count: Annotated[int, Field(ge=0)] = 0
   reply_requests_used: tuple[str, ...] = ()
   llm_calls: Annotated[int, Field(ge=0)] = 0
+  repetition_flagged: tuple[str, ...] = ()
+  circular_pairs: tuple[tuple[str, str], ...] = ()
 
   @property
   def party_ids(self) -> tuple[str, ...]:
@@ -135,9 +137,13 @@ class CoordinatorState(BaseModel):
 
   def pair_capped(self, a: str, b: str) -> bool:
     """`a` and `b` already exchanged `max_pair_exchanges` consecutive
-    challenge answers: another one would feed a loop."""
+    challenge answers, or fell into a circular exchange this round:
+    another one would feed a loop."""
+    pair = tuple(sorted((a, b)))
+    if pair in self.circular_pairs:
+      return True
     return (
-      tuple(sorted((a, b))) == self.exchange_pair
+      pair == self.exchange_pair
       and self.exchange_count >= self.max_pair_exchanges
     )
 

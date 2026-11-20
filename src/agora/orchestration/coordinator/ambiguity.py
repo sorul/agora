@@ -22,7 +22,10 @@ ambiguous when, and only when:
    - `open_contradiction`: the debate has contradicted claims not yet
      corrected, which another party may rebut;
    - `topic_changed`: the moderator changed the topic after the last
-     party turn.
+     party turn;
+   - `repetition`: a candidate or the last speaker was flagged for
+     repetition in its last turn (`orchestration.repetition`), so
+     choosing who can redirect the debate matters.
 
    "A party already spoke this round" is deliberately not a signal: it
    holds at almost every turn, so it would ask the LLM nearly every
@@ -43,7 +46,7 @@ from agora.orchestration.coordinator.state import (
 )
 
 AmbiguitySignal = Literal[
-  'answered_challenge', 'open_contradiction', 'topic_changed'
+  'answered_challenge', 'open_contradiction', 'topic_changed', 'repetition'
 ]
 
 
@@ -105,6 +108,9 @@ def ambiguity_signals(
     signals.append('open_contradiction')
   if context.topic_changed:
     signals.append('topic_changed')
+  involved = {*tied_candidates(state), state.last_speaker}
+  if involved & set(state.repetition_flagged):
+    signals.append('repetition')
   return tuple(signals)
 
 

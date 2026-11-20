@@ -288,12 +288,16 @@ class TurnContext:
   `addressed_by` is the participant whose mention the speaker is replying
   to, if any. `challenges` are the pending challenges addressed to the
   speaker (oldest first; at most `CHALLENGE_NOTES_LIMIT` are shown).
+  `repeated_sequence` is the sequence of the speaker's last turn when it
+  was flagged for repetition (`orchestration.repetition`): the prompt
+  then asks, briefly, for something new (never quoting that turn).
   """
 
   round_number: int
   is_opening: bool
   addressed_by: Participant | None = None
   challenges: tuple[ChallengeNote, ...] = ()
+  repeated_sequence: int | None = None
 
 
 def _identity(speaker: Participant) -> str:
@@ -531,6 +535,8 @@ def _turn_instruction(
   notes = _challenge_notes(turn.challenges)
   if notes is not None:
     instruction = f'{instruction}\n{notes}'
+  if turn.repeated_sequence is not None:
+    instruction = f'{instruction}\n{repetition_note(turn.repeated_sequence)}'
   directed = None if moderation is None else moderation.directed
   if directed is None:
     return instruction
@@ -541,6 +547,15 @@ def _turn_instruction(
   return (
     f'{instruction} El moderador se ha dirigido a ti con una {label}: '
     f'«{quoted}». Respóndela primero y después continúa el debate.'
+  )
+
+
+def repetition_note(sequence: int) -> str:
+  """The bounded redirect for a party whose last turn was flagged."""
+  return (
+    f'Tu intervención n.º {sequence} repetía un argumento que ya habías '
+    'expuesto. No lo repitas: aporta evidencia nueva o atiende otro punto '
+    'del debate.'
   )
 
 

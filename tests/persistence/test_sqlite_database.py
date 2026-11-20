@@ -56,6 +56,7 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'memory_summaries',
     'moderator_commands',
     'parties',
+    'repetition_flags',
     'retrieval_logs',
     'round_verifications',
     'rounds',

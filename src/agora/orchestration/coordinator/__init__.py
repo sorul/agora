@@ -12,6 +12,7 @@ from agora.orchestration.coordinator.ambiguity import (
 from agora.orchestration.coordinator.coordinator import (
   Explanation,
   apply_intervention,
+  apply_repetition,
   decide,
   default_rules,
   explain,
@@ -74,6 +75,7 @@ __all__ = [
   'TurnRecord',
   'ambiguity_signals',
   'apply_intervention',
+  'apply_repetition',
   'balance_order',
   'classify_mentions',
   'decide',

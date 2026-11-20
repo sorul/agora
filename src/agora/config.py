@@ -74,6 +74,15 @@ class Settings(BaseSettings):
   # Parallel openings (Phase 5): at most this many opening statements
   # stream at once when a debate's `parallel_openings` is on.
   max_parallel_llm_calls: Annotated[int, Field(ge=1, le=16)] = 3
+  # Repetition detection (Phase 5, `orchestration.repetition`): flags a
+  # turn whose word 3-gram Jaccard or local embedding cosine with an
+  # earlier one reaches these thresholds. e5 cosines are compressed:
+  # measured offline with multilingual-e5-small on Spanish pairs,
+  # paraphrases scored 0.967-0.977 and different arguments on the same
+  # topic 0.876-0.908, hence 0.94.
+  repetition_detection_enabled: bool = True
+  repetition_similarity_threshold: Annotated[float, Field(ge=0, le=1)] = 0.94
+  repetition_ngram_threshold: Annotated[float, Field(gt=0, le=1)] = 0.5
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0

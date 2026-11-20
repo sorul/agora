@@ -43,6 +43,7 @@ TraceKind = Literal[
   'budget_paused',
   'execution_failed',
   'openings_batch',
+  'repetition',
 ]
 
 DEFAULT_MAX_PAYLOAD_BYTES = 4096

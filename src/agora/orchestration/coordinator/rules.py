@@ -101,8 +101,9 @@ class OpeningRule:
 
 def balance_order(state: CoordinatorState) -> tuple[str, ...]:
   """Eligible participants that would not take a consecutive turn,
-  ordered by the balance criteria: fewest turns this round, then least
-  recently spoken, then the configured order."""
+  ordered by the balance criteria: fewest turns this round, then not
+  flagged for repetition in their last turn, then least recently spoken,
+  then the configured order."""
   order = {party_id: i for i, party_id in enumerate(state.party_ids)}
   candidates = [p for p in state.eligible() if not state.would_repeat(p)]
   return tuple(
@@ -110,6 +111,7 @@ def balance_order(state: CoordinatorState) -> tuple[str, ...]:
       candidates,
       key=lambda p: (
         state.count(p),
+        p in state.repetition_flagged,
         state.last_spoken_turn.get(p, -1),
         order[p],
       ),
@@ -118,7 +120,8 @@ def balance_order(state: CoordinatorState) -> tuple[str, ...]:
 
 
 class BalanceRule:
-  """Fewest turns this round, then least recently spoken, then order."""
+  """Fewest turns this round, then unflagged, then least recently
+  spoken, then order (see `balance_order`)."""
 
   name = 'balance'
 

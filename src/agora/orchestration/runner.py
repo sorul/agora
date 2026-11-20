@@ -219,6 +219,12 @@ from agora.orchestration.graph import (
 from agora.orchestration.grounding import RetrievalProvider
 from agora.orchestration.hybrid_coordinator import HybridCoordination
 from agora.orchestration.memory_keeper import MemoryKeeper, SummaryConfig
+from agora.orchestration.repetition import (
+  EmbeddingCache,
+  RepetitionConfig,
+  RepetitionDetection,
+  local_embedder,
+)
 from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
 from agora.persistence.sqlite.challenge_repository import (
@@ -239,6 +245,9 @@ from agora.persistence.sqlite.moderator_command_repository import (
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.question_repository import (
   SqliteDirectedQuestionRepository,
+)
+from agora.persistence.sqlite.repetition_flag_repository import (
+  SqliteRepetitionFlagRepository,
 )
 from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
@@ -1053,6 +1062,30 @@ class DebateRunner:
       trace=TraceRecorder(self._open_trace),
       max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
       write_lock=write_lock,
+      repetition=self._repetition(conn, debate),
+    )
+
+  def _repetition(
+    self, conn: aiosqlite.Connection, debate: Debate
+  ) -> RepetitionDetection | None:
+    """The run's repetition detection, or `None` when disabled. Only a
+    documentary debate embeds (its knowledge runtime is already in use);
+    a simulation debate keeps to the lexical signals, so a check never
+    loads an embedding model by itself."""
+    settings = self._settings
+    if not settings.repetition_detection_enabled:
+      return None
+    embed = None
+    documentary = debate.config.grounding_mode == 'documentary'
+    if documentary and self._retrieval is not None:
+      embed = local_embedder(self._retrieval)
+    return RepetitionDetection(
+      flags=SqliteRepetitionFlagRepository(conn),
+      config=RepetitionConfig(
+        similarity_threshold=settings.repetition_similarity_threshold,
+        ngram_threshold=settings.repetition_ngram_threshold,
+      ),
+      cache=EmbeddingCache(embed),
     )
 
   def _debate_profile(self, debate: Debate) -> ModelProfile:

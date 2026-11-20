@@ -553,4 +553,31 @@ MIGRATIONS: tuple[str, ...] = (
     UNIQUE (debate_id, version)
   );
   """,
+  # 22: repetition flags of party turns (see `agora.debate.repetition`),
+  # written in a short transaction after the flagged turn. Older debates
+  # simply have none: their turns are never re-checked.
+  """
+  CREATE TABLE repetition_flags (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    speaker_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (
+      kind IN (
+        'exact', 'near_duplicate', 'circular_exchange', 'repeated_challenge'
+      )
+    ),
+    ngram_score REAL,
+    embedding_score REAL,
+    compared_intervention_id TEXT REFERENCES interventions (id),
+    counterpart_id TEXT,
+    challenge_id INTEGER,
+    after_topic_change INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX repetition_flags_debate
+    ON repetition_flags (debate_id, intervention_id);
+  """,
 )
