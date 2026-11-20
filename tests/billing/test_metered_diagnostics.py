@@ -285,3 +285,16 @@ async def test_new_system_purposes_are_metered(
   assert purpose in KNOWN_PURPOSES
   assert is_system_agent(agent_id)
   assert not is_system_agent('pfn')
+
+
+async def test_a_caller_supplied_call_id_is_used_when_well_formed() -> None:
+  costs = MemoryCosts()
+  client = make_client(FakeLLM(['ok', 'ok']), costs=costs)
+  given = 'ab' * 16
+
+  await client.complete(make_request(llm_call_id=given))
+  await client.complete(make_request(llm_call_id='not-a-hex-id'))
+
+  first, second = costs.records
+  assert first.call_id == given
+  assert second.call_id != 'not-a-hex-id' and len(second.call_id) == 32

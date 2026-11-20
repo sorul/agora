@@ -34,8 +34,9 @@ fact-checker never answers `contradicted`, so this only happens with
 scripted verdicts.
 
 Fact-checker requests (`purpose` `claim_extraction` or `fact_check`) are
-answered by `FactCheckResponder` with deterministic JSON and do not count
-as debate calls.
+answered by `FactCheckResponder`, and hybrid-coordinator requests
+(`coordination`) by `FakeCoordinatorResponder`, with deterministic JSON;
+neither counts as a debate call.
 """
 
 import hashlib
@@ -43,6 +44,10 @@ import math
 import re
 from decimal import Decimal
 
+from agora.llm.fake_coordinator import (
+  COORDINATION_PURPOSE,
+  FakeCoordinatorResponder,
+)
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES, FactCheckResponder
 from agora.llm.ports import LLMRequest
 from agora.orchestration.correction_stream import (
@@ -110,11 +115,15 @@ class SpanishDebateResponder:
     self._factor = words_to_tokens
     self._calls = 0
     self._fact_check = FactCheckResponder()
+    self.coordinator = FakeCoordinatorResponder()
 
   def __call__(self, request: LLMRequest) -> str:
-    if request.metadata.get('purpose') in FACT_CHECK_PURPOSES:
+    purpose = request.metadata.get('purpose')
+    if purpose in FACT_CHECK_PURPOSES:
       # Answered apart so fact-checking never shifts the debate output.
       return self._fact_check(request)
+    if purpose == COORDINATION_PURPOSE:
+      return self.coordinator(request)
     self._calls += 1
     seed = self._seed(request)
     sentences = [_OPENERS[seed % len(_OPENERS)]]

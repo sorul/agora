@@ -83,6 +83,20 @@ class SqliteTraceRepository:
       rows = await cursor.fetchall()
     return [_event(row) for row in rows]
 
+  async def list_coordinator_decisions(
+    self, debate_id: str
+  ) -> list[TraceEvent]:
+    """The coordinator's turn decisions of `debate_id` (its
+    `speaker_selected` events: rule, deferred rules, eligible speakers,
+    ambiguity, LLM use and fallback reason), oldest first."""
+    async with self._conn.execute(
+      f'SELECT {_COLUMNS} FROM debate_trace_events'
+      " WHERE debate_id = ? AND kind = 'speaker_selected' ORDER BY id",
+      (debate_id,),
+    ) as cursor:
+      rows = await cursor.fetchall()
+    return [_event(row) for row in rows]
+
   async def close(self) -> None:
     if self._owns:
       await self._conn.close()

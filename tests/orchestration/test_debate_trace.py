@@ -96,9 +96,9 @@ async def test_llm_failure_is_traced_and_logged_with_debate_id(
   assert trace[-1].payload['reason'] == 'llm_provider_error'
   events = dict(capture.seen)
   assert events['debate.failed']['debate_id'] == 'd1'
-  assert events['speaker_selected']['debate_id'] == 'd1'
-  assert events['speaker_selected']['round_id'] == '1'
-  assert 'agent_id' in events['speaker_selected']
+  assert events['coordinator.decision']['debate_id'] == 'd1'
+  assert events['coordinator.decision']['round_id'] == '1'
+  assert 'agent_id' in events['coordinator.decision']
 
 
 class BrokenStore:

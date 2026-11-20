@@ -30,7 +30,10 @@ metered client works on the call (the whole call for `complete`; for
 hold a context across its yields), and every outcome is logged as an
 `llm.call.*` event (see `agora.observability.llm`). The row also stores
 the provider call's latency. The adapters do not retry, so `attempts` is
-always 1; a caller that retries makes a new call with its own row.
+always 1; a caller that retries makes a new call with its own row. A
+caller that must know the id before the call (to trace it even when the
+call fails) may set `metadata['llm_call_id']` to a fresh 32-digit hex
+id; any other value is ignored and an id generated.
 
 The final update runs to completion even if the calling task is cancelled
 (again) meanwhile; the cancellation is re-raised afterwards. Providers
@@ -42,6 +45,7 @@ are flagged as estimates.
 import asyncio
 import inspect
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
@@ -77,6 +81,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TOKENS = 1024
 _REQUIRED_METADATA = ('debate_id', 'agent_id', 'purpose')
+_CALL_ID = re.compile(r'[0-9a-f]{32}')
 
 
 @dataclass(frozen=True)
@@ -152,7 +157,7 @@ class MeteredLLMClient:
     return self._budget
 
   async def complete(self, request: LLMRequest) -> LLMResponse:
-    call_id = uuid4().hex
+    call_id = _call_id(request)
     with bind_log_context(**_log_ids(request, call_id)):
       call = await self._open(request, call_id)
       try:
@@ -164,7 +169,7 @@ class MeteredLLMClient:
       return response
 
   async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
-    call_id = uuid4().hex
+    call_id = _call_id(request)
     ids = _log_ids(request, call_id)
     with bind_log_context(**ids):
       call = await self._open(request, call_id)
@@ -355,6 +360,13 @@ def _interrupted(error: BaseException | None) -> _Outcome:
   if isinstance(error, LLMTimeoutError | TimeoutError):
     return _Outcome('llm.call.timeout', logging.WARNING, extra)
   return _Outcome('llm.call.failed', logging.WARNING, extra)
+
+
+def _call_id(request: LLMRequest) -> str:
+  """The caller's `llm_call_id` when it is a 32-digit hex id, else a
+  new one."""
+  given = request.metadata.get('llm_call_id', '')
+  return given if _CALL_ID.fullmatch(given) else uuid4().hex
 
 
 def _log_ids(request: LLMRequest, call_id: str) -> dict[str, str | None]:

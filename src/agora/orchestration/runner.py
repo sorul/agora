@@ -216,6 +216,7 @@ from agora.orchestration.graph import (
   recursion_limit,
 )
 from agora.orchestration.grounding import RetrievalProvider
+from agora.orchestration.hybrid_coordinator import HybridCoordination
 from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
 from agora.persistence.sqlite.challenge_repository import (
@@ -966,6 +967,9 @@ class DebateRunner:
     documents = SqliteDocumentRepository(conn)
     profile = self._debate_profile(debate)
     checker = resolve_role_model('fact_check', profile.id, self._settings)
+    coordinator_model = resolve_role_model(
+      'coordinator', profile.id, self._settings
+    )
     return DebateContext(
       debate=debate,
       participants=participants,
@@ -987,6 +991,12 @@ class DebateRunner:
       challenges=SqliteChallengeRepository(conn),
       challenge_expiry_rounds=self._settings.challenge_expiry_rounds,
       max_pair_exchanges=self._settings.max_pair_exchanges,
+      hybrid=HybridCoordination(
+        model=coordinator_model.id,
+        timeout_seconds=self._settings.coordinator_timeout_seconds,
+        max_calls_per_round=self._settings.coordinator_max_calls_per_round,
+        enabled=self._settings.hybrid_coordination_enabled,
+      ),
       fact_check=RoundFactCheckStage(
         llm=llm,
         verifications=SqliteVerificationRepository(conn),

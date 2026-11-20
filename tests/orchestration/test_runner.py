@@ -143,10 +143,19 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   assert env.bus.events[-1].type == 'debate.status'
   assert env.bus.events[-1].payload['status'] == 'finished'
 
-  costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
-  assert len(costs) == len(interventions) == len(llm.requests)
+  all_costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
+  assert len(env.bus.of_type('cost.updated')) == len(all_costs)
+  # The hybrid coordinator broke a real balance tie: its calls are
+  # metered under the `coordinator` system agent.
+  coordination = [c for c in all_costs if c.agent_id == 'coordinator']
+  assert coordination and all(
+    c.purpose == 'coordination' and c.intervention_id is None
+    for c in coordination
+  )
+  costs = [c for c in all_costs if c.purpose == 'intervention']
+  turns = [r for r in llm.requests if r.metadata['purpose'] == 'intervention']
+  assert len(costs) == len(interventions) == len(turns)
   assert {c.intervention_id for c in costs} == {i.id for i in interventions}
-  assert len(env.bus.of_type('cost.updated')) == len(costs)
 
   request = llm.requests[0]
   assert request.metadata['purpose'] == 'intervention'

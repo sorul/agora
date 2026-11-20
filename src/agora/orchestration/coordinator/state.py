@@ -78,8 +78,10 @@ class CoordinatorState(BaseModel):
   `exchange_count` count the consecutive turns that answered a
   challenge between the same two parties (anti-loop, capped at
   `max_pair_exchanges`); `reply_requests_used` lists the parties whose
-  reply request was consumed this round (at most one per round). Every
-  field has a default, so checkpoints written before Phase 5 load.
+  reply request was consumed this round (at most one per round).
+  `llm_calls` counts the hybrid coordinator's LLM calls this round (see
+  `orchestration.hybrid_coordinator`). Every field has a default, so
+  checkpoints written before Phase 5 load.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -103,6 +105,7 @@ class CoordinatorState(BaseModel):
   exchange_pair: tuple[str, ...] = ()
   exchange_count: Annotated[int, Field(ge=0)] = 0
   reply_requests_used: tuple[str, ...] = ()
+  llm_calls: Annotated[int, Field(ge=0)] = 0
 
   @property
   def party_ids(self) -> tuple[str, ...]:
@@ -183,7 +186,14 @@ def per_agent_cap(max_interventions_per_round: int, participants: int) -> int:
 
 
 SpeakerReason = Literal[
-  'moderator_priority', 'pending_reply', 'reply_request', 'opening', 'balance'
+  'moderator_priority',
+  'pending_reply',
+  'reply_request',
+  'opening',
+  'balance',
+  # A balance tie the hybrid coordinator's LLM broke (`note` holds its
+  # short operational reason).
+  'balance_llm',
 ]
 EndReason = Literal[
   'max_interventions', 'all_spoke', 'no_eligible_speaker', 'no_rule_matched'
@@ -196,6 +206,7 @@ class SpeakerSelected(BaseModel):
   kind: Literal['speaker_selected'] = 'speaker_selected'
   party_id: str
   reason: SpeakerReason
+  note: str | None = None
 
 
 class EndRound(BaseModel):

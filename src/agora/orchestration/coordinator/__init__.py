@@ -1,9 +1,20 @@
 """Deterministic, LLM-free turn coordinator for debates."""
 
+from agora.orchestration.coordinator.ambiguity import (
+  Ambiguity,
+  AmbiguitySignal,
+  SignalContext,
+  ambiguity_signals,
+  detect_ambiguity,
+  may_be_ambiguous,
+  tied_candidates,
+)
 from agora.orchestration.coordinator.coordinator import (
+  Explanation,
   apply_intervention,
   decide,
   default_rules,
+  explain,
   record_turn,
   start_round,
 )
@@ -21,6 +32,7 @@ from agora.orchestration.coordinator.rules import (
   PendingReplyRule,
   ReplyRequestRule,
   Rule,
+  balance_order,
 )
 from agora.orchestration.coordinator.state import (
   CoordinatorState,
@@ -37,11 +49,14 @@ from agora.orchestration.coordinator.state import (
 )
 
 __all__ = [
+  'Ambiguity',
+  'AmbiguitySignal',
   'BalanceRule',
   'CoordinatorState',
   'Decision',
   'EndReason',
   'EndRound',
+  'Explanation',
   'InvalidMention',
   'MentionIntent',
   'MentionScan',
@@ -53,15 +68,22 @@ __all__ = [
   'PendingReplyRule',
   'ReplyRequestRule',
   'Rule',
+  'SignalContext',
   'SpeakerReason',
   'SpeakerSelected',
   'TurnRecord',
+  'ambiguity_signals',
   'apply_intervention',
+  'balance_order',
   'classify_mentions',
   'decide',
   'default_rules',
+  'detect_ambiguity',
+  'explain',
+  'may_be_ambiguous',
   'parse_mentions',
   'per_agent_cap',
   'record_turn',
   'start_round',
+  'tied_candidates',
 ]

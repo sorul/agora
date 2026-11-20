@@ -99,17 +99,14 @@ class OpeningRule:
     return None
 
 
-class BalanceRule:
-  """Fewest turns this round, then least recently spoken, then order."""
-
-  name = 'balance'
-
-  def decide(self, state: CoordinatorState) -> Decision | None:
-    candidates = [p for p in state.eligible() if not state.would_repeat(p)]
-    if not candidates:
-      return None
-    order = {party_id: i for i, party_id in enumerate(state.party_ids)}
-    chosen = min(
+def balance_order(state: CoordinatorState) -> tuple[str, ...]:
+  """Eligible participants that would not take a consecutive turn,
+  ordered by the balance criteria: fewest turns this round, then least
+  recently spoken, then the configured order."""
+  order = {party_id: i for i, party_id in enumerate(state.party_ids)}
+  candidates = [p for p in state.eligible() if not state.would_repeat(p)]
+  return tuple(
+    sorted(
       candidates,
       key=lambda p: (
         state.count(p),
@@ -117,4 +114,16 @@ class BalanceRule:
         order[p],
       ),
     )
-    return SpeakerSelected(party_id=chosen, reason='balance')
+  )
+
+
+class BalanceRule:
+  """Fewest turns this round, then least recently spoken, then order."""
+
+  name = 'balance'
+
+  def decide(self, state: CoordinatorState) -> Decision | None:
+    candidates = balance_order(state)
+    if not candidates:
+      return None
+    return SpeakerSelected(party_id=candidates[0], reason='balance')

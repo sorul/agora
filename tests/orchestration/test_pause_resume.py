@@ -112,6 +112,11 @@ async def status_of(env: Env) -> tuple[DebateStatus, str | None]:
   return debate.status, debate.status_reason
 
 
+def turn_requests(llm: Any) -> list[Any]:
+  """The intervention requests (hybrid coordinator calls excluded)."""
+  return [r for r in llm.requests if r.metadata['purpose'] == 'intervention']
+
+
 def statuses(env: Env) -> list[str]:
   return [e.payload['status'] for e in env.bus.of_type('debate.status')]
 
@@ -165,7 +170,7 @@ async def test_resume_continues_the_round_without_repeating_turns(
   runner = env.runner(llm)
   await start_and_pause_mid_stream(env, runner, completed=2)
   before = await interventions(env)
-  requests = len(llm.requests)
+  requests = len(turn_requests(llm))
 
   await runner.resume('d1')
   await runner.wait('d1')
@@ -177,7 +182,7 @@ async def test_resume_continues_the_round_without_repeating_turns(
   # The resumed turn does not repeat the last speaker of the round.
   assert after[len(before)].speaker_id != before[-1].speaker_id
   # Only the cut turn and later ones were requested again.
-  assert len(llm.requests) - requests == len(after) - len(before)
+  assert len(turn_requests(llm)) - requests == len(after) - len(before)
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
   assert [(r.number, r.status) for r in rounds] == [
     (1, RoundStatus.COMPLETED),

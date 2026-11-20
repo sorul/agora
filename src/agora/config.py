@@ -57,6 +57,13 @@ class Settings(BaseSettings):
   # after this many consecutive ones (anti-loop).
   challenge_expiry_rounds: Annotated[int, Field(ge=1, le=50)] = 2
   max_pair_exchanges: Annotated[int, Field(ge=1, le=50)] = 2
+  # Hybrid coordinator (Phase 5): on a real balance tie only, the
+  # coordinator model may pick the next speaker (see
+  # `orchestration.hybrid_coordinator`); any failure keeps the
+  # deterministic choice. At most this many calls per round.
+  hybrid_coordination_enabled: bool = True
+  coordinator_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 8.0
+  coordinator_max_calls_per_round: Annotated[int, Field(ge=0, le=50)] = 2
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0

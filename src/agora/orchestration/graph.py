@@ -2,10 +2,12 @@
 
 `initialize → select_speaker → (speak → select_speaker)* → end_round →
 fact_check → (select_speaker … | finish)`. The deterministic coordinator
-decides each turn. Nodes close over a `DebateContext` holding the runtime
-dependencies (repositories, the metered LLM client, the event sink, the
-fact-check stage), so the graph state itself stays JSON-only and
-checkpointable under thread id = debate id.
+decides each turn; only a real balance tie may be broken by the hybrid
+coordinator's LLM, asked outside the transcript lock (see
+`orchestration.hybrid_coordinator`). Nodes close over a `DebateContext`
+holding the runtime dependencies (repositories, the metered LLM client,
+the event sink, the fact-check stage), so the graph state itself stays
+JSON-only and checkpointable under thread id = debate id.
 
 Every status change is persisted first and published afterwards. The
 intervention being generated is mirrored in `DebateContext.live` so late
@@ -100,7 +102,7 @@ from agora.debate.models import (
   Intervention,
   InterventionKind,
 )
-from agora.debate.moderation import pending_directive
+from agora.debate.moderation import current_topic, pending_directive
 from agora.debate.ports import (
   ChallengeRepository,
   DebateRepository,
@@ -136,12 +138,17 @@ from agora.orchestration.challenges import (
   trace_payload,
 )
 from agora.orchestration.coordinator import (
+  Ambiguity,
   CoordinatorState,
   EndRound,
+  Explanation,
   ParticipantRef,
+  SignalContext,
   SpeakerSelected,
   classify_mentions,
-  decide,
+  detect_ambiguity,
+  explain,
+  may_be_ambiguous,
   record_turn,
   start_round,
 )
@@ -171,6 +178,12 @@ from agora.orchestration.grounding import (
   retrieve_evidence,
   validate_citations,
 )
+from agora.orchestration.hybrid_coordinator import (
+  CoordinatorOutcome,
+  HybridCoordination,
+  build_brief,
+  resolve_ambiguity,
+)
 from agora.orchestration.memory import (
   DERIVE,
   DeriveDirected,
@@ -184,7 +197,11 @@ from agora.orchestration.prompts import (
 )
 from agora.orchestration.state import DebateGraphState
 from agora.personas.models import Participant
-from agora.verification.models import ClaimResolution, VerifiedClaim
+from agora.verification.models import (
+  ClaimResolution,
+  VerificationStatus,
+  VerifiedClaim,
+)
 from agora.verification.ports import DocumentLookup
 
 logger = logging.getLogger(__name__)
@@ -204,6 +221,8 @@ class LiveIntervention:
   reason: str
   addressed_by: str | None
   text: str = ''
+  # The hybrid coordinator's short reason (`balance_llm` turns only).
+  note: str | None = None
 
   def started_payload(self) -> dict[str, Any]:
     return {
@@ -216,6 +235,7 @@ class LiveIntervention:
       'kind': self.kind.value,
       'reason': self.reason,
       'addressed_by': self.addressed_by,
+      **({} if self.note is None else {'selection_note': self.note}),
     }
 
 
@@ -251,6 +271,9 @@ class DebateContext:
   challenges: ChallengeRepository | None = None
   challenge_expiry_rounds: int = 2
   max_pair_exchanges: int = 2
+  # Hybrid coordinator (LLM on real balance ties); `None` keeps the
+  # coordinator purely deterministic and detects no ambiguity.
+  hybrid: HybridCoordination | None = None
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -546,28 +569,45 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         state['next_sequence'],
         max((i.sequence for i in transcript), default=0) + 1,
       )
-      decision = decide(coordinator)
+      explanation = explain(coordinator)
+      decision = explanation.decision
       ctx.turn_sequence = (
         next_sequence if isinstance(decision, SpeakerSelected) else None
       )
       # Decided under the lock: a question stored from now on cannot
       # count on this round's turns (see `question_feasible`).
       ctx.round_ending = isinstance(decision, EndRound)
-    if isinstance(decision, SpeakerSelected):
-      number = coordinator.round_number
-      with bind_log_context(round_id=number, agent_id=decision.party_id):
-        logger.info(
-          'Speaker selected',
-          extra={'event': 'speaker_selected', 'reason': decision.reason},
+    # The LLM, if asked, is asked outside the lock: the sequence is
+    # already reserved and the decision stays a selected speaker.
+    ambiguity: Ambiguity | None = None
+    outcome: CoordinatorOutcome | None = None
+    if ctx.hybrid is not None and may_be_ambiguous(coordinator, explanation):
+      ambiguity, outcome = await _break_tie(
+        ctx, ctx.hybrid, coordinator, explanation, transcript
+      )
+      decision = outcome.decision
+      if outcome.llm_called:
+        coordinator = coordinator.model_copy(
+          update={'llm_calls': coordinator.llm_calls + 1}
         )
+    record = _decision_record(explanation, decision, ambiguity, outcome)
+    number = coordinator.round_number
+    agent = decision.party_id if isinstance(decision, SpeakerSelected) else None
+    with bind_log_context(round_id=number, agent_id=agent):
+      logger.info(
+        'Coordinator decision: %s',
+        decision.reason,
+        extra={'event': 'coordinator.decision', **record},
+      )
+    if isinstance(decision, SpeakerSelected):
       await ctx.record_trace(
         'speaker_selected',
         round_number=number,
         agent_id=decision.party_id,
         payload={
-          'reason': decision.reason,
           'sequence': next_sequence,
           'pending_challenges': coordinator.challenge_counts(),
+          **record,
         },
       )
     return {
@@ -606,6 +646,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       kind=InterventionKind.OPENING if is_opening else InterventionKind.REPLY,
       reason=decision.reason,
       addressed_by=addressed_by,
+      note=decision.note,
     )
     transcript = [
       i
@@ -1059,6 +1100,102 @@ async def _write_challenges(
   )
   created = [await repo.insert(c) for c in plan.created]
   return _Settled(created=created, resolved=resolved)
+
+
+async def _break_tie(
+  ctx: DebateContext,
+  hybrid: HybridCoordination,
+  coordinator: CoordinatorState,
+  explanation: Explanation,
+  transcript: Sequence[Intervention],
+) -> tuple[Ambiguity | None, CoordinatorOutcome]:
+  """Gather the value signals of a balance tie and, when it is a real
+  ambiguity, let the hybrid coordinator resolve it."""
+  number = coordinator.round_number
+  stored: list[Challenge] = []
+  if ctx.challenges is not None:
+    stored = await ctx.challenges.list_for_debate(ctx.debate_id)
+  answered = [
+    c
+    for c in stored
+    if c.status is ChallengeStatus.ANSWERED and c.resolved_round == number
+  ]
+  contradicted = [
+    v
+    for v in await ctx.feedback_candidates(number)
+    if v.verdict is not None
+    and v.verdict.status is VerificationStatus.CONTRADICTED
+    and v.resolution is ClaimResolution.OPEN
+  ]
+  context = SignalContext(
+    answered_challenges=len(answered),
+    open_contradictions=len(contradicted),
+    topic_changed=_topic_changed_since_last_turn(transcript),
+  )
+  ambiguity = detect_ambiguity(coordinator, explanation, context)
+  decision = explanation.decision
+  assert isinstance(decision, SpeakerSelected)
+  if ambiguity is None:
+    return None, CoordinatorOutcome(decision)
+  pending = [c for c in stored if c.status is ChallengeStatus.PENDING]
+  brief = build_brief(
+    topic=current_topic(ctx.debate.topic, transcript),
+    transcript=transcript,
+    participants={p.party.id: p.party.acronym for p in ctx.participants},
+    candidates=ambiguity.candidates,
+    challenges=[*pending, *answered],
+  )
+  outcome = await resolve_ambiguity(
+    ctx.llm,
+    ambiguity,
+    brief,
+    config=hybrid,
+    debate_id=ctx.debate_id,
+    round_number=number,
+    calls_this_round=coordinator.llm_calls,
+  )
+  return ambiguity, outcome
+
+
+def _topic_changed_since_last_turn(transcript: Sequence[Intervention]) -> bool:
+  for intervention in reversed(transcript):
+    if intervention.is_party_turn:
+      return False
+    if intervention.kind is InterventionKind.TOPIC_CHANGE:
+      return True
+  return False
+
+
+def _decision_record(
+  explanation: Explanation,
+  decision: SpeakerSelected | EndRound,
+  ambiguity: Ambiguity | None,
+  outcome: CoordinatorOutcome | None,
+) -> dict[str, Any]:
+  """How a coordinator decision was reached (trace payload and log
+  fields; never transcript text)."""
+  record: dict[str, Any] = {
+    'reason': decision.reason,
+    'rule': explanation.rule,
+    'deferred': list(explanation.deferred),
+    'eligible': list(explanation.eligible),
+    'ambiguity': None
+    if ambiguity is None
+    else {
+      'candidates': list(ambiguity.candidates),
+      'signals': list(ambiguity.signals),
+      'fallback': ambiguity.fallback.party_id,
+    },
+    'llm_called': False,
+    'llm_used': False,
+    'llm_call_id': None,
+    'llm_rejected': None,
+    'fallback_reason': None,
+    'note': decision.note if isinstance(decision, SpeakerSelected) else None,
+  }
+  if outcome is not None:
+    record.update(outcome.trace())
+  return record
 
 
 def _challenge_counterpart(

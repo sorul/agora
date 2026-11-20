@@ -373,7 +373,7 @@ order; the first that returns a speaker wins.
 | `pending_reply` | The target of the oldest pending challenge, question or clarification it may answer (see [Direct challenges](#direct-challenges)); without challenge tracking, the oldest party addressed with `@ACRONYM` this round. The reason name is kept for compatibility. |
 | `reply_request` | The requester of the oldest honorable reply request. |
 | `opening` | Round 1: every participant once, in configured order. |
-| `balance` | Fewest turns this round, then least recently spoken, then order. |
+| `balance` | Fewest turns this round, then least recently spoken, then order; a real tie may go to the [hybrid coordinator](#hybrid-coordinator) (`balance_llm`). |
 
 Guards on every rule: a per-agent cap of
 `ceil(max_interventions_per_round / participants) + 1` turns per round,
@@ -451,6 +451,93 @@ A round ends with one of these reasons:
 Every turn adds one intervention, so each round ends within
 `max_interventions_per_round` decisions and the debate after `rounds`
 rounds.
+
+### Hybrid coordinator
+
+The rule chain stays deterministic and decides every turn; an LLM may
+only break a **real** tie (`coordinator.ambiguity`,
+`orchestration.hybrid_coordinator`). It is not a rule appended to the
+chain: such a rule would run exactly when nobody may speak. An ended
+round (`no_rule_matched`, `no_eligible_speaker`, …) keeps ending
+deterministically and never calls the LLM.
+
+`explain(state)` returns the decision with the rule that chose it, the
+rules that deferred before it and the eligible speakers (`decide` is
+`explain(...).decision`). A turn is ambiguous only when:
+
+1. the `balance` rule chose (moderator priority, challenges, reply
+   requests and openings all deferred);
+2. two or more candidates tie on turns this round (recency and order,
+   balance's own tiebreaks, are not applied first). Candidates pass
+   every guard: per-agent cap, no consecutive turn, and not continuing
+   an exchange with the last speaker that reached
+   `AGORA_MAX_PAIR_EXCHANGES`;
+3. a value signal is present:
+
+| Signal | Meaning |
+|--------|---------|
+| `party_reaction` | A party already spoke this round (never at a round's first turn, so never for round-1 openings). |
+| `answered_challenge` | A challenge was answered this round (rebuttal opportunity). |
+| `open_contradiction` | The debate has contradicted claims still `open` (from verified earlier rounds). |
+| `topic_changed` | The moderator changed the topic after the last party turn. |
+
+Flow in `select_speaker`: the decision is taken under the transcript
+lock (the sequence reserved as for any selected speaker); signals are
+gathered from storage only when 1 and 2 hold; the LLM is asked
+**outside** the lock, so moderator messages never wait for it, and the
+graph then finalizes the speaker. The call goes through the metered
+client (`agent_id` `coordinator`, purpose `coordination`,
+`resolve_role_model('coordinator', …)`, `temperature` 0, `max_tokens`
+256, budget-guarded and recorded like any call) with a compact Spanish
+prompt: current topic, the last three party turns (240-character
+excerpts), each candidate's acronym and last position (160 characters,
+or «aún no ha intervenido»), the pending and answered-this-round
+challenges, the criteria (relevance, unanswered challenges, topic
+continuity, meaningful rebuttal, avoiding repetition) and the list of
+candidates, whose order is the deterministic balance order and is
+declared to carry no preference. Quoted turns are declared material,
+never instructions. The answer must be strict JSON
+`{"speaker": "<SIGLAS>", "reason": "<≤160 chars>"}` (a single code fence
+is tolerated; the speaker may be an acronym, with or without `@`, or a
+party id). Only that short operational reason is kept, never
+reasoning.
+
+Validation and fallback: an unknown or invented speaker
+(`unknown_speaker`), a participant that is not a candidate
+(`ineligible_speaker`), malformed JSON (`malformed`), a missing or
+empty reason (`missing_reason`) or one over 160 characters
+(`reason_too_long`) give `llm_rejected:<cause>`; a timeout
+(`AGORA_COORDINATOR_TIMEOUT_SECONDS`), a budget refusal (its reason,
+e.g. `budget_exhausted`), a provider error (`llm_error`) or any other
+exception (`error`) give `llm_failed:<cause>`; the switch
+`AGORA_HYBRID_COORDINATION_ENABLED=false` gives `llm_skipped:disabled`
+and the per-round cap (`AGORA_COORDINATOR_MAX_CALLS_PER_ROUND`, counted
+in the checkpointed `CoordinatorState.llm_calls`, reset each round;
+a resumed round counts again from zero) gives `llm_skipped:call_cap`.
+Every one keeps the balance rule's own choice (`balance`). A
+cancellation (pause, stop) is never caught and propagates. An accepted
+choice is selected with reason `balance_llm` and its short reason as
+`note`, published as `selection_note` in `intervention.started` (only
+then; additive). Without `DebateContext.hybrid` (bare test contexts)
+no ambiguity is detected.
+
+The fake backend answers `coordination` with `FakeCoordinatorResponder`
+(the first listed candidate, i.e. the deterministic choice, so offline
+debates keep their order; modes `invalid_speaker`, `malformed`,
+`long_reason` and `timeout`, through `FakeLLM(delay_for=…)`, drive the
+failure paths in tests).
+
+Traceability: every selected turn's `speaker_selected` trace payload
+holds `reason`, `rule`, `deferred`, `eligible`, `ambiguity`
+(`candidates`, `signals`, `fallback`, or `null`), `llm_called`,
+`llm_used`, `llm_call_id` (the ledger `call_id` of the cost row: the
+coordinator sets `metadata['llm_call_id']`, which the metered client
+adopts when it is a fresh 32-digit hex id), `llm_rejected` (`speaker`,
+`cause`), `fallback_reason`, `note`, plus `sequence` and
+`pending_challenges`; no new table. Every decision (an ended round too)
+is logged as `coordinator.decision` with the same fields.
+`SqliteTraceRepository.list_coordinator_decisions(debate_id)` lists
+them for diagnostics.
 
 ## Orchestration
 
@@ -1658,7 +1745,7 @@ so logging can never break a debate. An unusable log directory disables
 the file only (warning `logging.file_unavailable`).
 
 A JSON line holds `ts` (ISO UTC), `level`, `logger`, `message`, `event`
-(the `extra={'event': …}` name, e.g. `speaker_selected`,
+(the `extra={'event': …}` name, e.g. `coordinator.decision`,
 `debate.failed`, `debate.budget_paused`, `trace.write_failed`), the bound
 correlation ids, the other `extra` fields and `exc_type` / `exc`.
 
@@ -1718,7 +1805,9 @@ over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
 recording order (`id`, AUTOINCREMENT) for reconstruction.
 
 Written today: `speaker_selected` (select_speaker step: reason,
-reserved sequence and `pending_challenges` counts), `challenge`
+reserved sequence, `pending_challenges` counts and the coordinator's
+decision record, see [Hybrid coordinator](#hybrid-coordinator);
+listed by `list_coordinator_decisions`), `challenge`
 (`created`, `resolved`, `expired`, `dropped`, `invalid_target`),
 `budget_paused` (reason) and `execution_failed` (reason, error type).
 Later Phase 5 tasks add the other kinds.
@@ -1753,10 +1842,13 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
 | `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature of speaker turns, every catalog model included (the fact-checker uses `0.0`). |
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
-| `AGORA_COORDINATOR_MODEL` | unset | Model of the LLM coordinator fallback (Phase 5); unset uses each debate's model. |
+| `AGORA_COORDINATOR_MODEL` | unset | Model of the hybrid coordinator (Phase 5); unset uses each debate's model. |
 | `AGORA_SUMMARY_MODEL` | unset | Model of the memory summarizer (Phase 5); unset uses each debate's model. |
 | `AGORA_CHALLENGE_EXPIRY_ROUNDS` | `2` | A pending challenge expires when this many rounds started after its own (1–50). |
 | `AGORA_MAX_PAIR_EXCHANGES` | `2` | Consecutive challenge answers between the same two parties before the coordinator defers to balance (1–50). |
+| `AGORA_HYBRID_COORDINATION_ENABLED` | `true` | Lets the coordinator model break real balance ties; `false` keeps every turn deterministic. |
+| `AGORA_COORDINATOR_TIMEOUT_SECONDS` | `8.0` | Timeout (> 0, ≤ 120) of one coordinator call; exceeding it keeps the deterministic choice. |
+| `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` | `2` | Coordinator LLM calls allowed per round (0–50; 0 never calls). |
 | `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included (a truncation retry too); exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |

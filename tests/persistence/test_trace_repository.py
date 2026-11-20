@@ -144,3 +144,29 @@ async def test_recorder_writes_on_its_own_connection(tmp_path: Path) -> None:
     ]
   finally:
     await conn.close()
+
+
+async def test_coordinator_decisions_are_listed_from_the_trace(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    await apply_migrations(conn)
+    await add_debate(conn, 'd1')
+    await add_debate(conn, 'd2')
+    traces = SqliteTraceRepository(conn)
+    decision = {'reason': 'balance_llm', 'llm_used': True, 'note': 'Réplica.'}
+    await traces.append(event('d1', 'speaker_selected', 1, payload=decision))
+    await traces.append(event('d1', 'challenge', 2))
+    await traces.append(event('d2', 'speaker_selected', 3))
+    await traces.append(event('d1', 'speaker_selected', 4, agent_id='pp'))
+
+    listed = await traces.list_coordinator_decisions('d1')
+
+    assert [(e.kind, e.agent_id) for e in listed] == [
+      ('speaker_selected', None),
+      ('speaker_selected', 'pp'),
+    ]
+    assert listed[0].payload == decision
+  finally:
+    await conn.close()
