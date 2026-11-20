@@ -463,6 +463,22 @@ T9 done (`f91a62a`, `f233b05`). T10 done. Phase 5 is closed.
   behaviour); they passed once the scenario scripts were right. Probes
   fixed test setup only (budget too low for the priced fake, re-upload
   of programmes).
+- Follow-up (parent spot check): the full-scenario e2e test failed
+  about 1 run in 10 (`{agent ids of repetition flags} == {A}` got
+  Podemos too). Root cause: test nondeterminism, not a product bug. The
+  turn prompts legitimately carry random uuid4 intervention ids (memory
+  summary references `id=…`, claim refs `V-…` derived from them) and
+  `SpanishDebateResponder` seeds its text with a hash of the whole last
+  message, so unscripted turns said different things on every run
+  (another party could ask a question, change who answers whom, and
+  sometimes produce a near duplicate). Parallel-opening request order
+  was checked and is stable across runs; the shared snapshot is not
+  involved. Fix: every intervention in the scenario is scripted (A's
+  repeated question, C's opening question, D's reply request, otherwise
+  distinct cited arguments); the test now pins the exact speaker order
+  and selection reasons and checks every `balance_llm` tie (two) against
+  the diagnostics and the coordinator's call count. 20/20 consecutive
+  runs passed; both Phase 5 e2e files 10/10.
 - Finding: trace kinds `moderator_command` and `topic_changed` are
   declared but never written (already stated in the docs' «Written
   today»); recorded as a known limitation, not fixed.
@@ -561,11 +577,12 @@ decisions and warnings).
 All additive; pre-Phase-5 data and checkpoints stay readable (covered
 end to end).
 
-### Test and integration results (close, after `6cd5a54`)
+### Test and integration results (close, after the e2e determinism fix)
 
 | Check | Result |
 |-------|--------|
-| `timeout 900 poetry run pytest -q tests -o faulthandler_timeout=60` | 1418 passed, 2 skipped (126 s); WebSocket flake did not occur |
+| `timeout 900 poetry run pytest -q tests -o faulthandler_timeout=60` | 1418 passed, 2 skipped (141 s); WebSocket flake did not occur |
+| Full-scenario e2e test, 20 consecutive runs | 20 passed |
 | `poetry run ruff check .` / `ruff format --check .` | clean (309 files formatted) |
 | `poetry run mypy` | no issues (295 files) |
 | `npm test` | 365 passed (20 files) |
@@ -576,8 +593,10 @@ frontend from 349 (T6) to 365.
 
 ### Performance and cost measurements (FakeLLM)
 
-E2E fixture (4 parties, 2 rounds × 6, documentary, recent window 2,
-summary batch 2, `AGORA_FAKE_PRICE_USD_PER_1K_TOKENS=0.005`):
+Measured on the probe run of the e2e fixture before its turns were
+fully scripted (4 parties, 2 rounds × 6, documentary, recent window 2,
+summary batch 2, `AGORA_FAKE_PRICE_USD_PER_1K_TOKENS=0.005`; one hybrid
+tie in that run, two in the scripted test):
 
 | Purpose (agent) | Calls | Prompt tok | Completion tok | Cost EUR |
 |-----------------|-------|-----------|----------------|----------|
@@ -613,10 +632,15 @@ coordination 1 / 1885.
 - Verification prompts do not share passages across claims (T8, not
   done).
 - Real-model summary quality is unmeasured (FakeLLM only).
+- FakeLLM output is seeded by the whole prompt, which carries random
+  intervention ids: unscripted fake debates are not reproducible turn
+  by turn (tests that assert content must script the turns).
 
 ### Commits (`git log main..HEAD --oneline`)
 
 ```text
+<fix>   test(e2e): script every turn of the phase 5 scenario
+17a9444 docs: record phase 5 close evidence
 6cd5a54 test(e2e): cover phase 5 dynamics end to end with FakeLLM
 a79e157 docs(odd): record phase 5 T9 evidence
 f233b05 feat(frontend): show direct challenges, pending replies, repetition badges and moderator diagnostics
@@ -642,8 +666,7 @@ b9f6ec8 feat(debate): add direct challenges and reply requests
 9094cda feat(observability): add structured json logging and debate trace
 ```
 
-Plus `docs: record phase 5 close evidence` (this document and
-architecture.md). Branch diff before T10: 127 files, +17444 / −468.
+The `<fix>` commit also carries this document's update. Branch diff before T10: 127 files, +17444 / −468.
 `chore(release): close phase 4` (`2736fc2`) was the user's merge commit
 into `main`; its Phase 5 counterpart is the user's merge, so no marker
 commit is created here.

@@ -55,6 +55,9 @@ ASK = f'@{ACRONYMS[B]} ¿cómo financiaría usted la ampliación del metro?'
 REPLY_REQUEST = (
   f'Pido la palabra para replicar a @{ACRONYMS[A]} sobre el metro.'
 )
+OPENING_QUESTION = (
+  f'Pregunto a @{ACRONYMS[A]}: ¿quién pagará esa ampliación del metro?'
+)
 PRE_PHASE5_VERSION = 17
 # Phase 5 additions over migration 17: new tables and one column.
 PHASE5_TABLES = (
@@ -130,24 +133,48 @@ def trace(client: TestClient, debate_id: str) -> list[dict[str, Any]]:
 # 1. Every Phase 5 feature in one documentary debate ------------------------
 
 
+# Distinct arguments, so no party repeats itself unless scripted to.
+ARGUMENTS = (
+  'hay que reforzar las cercanías con trenes cada diez minutos.',
+  'un abono único y barato atraería a los jóvenes al autobús.',
+  'los carriles exclusivos hacen fiables los horarios de los autobuses.',
+  'la vivienda junto a las estaciones reduce los viajes largos en coche.',
+  'las zonas rurales necesitan transporte a demanda subvencionado.',
+  'medir la puntualidad en público obliga a mejorar el servicio.',
+  'las bicicletas compartidas completan el último tramo del trayecto.',
+  'electrificar la flota municipal abarata el mantenimiento.',
+  'coordinar horarios entre comunidades evita esperas en los transbordos.',
+)
+
+
 class Scenario:
-  """The fake Spanish responder, except: A always asks B the same
-  question (a repeated challenge) and D opens with a reply request."""
+  """Every turn is scripted, so the transcript never depends on the
+  prompt (which carries random intervention ids, e.g. in the memory
+  summary references, that a seeded fake would turn into different
+  text on every run): A always asks B the same question (a repeated
+  challenge), C opens asking A, D opens with a reply request, and every
+  other turn is a distinct argument. Fact-checking, coordination and
+  summaries use the regular fake responders."""
 
   def __init__(self) -> None:
     self.base = SpanishDebateResponder()
     self.turns: dict[str, int] = {}
+    self.arguments = iter(ARGUMENTS)
 
   def __call__(self, request: LLMRequest) -> str:
     if request.metadata.get('purpose') != 'intervention':
       return self.base(request)
     agent = request.metadata['agent_id']
     self.turns[agent] = self.turns.get(agent, 0) + 1
+    first = self.turns[agent] == 1
     if agent == A:
       return ASK
-    if agent == D and self.turns[agent] == 1:
+    if agent == C and first:
+      return OPENING_QUESTION
+    if agent == D and first:
       return REPLY_REQUEST
-    return self.base(request)
+    # A cited, checkable claim, so the fact-checker has work to do.
+    return f'Según [F1], {next(self.arguments)}'
 
 
 def upload_programs(client: TestClient) -> None:
@@ -250,6 +277,16 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
   later = [e for e in selected if e['payload']['reason'] != 'opening']
   assert batch[1]['persisted'] + [e['agent_id'] for e in later] == speakers
   reasons = [e['payload']['reason'] for e in later]
+  # Every turn is scripted, so the whole order is deterministic.
+  assert speakers == [A, B, C, D, B, A, C, D, B, A]
+  assert reasons == [
+    'pending_reply',
+    'pending_reply',
+    'balance_llm',
+    'reply_request',
+    'balance_llm',
+    'balance',
+  ]
   assert {'pending_reply', 'reply_request', 'balance_llm'} <= set(reasons)
   # One retrieval per turn, in turn order (documentary grounding).
   retrieval = [e['agent_id'] for e in events if e['kind'] == 'retrieval']
@@ -257,14 +294,20 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
 
   # The hybrid coordinator broke a real tie: its decision is recorded,
   # explained and metered under `coordinator`.
-  [tie] = [e for e in later if e['payload']['reason'] == 'balance_llm']
-  assert tie['payload']['llm_called'] and tie['payload']['llm_used']
-  assert tie['payload']['ambiguity']['signals']
-  assert len(tie['payload']['ambiguity']['candidates']) >= 2
-  [decision] = [
+  ties = [e for e in later if e['payload']['reason'] == 'balance_llm']
+  for tie in ties:
+    assert tie['payload']['llm_called'] and tie['payload']['llm_used']
+    assert tie['payload']['ambiguity']['signals']
+    assert len(tie['payload']['ambiguity']['candidates']) >= 2
+  decisions = [
     d for d in diagnostics['decisions'] if d['reason'] == 'balance_llm'
   ]
-  assert decision['selected'] == tie['agent_id'] and decision['llm_used']
+  assert [d['selected'] for d in decisions] == [t['agent_id'] for t in ties]
+  assert all(d['llm_used'] for d in decisions)
+  coordination = [
+    u for u in diagnostics['usage'] if u['agent_id'] == 'coordinator'
+  ]
+  assert [u['calls'] for u in coordination] == [len(ties)]
 
   # Memory summaries were made, versioned and used by later turns.
   memory = [e['payload'] for e in events if e['kind'] == 'memory_updated']
