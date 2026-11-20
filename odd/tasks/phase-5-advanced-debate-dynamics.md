@@ -65,7 +65,7 @@ and persistence. 6. Diagnostic transparency.
   cancellations, retries, cache hits logged from the metered client;
   `AGORA_COORDINATOR_MODEL` / `AGORA_SUMMARY_MODEL` resolution; new
   purposes `coordination` and `summary`. Route: delegated (writer
-  trigger: 2+ non-trivial files). Commit: see T2 evidence.
+  trigger: 2+ non-trivial files). Commit `1cc4f29`.
 - [ ] **T3 Direct challenges and reply requests** — structured mention
   intents (challenge, clarification, question, reply request) linked to
   target intervention ids; target validation; persisted challenges with
@@ -121,7 +121,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 ## Progress
 
 Branch created; mapping done (coordinator, memory, metered client,
-SQLite, logging, frontend). T1 done (`9094cda`). T2 done. Next: T3.
+SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`). Next: T3.
 
 ### T1 evidence
 
