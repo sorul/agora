@@ -14,8 +14,9 @@ from agora.api.dependencies import (
   get_runner,
   get_write_lock,
 )
-from agora.api.queries import load_debate_detail
+from agora.api.queries import load_challenges, load_debate_detail
 from agora.api.schemas import (
+  ChallengeOut,
   DebateCreateIn,
   DebateDefaultsOut,
   DebateDetailOut,
@@ -183,3 +184,14 @@ async def get_debate(
   if detail is None:
     raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
   return detail
+
+
+@router.get('/{debate_id}/challenges')
+async def list_debate_challenges(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+) -> list[ChallengeOut]:
+  """The debate's direct challenges between parties, oldest first."""
+  if await SqliteDebateRepository(database).get(debate_id) is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+  return await load_challenges(database, debate_id)

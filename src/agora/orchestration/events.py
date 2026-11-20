@@ -73,6 +73,20 @@ Event types and payload fields:
   (and its correction events); terminal outcomes, right after the
   terminal `debate.status`. The same entries are in later snapshots
   (`directed_questions`); clients replace by `id`.
+- `challenge.created` / `challenge.resolved`: a direct challenge between
+  parties (see `agora.debate.challenges`) was stored or changed status,
+  published after the commit: `id`, `debate_id`, `source_intervention_id`,
+  `source_agent_id`, `target_agent_id`, `target_intervention_id` (or
+  `None`), `kind` (`challenge`|`question`|`clarification`|
+  `reply_request`), `status` (`pending`|`answered`|`expired`|`dropped`),
+  `round_number`, `resolved_by_intervention_id`, `resolved_round`,
+  `reason` (`no_reply`|`topic_changed`, or `None`), `created_at`,
+  `resolved_at`. A turn's are published right after its
+  `intervention.completed` (resolved first, then created), whose payload
+  also lists the challenges it created (`challenges`: `id`,
+  `target_agent_id`, `kind`); expiries right after `round.started`;
+  drops right after the topic change's `intervention.completed`.
+  Clients replace by `id`; `GET /debates/{id}/challenges` lists them.
 - `error`: `code`, `message` (Spanish).
 
 Connection-only messages (`ConnectionMessageType`) are sent by the
@@ -107,6 +121,8 @@ EventType = Literal[
   'cost.updated',
   'budget.updated',
   'question.updated',
+  'challenge.created',
+  'challenge.resolved',
   'error',
 ]
 

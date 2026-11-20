@@ -22,6 +22,7 @@ from agora.billing.models import (
   format_eur,
 )
 from agora.debate.budget import BudgetChange
+from agora.debate.challenges import Challenge
 from agora.debate.models import (
   GROUNDING_MODES,
   Debate,
@@ -554,6 +555,48 @@ class DirectedQuestionOut(_Out):
       reason=question.reason,
       created_at=question.created_at,
       resolved_at=question.resolved_at,
+    )
+
+
+class ChallengeOut(_Out):
+  """One direct challenge between parties (see
+  `agora.debate.challenges`). Same fields as the `challenge.created` /
+  `challenge.resolved` event payloads."""
+
+  id: int
+  debate_id: str
+  source_intervention_id: str
+  source_agent_id: str
+  target_agent_id: str
+  target_intervention_id: str | None
+  kind: Literal['challenge', 'question', 'clarification', 'reply_request']
+  status: Literal['pending', 'answered', 'expired', 'dropped']
+  round_number: int
+  resolved_by_intervention_id: str | None
+  resolved_round: int | None
+  reason: str | None
+  created_at: datetime
+  resolved_at: datetime | None
+
+  @classmethod
+  def of(cls, challenge: Challenge) -> 'ChallengeOut':
+    if challenge.id is None:
+      raise ValueError('a stored challenge has an id')
+    return cls(
+      id=challenge.id,
+      debate_id=challenge.debate_id,
+      source_intervention_id=challenge.source_intervention_id,
+      source_agent_id=challenge.source_agent_id,
+      target_agent_id=challenge.target_agent_id,
+      target_intervention_id=challenge.target_intervention_id,
+      kind=challenge.kind,
+      status=challenge.status.value,
+      round_number=challenge.round_number,
+      resolved_by_intervention_id=challenge.resolved_by_intervention_id,
+      resolved_round=challenge.resolved_round,
+      reason=challenge.reason,
+      created_at=challenge.created_at,
+      resolved_at=challenge.resolved_at,
     )
 
 

@@ -504,4 +504,32 @@ MIGRATIONS: tuple[str, ...] = (
   """
   ALTER TABLE cost_records ADD COLUMN latency_ms INTEGER;
   """,
+  # 20: direct challenges between parties (see `agora.debate.challenges`),
+  # written with the turn they come from. Older debates simply have none:
+  # their mentions are not backfilled (the coordinator never needed them
+  # across rounds before).
+  """
+  CREATE TABLE challenges (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    source_intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    source_agent_id TEXT NOT NULL,
+    target_agent_id TEXT NOT NULL,
+    target_intervention_id TEXT REFERENCES interventions (id),
+    kind TEXT NOT NULL CHECK (
+      kind IN ('challenge', 'question', 'clarification', 'reply_request')
+    ),
+    status TEXT NOT NULL CHECK (
+      status IN ('pending', 'answered', 'expired', 'dropped')
+    ),
+    round_number INTEGER NOT NULL,
+    resolved_by_intervention_id TEXT REFERENCES interventions (id),
+    resolved_round INTEGER,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX challenges_debate_status ON challenges (debate_id, status);
+  """,
 )

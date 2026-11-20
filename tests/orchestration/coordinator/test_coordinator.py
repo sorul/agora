@@ -289,6 +289,7 @@ def test_default_rules_order() -> None:
   assert [rule.name for rule in default_rules()] == [
     'moderator_priority',
     'pending_reply',
+    'reply_request',
     'opening',
     'balance',
   ]

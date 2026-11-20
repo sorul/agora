@@ -5,6 +5,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
 
+from agora.debate.challenges import Challenge
 from agora.debate.commands import CommandRecord, PendingCommand
 from agora.debate.models import (
   Debate,
@@ -101,6 +102,48 @@ class DirectedQuestionRepository(Protocol):
 
   async def settle_terminal(self) -> list[DirectedQuestion]:
     """Settle every pending question of a terminal debate (committed)."""
+    ...
+
+
+class ChallengeRepository(Protocol):
+  """Direct challenges between parties (see `agora.debate.challenges`).
+
+  Every write is no-commit: it runs inside a caller-owned
+  `UnitOfWork.transaction` (the turn's, or the topic change's).
+  """
+
+  async def insert(self, challenge: Challenge) -> Challenge:
+    """Store a new challenge; returns it with its `id`."""
+    ...
+
+  async def resolve(
+    self,
+    ids: Sequence[int],
+    intervention_id: str,
+    *,
+    debate_id: str,
+    round_number: int,
+  ) -> list[Challenge]:
+    """Mark the pending ones of `ids` answered by `intervention_id`; the
+    updated challenges (only those that were still pending)."""
+    ...
+
+  async def expire(
+    self, debate_id: str, *, created_before_round: int, round_number: int
+  ) -> list[Challenge]:
+    """Expire the pending challenges created before the given round."""
+    ...
+
+  async def drop_pending(
+    self, debate_id: str, *, reason: str, round_number: int | None
+  ) -> list[Challenge]:
+    """Drop every pending challenge of the debate with `reason`."""
+    ...
+
+  async def list_for_debate(self, debate_id: str) -> list[Challenge]: ...
+
+  async def pending(self, debate_id: str) -> list[Challenge]:
+    """Pending challenges, oldest first."""
     ...
 
 

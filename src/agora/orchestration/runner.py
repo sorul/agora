@@ -158,6 +158,7 @@ from agora.billing.metered import CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.budget import BudgetChange, below_committed_message
+from agora.debate.challenges import DROPPED_REASON, Challenge
 from agora.debate.commands import CommandRecord
 from agora.debate.errors import (
   DebateNotFoundError,
@@ -178,7 +179,12 @@ from agora.debate.questions import (
   QUESTION_UNANSWERABLE,
   DirectedQuestion,
 )
-from agora.llm.catalog import ModelProfile, intervention_max_tokens, profile_for
+from agora.llm.catalog import (
+  ModelProfile,
+  intervention_max_tokens,
+  profile_for,
+  resolve_role_model,
+)
 from agora.llm.errors import (
   LLMAuthenticationError,
   LLMError,
@@ -188,6 +194,10 @@ from agora.llm.errors import (
 from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
 from agora.observability import TraceRecorder, TraceStore, bind_log_context
+from agora.orchestration.challenges import (
+  publish_challenges,
+  trace_payload,
+)
 from agora.orchestration.directed_questions import (
   publish_question,
   question_feasible,
@@ -208,6 +218,9 @@ from agora.orchestration.graph import (
 from agora.orchestration.grounding import RetrievalProvider
 from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
+from agora.persistence.sqlite.challenge_repository import (
+  SqliteChallengeRepository,
+)
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
@@ -638,6 +651,7 @@ class DebateRunner:
       repo = SqliteDirectedQuestionRepository(conn)
       target = _directed_to(entry)
       question: DirectedQuestion | None = None
+      dropped: list[Challenge] = []
       async with transaction(conn):
         # Under the write lock: neither a terminal status (which settles
         # the pending questions), nor a turn, round end or other question
@@ -683,14 +697,42 @@ class DebateRunner:
               created_at=intervention.created_at,
             )
           )
+        if entry.kind is InterventionKind.TOPIC_CHANGE:
+          # Kept simple: every pending challenge belongs to the old topic.
+          dropped = await SqliteChallengeRepository(conn).drop_pending(
+            debate_id,
+            reason=DROPPED_REASON,
+            round_number=intervention.round_number or None,
+          )
         if command is not None:
           await SqliteModeratorCommandRepository(conn).save(_settled(command))
       await publish_intervention(self._sink, debates, intervention)
       if question is not None:
         await publish_question(self._sink, question)
+      if dropped:
+        await self._announce_dropped(intervention, dropped)
     finally:
       await conn.close()
     return intervention
+
+  async def _announce_dropped(
+    self, topic_change: Intervention, dropped: list[Challenge]
+  ) -> None:
+    """Publish and trace the challenges a topic change dropped."""
+    await publish_challenges(self._sink, 'challenge.resolved', dropped)
+    recorder = TraceRecorder(self._open_trace)
+    try:
+      for challenge in dropped:
+        await recorder.record(
+          topic_change.debate_id,
+          'challenge',
+          round_number=challenge.resolved_round,
+          intervention_id=topic_change.id,
+          agent_id=challenge.source_agent_id,
+          payload=trace_payload('dropped', challenge),
+        )
+    finally:
+      await recorder.close()
 
   async def _read(self, debate_id: str) -> Debate | None:
     conn = await self._connect()
@@ -923,7 +965,7 @@ class DebateRunner:
     )
     documents = SqliteDocumentRepository(conn)
     profile = self._debate_profile(debate)
-    checker = profile_for(self._settings.fact_check_model or profile.id)
+    checker = resolve_role_model('fact_check', profile.id, self._settings)
     return DebateContext(
       debate=debate,
       participants=participants,
@@ -942,6 +984,9 @@ class DebateRunner:
       # The same metered client: verification calls count towards the
       # budget and are recorded in the ledger like interventions.
       questions=SqliteDirectedQuestionRepository(conn),
+      challenges=SqliteChallengeRepository(conn),
+      challenge_expiry_rounds=self._settings.challenge_expiry_rounds,
+      max_pair_exchanges=self._settings.max_pair_exchanges,
       fact_check=RoundFactCheckStage(
         llm=llm,
         verifications=SqliteVerificationRepository(conn),

@@ -138,13 +138,13 @@ The backend uses a screaming layout: top-level packages name features.
 
 | Package | Role | Kind |
 |---------|------|------|
-| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`), directed-question states (`questions`), `UnitOfWork` and `DirectedQuestionRepository` ports | Domain + port |
+| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`), directed-question states (`questions`), direct challenges (`challenges`), `UnitOfWork`, `DirectedQuestionRepository` and `ChallengeRepository` ports | Domain + port |
 | `agora.personas` | `Party` (with `color`), `Spokesperson`, `Participant`; the single real catalog + idempotent seeding | Domain |
 | `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
 | `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
-| `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator and `@ACRONYM` mention parsing | Application |
-| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), startup recovery (`recovery`) | Application |
-| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question repositories | Adapter |
+| `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator, `@ACRONYM` mention parsing and intent classification | Application |
+| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), startup recovery (`recovery`) | Application |
+| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge repositories | Adapter |
 | `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
 | `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
 | `agora.verification` | Claims, verdicts, round verifications; repository and document-lookup ports; `FactChecker` service, Spanish prompts, JSON schemas, `round_report` serializer | Domain + port + application |
@@ -370,13 +370,71 @@ order; the first that returns a speaker wins.
 | Rule | Picks |
 |------|-------|
 | `moderator_priority` | The party a pending moderator question is addressed to, if still eligible (see [directed turns](#moderator-messages-and-topic-changes)). |
-| `pending_reply` | The oldest party addressed with `@ACRONYM` that still owes a reply. |
+| `pending_reply` | The target of the oldest pending challenge, question or clarification it may answer (see [Direct challenges](#direct-challenges)); without challenge tracking, the oldest party addressed with `@ACRONYM` this round. The reason name is kept for compatibility. |
+| `reply_request` | The requester of the oldest honorable reply request. |
 | `opening` | Round 1: every participant once, in configured order. |
 | `balance` | Fewest turns this round, then least recently spoken, then order. |
 
 Guards on every rule: a per-agent cap of
 `ceil(max_interventions_per_round / participants) + 1` turns per round,
 and no consecutive turns while an alternative exists.
+
+### Direct challenges
+
+Every valid `@ACRONYM` mention in a completed party turn becomes one
+`challenges` row (migration 20), written in the turn's own transaction
+(resolutions first, then the new rows). Its intent is deterministic
+(`classify_mentions`, from the mention's sentence, accents and case
+ignored; no LLM call, nothing hidden in the visible text):
+
+| Kind | Sentence cue | Resolved by |
+|------|--------------|-------------|
+| `reply_request` | `pido la palabra`, `solicito réplica`, `quiero replicar`, `turno de réplica`… (the requester is the *source*) | The requester's next turn |
+| `clarification` | `aclare`, `aclárenos`, `precise`, `explique`, `explicar`… | The target's next turn |
+| `question` | Ends with `?` or contains `¿` | The target's next turn |
+| `challenge` | Anything else (default) | The target's next turn |
+
+Rows link `source_intervention_id` and `target_intervention_id` (the
+target's latest party turn before, `null` if it had not spoken). Unknown
+acronyms and self mentions create nothing: they are logged and traced
+(`challenge`, `invalid_target`). A target's turn answers the pending
+entries of the oldest source plus those of every source it mentions;
+the others stay pending. Statuses move once: `pending` → `answered`
+(`resolved_by_intervention_id`, `resolved_round`), → `expired`
+(`no_reply`, when round `round_number + AGORA_CHALLENGE_EXPIRY_ROUNDS`
+starts, in a short transaction before `round.started`), → `dropped`
+(`topic_changed`, every pending row, in the topic change's transaction;
+kept simple on purpose: nothing is matched against the new topic). A
+debate that ends keeps its pending rows as history.
+
+The graph reads the pending rows before every decision
+(`CoordinatorState.challenges`, `challenge_tracking`), so they carry
+across rounds, pauses and restarts; the replay rebuilds the anti-loop
+count and the reply requests used from the rows each turn resolved.
+Old checkpoints load: every new state field has a default. Guards:
+
+- Anti-loop: after `AGORA_MAX_PAIR_EXCHANGES` consecutive turns that
+  answered a challenge between the same two parties, `pending_reply`
+  skips that pair and defers to the later rules; any other turn resets
+  the count.
+- Reply requests: honored at most once per round per requester, and
+  only if it was targeted by a challenge (pending, or a mention this
+  round) or has fewer turns than the round's average. A turn of the
+  requester consumes its pending requests whichever rule chose it, so
+  repeated requests never grant extra turns.
+- The per-agent cap, the no-consecutive guard and the round limits
+  always apply; the moderator always wins. A round stays open while a
+  challenge can be answered or a reply request honored.
+
+The speaker's prompt lists up to three pending challenges addressed to
+it (`@SIGLA`, kind, turn number) and the system prompt explains how to
+challenge, ask, request a clarification or ask for the floor with
+`@SIGLA`. Events `challenge.created` / `challenge.resolved`, the
+`challenges` list in `intervention.completed`, and
+`GET /api/debates/{id}/challenges` expose them; trace `challenge`
+events record `created`, `resolved`, `expired` and `dropped`, and the
+`speaker_selected` payload carries `pending_challenges` (counts by
+kind).
 
 A round ends with one of these reasons:
 
@@ -983,8 +1041,10 @@ Phase 5:
 |---|--------|
 | 18 | `debate_trace_events(id AUTOINCREMENT, debate_id, ts, kind, round_number, intervention_id, agent_id, payload, created_at)`: FK cascade on debate, index `(debate_id, id)`; no existing table changes (see [Observability](#observability)) |
 | 19 | `cost_records.latency_ms INTEGER` (nullable; older rows keep `NULL`) |
+| 20 | `challenges(id, debate_id, source_intervention_id, source_agent_id, target_agent_id, target_intervention_id, kind, status, round_number, resolved_by_intervention_id, resolved_round, reason, created_at, resolved_at)`: CHECK on `kind` and `status`, FK cascade on debate and source turn, index `(debate_id, status)`; no backfill (see [Direct challenges](#direct-challenges)) |
 
-Debates stored before 18 have no trace events (`[]`).
+Debates stored before 18 have no trace events (`[]`); before 20, no
+challenges (`[]`).
 
 ## Knowledge (local RAG)
 
@@ -1473,6 +1533,7 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `POST` | `/api/documents/{id}/reindex` | `200`; `404` unknown; `410` managed copy missing |
 | `DELETE` | `/api/documents/{id}` | `204`; `404` unknown |
 | `GET` | `/api/documents/{id}/chunks/{chunk_id}` | The stored passage (file, page, section, text); `404` if not in the active index |
+| `GET` | `/api/debates/{id}/challenges` | The debate's direct challenges, oldest first (same fields as the `challenge.*` events); `404` if unknown |
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
 
 `config.fact_check_enabled` (default `true`) is accepted on creation and
@@ -1556,6 +1617,7 @@ Client messages are the nine moderator commands of the
 | `correction.recorded` | `intervention_id`, `claim_id`, `ref`, `kind` | Every stored correction row, after any `claim.resolved` of that intervention. |
 | `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete`, `committed_eur` | Decimal strings; see the call ledger. `committed_eur` = `max(total, guard.committed)`. |
 | `budget.updated` | `max_cost_eur`, `previous_eur`, `committed_eur`, `remaining_eur`, `command_id` | After a `set_budget` is stored. |
+| `challenge.created` / `challenge.resolved` | A `GET …/challenges` entry | After the commit: a turn's right after its `intervention.completed` (resolved, then created; that payload also lists `challenges`: `id`, `target_agent_id`, `kind`), expiries right after `round.started`, drops right after the topic change; replace by `id`. |
 | `question.updated` | Same shape as a `directed_questions` entry | After the commit of a creation, an answer or a terminal outcome (see [Directed questions](#directed-questions)); replace by `id`. |
 | `command.accepted` | `command_id`, `type` | Sender only, `seq: null`, after the effect is persisted. |
 | `command.rejected` | `command_id`, `type`, `code`, `message` | Sender only, `seq: null`. Phase 4.1 codes: `question_unanswerable`, `command_interrupted`. A resent `command_id` replays the stored ack. |
@@ -1652,9 +1714,11 @@ over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
 `SqliteTraceRepository.list_for_debate` returns a debate's events in
 recording order (`id`, AUTOINCREMENT) for reconstruction.
 
-Written today: `speaker_selected` (select_speaker step: reason and
-reserved sequence), `budget_paused` (reason) and `execution_failed`
-(reason, error type). Later Phase 5 tasks add the other kinds.
+Written today: `speaker_selected` (select_speaker step: reason,
+reserved sequence and `pending_challenges` counts), `challenge`
+(`created`, `resolved`, `expired`, `dropped`, `invalid_target`),
+`budget_paused` (reason) and `execution_failed` (reason, error type).
+Later Phase 5 tasks add the other kinds.
 
 Transactions: each run's `TraceRecorder` writes through its **own**
 connection (`SqliteTraceRepository.open`, opened lazily on the first
@@ -1688,6 +1752,8 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
 | `AGORA_COORDINATOR_MODEL` | unset | Model of the LLM coordinator fallback (Phase 5); unset uses each debate's model. |
 | `AGORA_SUMMARY_MODEL` | unset | Model of the memory summarizer (Phase 5); unset uses each debate's model. |
+| `AGORA_CHALLENGE_EXPIRY_ROUNDS` | `2` | A pending challenge expires when this many rounds started after its own (1–50). |
+| `AGORA_MAX_PAIR_EXCHANGES` | `2` | Consecutive challenge answers between the same two parties before the coordinator defers to balance (1–50). |
 | `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included (a truncation retry too); exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |

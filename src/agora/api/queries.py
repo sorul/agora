@@ -6,6 +6,7 @@ import aiosqlite
 
 from agora.api.schemas import (
   BudgetChangeOut,
+  ChallengeOut,
   CostsOut,
   DebateDetailOut,
   DebateOut,
@@ -17,6 +18,9 @@ from agora.api.schemas import (
 )
 from agora.debate.moderation import current_topic
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
+from agora.persistence.sqlite.challenge_repository import (
+  SqliteChallengeRepository,
+)
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
@@ -99,3 +103,13 @@ async def load_debate_detail(
       )
     ],
   )
+
+
+async def load_challenges(
+  conn: aiosqlite.Connection, debate_id: str
+) -> list[ChallengeOut]:
+  """The debate's direct challenges, oldest first (empty when none)."""
+  return [
+    ChallengeOut.of(c)
+    for c in await SqliteChallengeRepository(conn).list_for_debate(debate_id)
+  ]

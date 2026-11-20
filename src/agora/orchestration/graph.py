@@ -93,6 +93,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from agora.billing.budget import BudgetGuard
+from agora.debate.challenges import Challenge, ChallengeStatus
 from agora.debate.models import (
   Debate,
   DebateStatus,
@@ -101,6 +102,7 @@ from agora.debate.models import (
 )
 from agora.debate.moderation import pending_directive
 from agora.debate.ports import (
+  ChallengeRepository,
   DebateRepository,
   DirectedQuestionRepository,
   RoundRepository,
@@ -124,13 +126,22 @@ from agora.observability import (
   TraceRecorder,
   bind_log_context,
 )
+from agora.orchestration.challenges import (
+  ChallengePlan,
+  challenge_ref,
+  pending_for_coordinator,
+  plan_challenges,
+  publish_challenges,
+  resolution_of,
+  trace_payload,
+)
 from agora.orchestration.coordinator import (
   CoordinatorState,
   EndRound,
   ParticipantRef,
   SpeakerSelected,
+  classify_mentions,
   decide,
-  parse_mentions,
   record_turn,
   start_round,
 )
@@ -166,6 +177,7 @@ from agora.orchestration.memory import (
   select_turn_memory,
 )
 from agora.orchestration.prompts import (
+  ChallengeNote,
   TurnContext,
   build_documentary_messages,
   build_intervention_messages,
@@ -234,6 +246,11 @@ class DebateContext:
   # Directed questions (same connection as `debates`); without it the
   # directive is derived from the transcript and nothing is answered.
   questions: DirectedQuestionRepository | None = None
+  # Direct challenges (same connection as `debates`); without it the
+  # coordinator keeps the Phase 1 per-round pending replies.
+  challenges: ChallengeRepository | None = None
+  challenge_expiry_rounds: int = 2
+  max_pair_exchanges: int = 2
   live: LiveIntervention | None = None
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
@@ -326,13 +343,16 @@ class DebateContext:
     requested: Sequence[CorrectionMarker] = (),
     *,
     answers: int | None = None,
+    challenges: ChallengePlan | None = None,
   ) -> None:
     """Store the intervention and the corrections it makes
     (`requested`: those its metadata block declared, already withheld
     from it) in one transaction, then announce them. `answers` is the
     id of the directed question presented in the turn's prompt: it is
     marked answered by this intervention in the same transaction (only
-    if still pending) and announced after the corrections.
+    if still pending) and announced after the corrections. `challenges`
+    are stored (created ones) and marked answered (resolved ones, only
+    if still pending) in the same transaction, and announced last.
 
     A cancellation that arrives while the commit is pending surfaces
     once it has settled (see `transaction`). If the turn was stored
@@ -346,6 +366,7 @@ class DebateContext:
       )
     moved: list[str] = []
     answered: DirectedQuestion | None = None
+    settled = _Settled()
     try:
       async with self.transactions.transaction():
         await self.debates.insert_intervention(intervention)
@@ -360,14 +381,20 @@ class DebateContext:
             debate_id=self.debate_id,
             speaker=intervention.speaker_id,
           )
+        if self.challenges is not None and challenges is not None:
+          settled = await _write_challenges(
+            self.challenges, intervention, challenges
+          )
     except asyncio.CancelledError:
       # The cancellation wins over any failure to read or announce: the
       # runner's `_close_live` then reports whatever is stored.
       with contextlib.suppress(Exception):
         if await self._is_stored(intervention):
-          await self._announce_stored(intervention, planned, moved, answered)
+          await self._announce_stored(
+            intervention, planned, moved, answered, settled
+          )
       raise
-    await self._announce_stored(intervention, planned, moved, answered)
+    await self._announce_stored(intervention, planned, moved, answered, settled)
 
   async def _is_stored(self, intervention: Intervention) -> bool:
     stored = await self.debates.list_interventions(
@@ -381,9 +408,13 @@ class DebateContext:
     planned: Sequence[PlannedCorrection],
     moved: Sequence[str],
     answered: DirectedQuestion | None = None,
+    settled: '_Settled | None' = None,
   ) -> None:
     self.turn_sequence = None
-    await announce_intervention(self, intervention)
+    refs = None
+    if self.challenges is not None:
+      refs = [] if settled is None else settled.created
+    await announce_intervention(self, intervention, refs)
     self.live = None
     if self.fact_check is not None:
       await announce_corrections(
@@ -395,14 +426,51 @@ class DebateContext:
       )
     if answered is not None:
       await publish_question(self.sink, answered)
+    if settled is not None:
+      await self.announce_challenges(settled.resolved, 'resolved')
+      await self.announce_challenges(settled.created, 'created')
+
+  async def announce_challenges(
+    self, challenges: Sequence[Challenge], event: str
+  ) -> None:
+    """Publish (`challenge.created` or `challenge.resolved`) and trace
+    challenges already committed."""
+    await publish_challenges(
+      self.sink,
+      'challenge.created' if event == 'created' else 'challenge.resolved',
+      challenges,
+    )
+    for challenge in challenges:
+      await self.record_trace(
+        'challenge',
+        round_number=challenge.resolved_round or challenge.round_number,
+        intervention_id=challenge.resolved_by_intervention_id
+        or challenge.source_intervention_id,
+        agent_id=challenge.source_agent_id,
+        payload=trace_payload(_trace_event(event, challenge), challenge),
+      )
+
+  async def expire_challenges(self, number: int) -> list[Challenge]:
+    """Expire, in one short transaction, the pending challenges made
+    `challenge_expiry_rounds` or more rounds before round `number`."""
+    if self.challenges is None or number <= self.challenge_expiry_rounds:
+      return []
+    async with self.transactions.transaction():
+      return await self.challenges.expire(
+        self.debate_id,
+        created_before_round=number - self.challenge_expiry_rounds + 1,
+        round_number=number,
+      )
 
   async def begin_round(self, number: int) -> None:
     self.round_ending = False
     await self.rounds.start_round(self.debate_id, number)
     self.open_round = number
+    expired = await self.expire_challenges(number)
     await self.sink.publish(
       'round.started', self.debate_id, {'round_number': number}
     )
+    await self.announce_challenges(expired, 'resolved')
 
   async def reopen_round(self, number: int) -> None:
     """Continue a round a pause or crash left open (or cancelled)."""
@@ -441,6 +509,8 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       ),
       round_number=1,
       max_interventions_per_round=config.max_interventions_per_round,
+      challenge_tracking=ctx.challenges is not None,
+      max_pair_exchanges=ctx.max_pair_exchanges,
     )
     if number > 1 or reopen:
       coordinator = await _replay(ctx, coordinator, number, include_open=reopen)
@@ -450,11 +520,15 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     coordinator = _coordinator(state)
     async with ctx.transcript_lock:
       transcript = await ctx.debates.list_interventions(ctx.debate_id)
-      coordinator = coordinator.model_copy(
-        update={
-          'moderator_directive': await _directive(ctx, transcript, coordinator)
-        }
-      )
+      update: dict[str, Any] = {
+        'moderator_directive': await _directive(ctx, transcript, coordinator)
+      }
+      if ctx.challenges is not None:
+        update['challenges'] = pending_for_coordinator(
+          await ctx.challenges.pending(ctx.debate_id)
+        )
+        update['challenge_tracking'] = True
+      coordinator = coordinator.model_copy(update=update)
       next_sequence = max(
         state['next_sequence'],
         max((i.sequence for i in transcript), default=0) + 1,
@@ -477,7 +551,11 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         'speaker_selected',
         round_number=number,
         agent_id=decision.party_id,
-        payload={'reason': decision.reason, 'sequence': next_sequence},
+        payload={
+          'reason': decision.reason,
+          'sequence': next_sequence,
+          'pending_challenges': coordinator.challenge_counts(),
+        },
       )
     return {
       'coordinator': coordinator.model_dump(mode='json'),
@@ -490,7 +568,11 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     decision = SpeakerSelected.model_validate(state['decision'])
     speaker = ctx.by_party[decision.party_id]
     addressed_by = None
-    if decision.reason == 'pending_reply':
+    pending: list[Challenge] = []
+    if ctx.challenges is not None:
+      pending = await ctx.challenges.pending(ctx.debate_id)
+      addressed_by = _challenge_counterpart(pending, decision)
+    elif decision.reason == 'pending_reply':
       addressed_by = next(
         (
           p.requested_by
@@ -543,6 +625,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       addressed_by=(
         None if addressed_by is None else ctx.by_party[addressed_by]
       ),
+      challenges=_challenge_notes(ctx, pending, speaker.party.id, transcript),
     )
     documentary = config.grounding_mode == 'documentary'
     evidence: tuple[EvidencePassage, ...] = ()
@@ -665,9 +748,29 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     requested = _requested_corrections(
       limiter, read_to_end, ctx.debate_id, live.intervention_id
     )
-    addressed_to = parse_mentions(
+    scan = classify_mentions(
       content, coordinator.participants, speaker.party.id
     )
+    addressed_to = scan.addressed
+    for invalid in scan.invalid:
+      logger.info(
+        'Debate %s: intervention %s ignored mention @%s (%s)',
+        ctx.debate_id,
+        live.intervention_id,
+        invalid.acronym,
+        invalid.reason,
+      )
+      await ctx.record_trace(
+        'challenge',
+        round_number=coordinator.round_number,
+        intervention_id=live.intervention_id,
+        agent_id=speaker.party.id,
+        payload={
+          'event': 'invalid_target',
+          'acronym': invalid.acronym,
+          'reason': invalid.reason,
+        },
+      )
     grounding: dict[str, Any] = {}
     if documentary:
       outcome = validate_citations(content, evidence)
@@ -688,12 +791,25 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       truncated=limiter.truncated,
       **grounding,
     )
+    plan = None
+    if ctx.challenges is not None:
+      plan = plan_challenges(
+        scan, intervention=intervention, transcript=transcript, pending=pending
+      )
     await ctx.persist_intervention(
       intervention,
       requested,
       answers=None if answering is None else answering[0].id,
+      challenges=plan,
     )
-    updated = record_turn(coordinator, speaker.party.id, addressed_to)
+    updated = record_turn(
+      coordinator,
+      speaker.party.id,
+      addressed_to,
+      exchange_with=None if plan is None else plan.resolution.exchange_with,
+      used_reply_request=plan is not None
+      and plan.resolution.used_reply_request,
+    )
     return {
       'coordinator': updated.model_dump(mode='json'),
       'decision': None,
@@ -774,25 +890,32 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
 
 
 async def announce_intervention(
-  ctx: DebateContext, intervention: Intervention
+  ctx: DebateContext,
+  intervention: Intervention,
+  challenges: Sequence[Challenge] | None = None,
 ) -> None:
   """Publish `intervention.completed` and store the event's `seq`."""
-  await publish_intervention(ctx.sink, ctx.debates, intervention)
+  await publish_intervention(ctx.sink, ctx.debates, intervention, challenges)
 
 
 async def publish_intervention(
-  sink: EventSink, debates: DebateRepository, intervention: Intervention
+  sink: EventSink,
+  debates: DebateRepository,
+  intervention: Intervention,
+  challenges: Sequence[Challenge] | None = None,
 ) -> None:
   """Publish `intervention.completed` (party turns and moderator rows
-  alike) and store the event's `seq`."""
+  alike) and store the event's `seq`. With `challenges` (challenge
+  tracking on), the payload also lists those the turn created."""
+  payload: dict[str, Any] = {
+    'intervention': intervention.model_dump(mode='json', exclude={'event_seq'})
+  }
+  if challenges is not None:
+    payload['challenges'] = [challenge_ref(c) for c in challenges]
   event = await sink.publish(
     'intervention.completed',
     intervention.debate_id,
-    {
-      'intervention': intervention.model_dump(
-        mode='json', exclude={'event_seq'}
-      )
-    },
+    payload,
     intervention_id=intervention.id,
   )
   await debates.set_intervention_event_seq(intervention.id, event.seq)
@@ -846,7 +969,12 @@ async def _replay(
   With `include_open` (a resumed round), it is positioned after the
   persisted interventions of round `number` too, so per-round and
   per-party counts, pending replies and the last speaker carry on. A
-  cancelled intervention was never persisted, so it does not count."""
+  cancelled intervention was never persisted, so it does not count.
+  The anti-loop count and the reply requests used come from the
+  challenges each turn resolved (see `resolution_of`)."""
+  stored: list[Challenge] = []
+  if ctx.challenges is not None:
+    stored = await ctx.challenges.list_for_debate(ctx.debate_id)
   for intervention in await ctx.debates.list_interventions(ctx.debate_id):
     # Moderator rows are never turns: they count against no cap.
     if (
@@ -860,8 +988,13 @@ async def _replay(
       break
     if intervention.round_number != coordinator.round_number:
       coordinator = start_round(coordinator, intervention.round_number)
+    resolved = resolution_of(stored, intervention.id)
     coordinator = record_turn(
-      coordinator, intervention.speaker_id, intervention.addressed_to
+      coordinator,
+      intervention.speaker_id,
+      intervention.addressed_to,
+      exchange_with=resolved.exchange_with,
+      used_reply_request=resolved.used_reply_request,
     )
   if include_open and coordinator.round_number == number:
     return coordinator
@@ -883,6 +1016,81 @@ async def _directive(
     await ctx.questions.pending(ctx.debate_id), coordinator.eligible()
   )
   return None if question is None else question.target_party
+
+
+def _trace_event(event: str, challenge: Challenge) -> str:
+  """`created`, `resolved` (answered), `expired` or `dropped`."""
+  if event == 'created' or challenge.status is ChallengeStatus.ANSWERED:
+    return event
+  return challenge.status.value
+
+
+@dataclass(frozen=True)
+class _Settled:
+  """Challenges a turn's transaction created and resolved."""
+
+  created: list[Challenge] = field(default_factory=list)
+  resolved: list[Challenge] = field(default_factory=list)
+
+
+async def _write_challenges(
+  repo: ChallengeRepository, intervention: Intervention, plan: ChallengePlan
+) -> _Settled:
+  """Inside the turn's transaction: resolve first (a new challenge is
+  never resolved by the turn that made it), then create."""
+  resolved = await repo.resolve(
+    plan.resolution.ids,
+    intervention.id,
+    debate_id=intervention.debate_id,
+    round_number=intervention.round_number,
+  )
+  created = [await repo.insert(c) for c in plan.created]
+  return _Settled(created=created, resolved=resolved)
+
+
+def _challenge_counterpart(
+  pending: Sequence[Challenge], decision: SpeakerSelected
+) -> str | None:
+  """Whom the selected turn replies to: the source of the oldest
+  challenge it owes (`pending_reply`), or the target of its oldest reply
+  request (`reply_request`)."""
+  speaker = decision.party_id
+  if decision.reason == 'pending_reply':
+    owed = (
+      c.source_agent_id
+      for c in pending
+      if not c.is_reply_request and c.target_agent_id == speaker
+    )
+    return next(owed, None)
+  if decision.reason == 'reply_request':
+    requests = (
+      c.target_agent_id
+      for c in pending
+      if c.is_reply_request and c.source_agent_id == speaker
+    )
+    return next(requests, None)
+  return None
+
+
+def _challenge_notes(
+  ctx: DebateContext,
+  pending: Sequence[Challenge],
+  speaker_id: str,
+  transcript: Sequence[Intervention],
+) -> tuple[ChallengeNote, ...]:
+  """The pending challenges addressed to the speaker, for its prompt."""
+  sequences = {i.id: i.sequence for i in transcript}
+  return tuple(
+    ChallengeNote(
+      source=ctx.by_party[c.source_agent_id],
+      kind=c.kind,
+      sequence=sequences.get(c.source_intervention_id),
+    )
+    for c in pending
+    if not c.is_reply_request
+    and c.target_agent_id == speaker_id
+    and c.source_agent_id in ctx.by_party
+  )
 
 
 def _coordinator(state: DebateGraphState) -> CoordinatorState:

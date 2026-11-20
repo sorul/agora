@@ -243,16 +243,46 @@ class ModeratorContext:
 
 
 @dataclass(frozen=True)
+class ChallengeNote:
+  """A pending challenge addressed to the speaker: who made it, its kind
+  (see `agora.debate.challenges`) and the sequence of the turn it was
+  made in, when known."""
+
+  source: Participant
+  kind: str
+  sequence: int | None = None
+
+
+# At most this many pending challenges are listed in a prompt.
+CHALLENGE_NOTES_LIMIT = 3
+CHALLENGE_KIND_LABELS = {
+  'challenge': 'réplica',
+  'question': 'pregunta',
+  'clarification': 'petición de aclaración',
+}
+# How to challenge naturally; appended to the mention rule.
+MENTION_RULE = (
+  '- Puedes dirigirte a otro participante escribiendo @ seguido de su '
+  'sigla: para rebatirle, para preguntarle («¿…?»), para pedirle que '
+  'aclare o precise algo, o para pedir la palabra y replicarle («pido la '
+  'palabra», «solicito réplica»). Hazlo con naturalidad y solo cuando '
+  'aporte al debate.'
+)
+
+
+@dataclass(frozen=True)
 class TurnContext:
   """What kind of turn the speaker takes.
 
   `addressed_by` is the participant whose mention the speaker is replying
-  to, if any.
+  to, if any. `challenges` are the pending challenges addressed to the
+  speaker (oldest first; at most `CHALLENGE_NOTES_LIMIT` are shown).
   """
 
   round_number: int
   is_opening: bool
   addressed_by: Participant | None = None
+  challenges: tuple[ChallengeNote, ...] = ()
 
 
 def _identity(speaker: Participant) -> str:
@@ -317,9 +347,7 @@ def build_system_prompt(
       f'{verification}'
       f'{moderator}'
       '- No incluyas citas bibliográficas, referencias ni enlaces.\n'
-      f'- Responde con un máximo de {max_words} palabras.\n'
-      '- Puedes dirigirte a otro participante escribiendo @ seguido de su '
-      'sigla.',
+      f'- Responde con un máximo de {max_words} palabras.\n' + MENTION_RULE,
       _roster(participants),
     )
   )
@@ -473,6 +501,9 @@ def _turn_instruction(
   moderation: ModeratorContext | None = None,
 ) -> str:
   instruction = _base_instruction(speaker, turn, documentary=documentary)
+  notes = _challenge_notes(turn.challenges)
+  if notes is not None:
+    instruction = f'{instruction}\n{notes}'
   directed = None if moderation is None else moderation.directed
   if directed is None:
     return instruction
@@ -483,6 +514,26 @@ def _turn_instruction(
   return (
     f'{instruction} El moderador se ha dirigido a ti con una {label}: '
     f'«{quoted}». Respóndela primero y después continúa el debate.'
+  )
+
+
+def _challenge_notes(notes: Sequence[ChallengeNote]) -> str | None:
+  if not notes:
+    return None
+  lines = []
+  for note in notes[:CHALLENGE_NOTES_LIMIT]:
+    label = CHALLENGE_KIND_LABELS.get(note.kind, 'réplica')
+    where = (
+      '' if note.sequence is None else f', intervención n.º {note.sequence}'
+    )
+    lines.append(f'- @{note.source.party.acronym} ({label}{where})')
+  more = len(notes) - CHALLENGE_NOTES_LIMIT
+  if more > 0:
+    lines.append(f'- … y {more} más')
+  listed = '\n'.join(lines)
+  return (
+    f'Interpelaciones pendientes dirigidas a ti:\n{listed}\n'
+    'Respóndelas con naturalidad dentro de tu intervención.'
   )
 
 
@@ -575,9 +626,7 @@ def build_documentary_system_prompt(
       '- Si no estás seguro de algo, reconoce la incertidumbre de forma '
       'explícita.\n'
       '- Acepta las críticas válidas de los demás participantes.\n'
-      f'- Responde con un máximo de {max_words} palabras.\n'
-      '- Puedes dirigirte a otro participante escribiendo @ seguido de su '
-      'sigla.',
+      f'- Responde con un máximo de {max_words} palabras.\n' + MENTION_RULE,
       _roster(participants),
     )
   )

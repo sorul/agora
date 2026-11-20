@@ -8,6 +8,7 @@ from agora.orchestration.coordinator.rules import (
   ModeratorPriorityRule,
   OpeningRule,
   PendingReplyRule,
+  ReplyRequestRule,
   Rule,
 )
 from agora.orchestration.coordinator.state import (
@@ -20,7 +21,9 @@ from agora.orchestration.coordinator.state import (
 
 
 def default_rules() -> list[Rule]:
-  """The Phase 1 rule chain, in priority order.
+  """The deterministic rule chain, in priority order: the moderator
+  always wins, then pending challenges (`pending_reply`), then reply
+  requests, the round-1 openings and balance.
 
   Extension point: Phase 5 appends an `LLMFallbackRule` at the end of this
   list; it only runs when every deterministic rule deferred, and the
@@ -29,6 +32,7 @@ def default_rules() -> list[Rule]:
   return [
     ModeratorPriorityRule(),
     PendingReplyRule(),
+    ReplyRequestRule(),
     OpeningRule(),
     BalanceRule(),
   ]
@@ -41,8 +45,10 @@ def decide(
 
   The round ends when it reached `max_interventions_per_round`, when every
   participant has spoken and no reply is pending (or directed), or when
-  nobody is eligible. Every chosen turn adds one intervention, so a round
-  always ends within `max_interventions_per_round` decisions.
+  nobody is eligible. With challenge tracking, a reply is pending while a
+  challenge can still be answered or a reply request honored. Every
+  chosen turn adds one intervention, so a round always ends within
+  `max_interventions_per_round` decisions.
   """
   if len(state.interventions) >= state.max_interventions_per_round:
     return EndRound(reason='max_interventions')
@@ -50,7 +56,12 @@ def decide(
   if not eligible:
     return EndRound(reason='no_eligible_speaker')
   everyone_spoke = all(state.count(p) > 0 for p in state.party_ids)
-  owes_reply = any(p.party_id in eligible for p in state.pending_replies)
+  if state.challenge_tracking:
+    owes_reply = bool(
+      state.owed_challenges() or state.honorable_reply_requests()
+    )
+  else:
+    owes_reply = any(p.party_id in eligible for p in state.pending_replies)
   directed = state.moderator_directive in eligible
   if everyone_spoke and not owes_reply and not directed:
     return EndRound(reason='all_spoke')
@@ -75,9 +86,21 @@ def apply_intervention(
 
 
 def record_turn(
-  state: CoordinatorState, speaker_id: str, addressed_to: Sequence[str]
+  state: CoordinatorState,
+  speaker_id: str,
+  addressed_to: Sequence[str],
+  *,
+  exchange_with: str | None = None,
+  used_reply_request: bool = False,
 ) -> CoordinatorState:
-  """Like `apply_intervention`, with addressees already resolved."""
+  """Like `apply_intervention`, with addressees already resolved.
+
+  `exchange_with`: the source of the challenge this turn answered, if
+  any; consecutive answers between the same pair are counted (see
+  `CoordinatorState.pair_capped`), any other turn resets the count.
+  `used_reply_request`: the turn consumed a reply request of the
+  speaker, which then grants nothing more this round.
+  """
   if speaker_id not in state.party_ids:
     raise ValueError(f'unknown speaker: {speaker_id}')
   pending = [p for p in state.pending_replies if p.party_id != speaker_id]
@@ -87,6 +110,14 @@ def record_turn(
     if known and party_id not in waiting:
       pending.append(PendingReply(party_id=party_id, requested_by=speaker_id))
       waiting.add(party_id)
+  pair: tuple[str, ...] = ()
+  exchanges = 0
+  if exchange_with is not None and exchange_with != speaker_id:
+    pair = tuple(sorted((speaker_id, exchange_with)))
+    exchanges = state.exchange_count + 1 if pair == state.exchange_pair else 1
+  used = state.reply_requests_used
+  if used_reply_request and speaker_id not in used:
+    used = (*used, speaker_id)
   turn = state.turn_counter + 1
   directive = state.moderator_directive
   return state.model_copy(
@@ -100,17 +131,22 @@ def record_turn(
       'turn_counter': turn,
       'last_spoken_turn': {**state.last_spoken_turn, speaker_id: turn},
       'moderator_directive': None if directive == speaker_id else directive,
+      'exchange_pair': pair,
+      'exchange_count': exchanges,
+      'reply_requests_used': used,
     }
   )
 
 
 def start_round(state: CoordinatorState, round_number: int) -> CoordinatorState:
-  """Reset per-round data; debate-wide history and last speaker remain."""
+  """Reset per-round data; debate-wide history, last speaker, pending
+  challenges and the exchange count remain."""
   return CoordinatorState.model_validate(
     {
       **state.model_dump(),
       'round_number': round_number,
       'interventions': (),
       'pending_replies': (),
+      'reply_requests_used': (),
     }
   )

@@ -51,6 +51,12 @@ class Settings(BaseSettings):
   # Resolved with `agora.llm.catalog.resolve_role_model`.
   coordinator_model: str | None = None
   summary_model: str | None = None
+  # Direct challenges (Phase 5): a pending challenge expires when this
+  # many rounds started after the one it was made in; the coordinator
+  # stops prioritizing challenge answers between the same two parties
+  # after this many consecutive ones (anti-loop).
+  challenge_expiry_rounds: Annotated[int, Field(ge=1, le=50)] = 2
+  max_pair_exchanges: Annotated[int, Field(ge=1, le=50)] = 2
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0
