@@ -187,6 +187,7 @@ from agora.llm.errors import (
 )
 from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
+from agora.observability import TraceRecorder, TraceStore, bind_log_context
 from agora.orchestration.directed_questions import (
   publish_question,
   question_feasible,
@@ -224,6 +225,7 @@ from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from agora.persistence.sqlite.transaction import SqliteUnitOfWork, transaction
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
@@ -318,6 +320,7 @@ class DebateRunner:
     checkpointer: BaseCheckpointSaver[Any],
     connect: Connect | None = None,
     retrieval_provider: RetrievalProvider | None = None,
+    open_trace: Callable[[], Awaitable[TraceStore]] | None = None,
   ) -> None:
     self._settings = settings
     self._inner = inner_llm
@@ -325,6 +328,11 @@ class DebateRunner:
     self._checkpointer = checkpointer
     self._connect = connect or (lambda: open_database(settings.database_path))
     self._retrieval = retrieval_provider
+    # Each run's diagnostic trace writes on a connection of its own,
+    # opened on its first event (see `persistence.sqlite.trace_repository`).
+    self._open_trace = open_trace or (
+      lambda: SqliteTraceRepository.open(self._connect)
+    )
     self._runs: dict[str, _Run] = {}
 
   @property
@@ -949,6 +957,7 @@ class DebateRunner:
       ),
       status=debate.status,
       budget=budget,
+      trace=TraceRecorder(self._open_trace),
     )
 
   def _debate_profile(self, debate: Debate) -> ModelProfile:
@@ -987,6 +996,17 @@ class DebateRunner:
       raise DebateBudgetExhaustedError(debate.id, remaining)
 
   async def _run(
+    self,
+    run: _Run,
+    ctx: DebateContext,
+    conn: aiosqlite.Connection,
+    action: Action,
+    round_number: int,
+  ) -> None:
+    with bind_log_context(debate_id=ctx.debate_id):
+      await self._run_bound(run, ctx, conn, action, round_number)
+
+  async def _run_bound(
     self,
     run: _Run,
     ctx: DebateContext,
@@ -1039,6 +1059,11 @@ class DebateRunner:
       )
     except BudgetExceededError as error:
       run.settled = True
+      logger.warning(
+        'Debate paused by its budget',
+        extra={'event': 'debate.budget_paused', 'reason': error.reason},
+      )
+      await ctx.record_trace('budget_paused', payload={'reason': error.reason})
       await self._settle(
         ctx,
         conn,
@@ -1049,16 +1074,43 @@ class DebateRunner:
       )
     except LLMError as error:
       run.settled = True
+      reason = _llm_reason(error)
+      logger.warning(
+        'Debate failed: LLM error',
+        extra={
+          'event': 'debate.failed',
+          'reason': reason,
+          'error_type': type(error).__name__,
+        },
+      )
+      await ctx.record_trace(
+        'execution_failed',
+        payload={'reason': reason, 'error_type': type(error).__name__},
+      )
       await self._settle(
         ctx,
         conn,
         status=DebateStatus.FAILED,
-        reason=_llm_reason(error),
+        reason=reason,
         message='El proveedor del modelo de lenguaje ha fallado.',
       )
     except Exception as error:
       logger.error(
-        'Debate %s failed with %s', ctx.debate_id, type(error).__name__
+        'Debate %s failed with %s',
+        ctx.debate_id,
+        type(error).__name__,
+        extra={
+          'event': 'debate.failed',
+          'reason': 'internal_error',
+          'error_type': type(error).__name__,
+        },
+      )
+      await ctx.record_trace(
+        'execution_failed',
+        payload={
+          'reason': 'internal_error',
+          'error_type': type(error).__name__,
+        },
       )
       run.settled = True
       await self._settle(
@@ -1070,6 +1122,8 @@ class DebateRunner:
       )
     finally:
       self._runs.pop(ctx.debate_id, None)
+      if ctx.trace is not None:
+        await ctx.trace.close()
       await conn.close()
 
   async def _body(

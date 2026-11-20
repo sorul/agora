@@ -119,6 +119,11 @@ from agora.llm.ports import (
   StreamCompleted,
   StreamEvent,
 )
+from agora.observability import (
+  TraceKind,
+  TraceRecorder,
+  bind_log_context,
+)
 from agora.orchestration.coordinator import (
   CoordinatorState,
   EndRound,
@@ -242,6 +247,8 @@ class DebateContext:
   # Set (under `transcript_lock`) once the coordinator decided to end the
   # open round; cleared when the next round starts or one is reopened.
   round_ending: bool = False
+  # Diagnostic trace (fail-safe, its own connection); `None` records none.
+  trace: TraceRecorder | None = None
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -250,6 +257,27 @@ class DebateContext:
   @property
   def debate_id(self) -> str:
     return self.debate.id
+
+  async def record_trace(
+    self,
+    kind: TraceKind,
+    *,
+    round_number: int | None = None,
+    intervention_id: str | None = None,
+    agent_id: str | None = None,
+    payload: dict[str, Any] | None = None,
+  ) -> None:
+    """Record a diagnostic event; never raises (see `TraceRecorder`)."""
+    if self.trace is None:
+      return
+    await self.trace.record(
+      self.debate_id,
+      kind,
+      round_number=round_number,
+      intervention_id=intervention_id,
+      agent_id=agent_id,
+      payload=payload,
+    )
 
   async def set_status(
     self,
@@ -438,6 +466,19 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       # Decided under the lock: a question stored from now on cannot
       # count on this round's turns (see `question_feasible`).
       ctx.round_ending = isinstance(decision, EndRound)
+    if isinstance(decision, SpeakerSelected):
+      number = coordinator.round_number
+      with bind_log_context(round_id=number, agent_id=decision.party_id):
+        logger.info(
+          'Speaker selected',
+          extra={'event': 'speaker_selected', 'reason': decision.reason},
+        )
+      await ctx.record_trace(
+        'speaker_selected',
+        round_number=number,
+        agent_id=decision.party_id,
+        payload={'reason': decision.reason, 'sequence': next_sequence},
+      )
     return {
       'coordinator': coordinator.model_dump(mode='json'),
       'decision': decision.model_dump(mode='json'),

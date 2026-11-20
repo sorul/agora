@@ -26,6 +26,17 @@ class Settings(BaseSettings):
 
   data_dir: Path = Path('data')
   log_level: LogLevel = 'INFO'
+  # Structured logs (see `agora.observability`). `None` uses
+  # `<data_dir>/logs`. The file rotates at `log_max_bytes`, keeping
+  # `log_backup_count` backups (at least one, or it would grow forever).
+  log_dir: Path | None = None
+  log_max_bytes: Annotated[int, Field(ge=1024)] = 10 * 1024 * 1024
+  log_backup_count: Annotated[int, Field(ge=1, le=100)] = 5
+  log_json_console: bool = False
+  # Off: prompts, passages and interventions are logged as length + hash.
+  log_content: bool = False
+  # Records waiting for the writer thread; a full queue drops new ones.
+  log_queue_size: Annotated[int, Field(ge=1)] = 10_000
 
   # LLM. `fake` needs no keys or network; `litellm` reads provider keys
   # (e.g. OPENAI_API_KEY) from the environment itself.
@@ -101,6 +112,11 @@ class Settings(BaseSettings):
   def resolved_fact_check_model(self) -> str:
     """The fact-checker model, falling back to `default_model`."""
     return self.fact_check_model or self.default_model
+
+  @property
+  def resolved_log_dir(self) -> Path:
+    """Directory of the rotated JSON-lines log file."""
+    return self.log_dir if self.log_dir is not None else self.data_dir / 'logs'
 
   @property
   def database_path(self) -> Path:

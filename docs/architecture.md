@@ -148,6 +148,7 @@ The backend uses a screaming layout: top-level packages name features.
 | `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
 | `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
 | `agora.verification` | Claims, verdicts, round verifications; repository and document-lookup ports; `FactChecker` service, Spanish prompts, JSON schemas, `round_report` serializer | Domain + port + application |
+| `agora.observability` | Structured JSON logging (queue, rotation, redaction, correlation ids) and the fail-safe diagnostic `TraceRecorder` / `TraceEvent` | Infrastructure |
 | `agora.config` | `Settings` (pydantic-settings, `AGORA_*`) | Composition |
 
 Dependencies point inwards:
@@ -952,6 +953,14 @@ Phase 4 (`persistence/sqlite/migrations.py`):
 `pausing` and the intervention kind `topic_change` need no migration
 (TEXT columns).
 
+Phase 5:
+
+| # | Change |
+|---|--------|
+| 18 | `debate_trace_events(id AUTOINCREMENT, debate_id, ts, kind, round_number, intervention_id, agent_id, payload, created_at)`: FK cascade on debate, index `(debate_id, id)`; no existing table changes (see [Observability](#observability)) |
+
+Debates stored before 18 have no trace events (`[]`).
+
 ## Knowledge (local RAG)
 
 **Ingestion is separate from debates.** Documents are uploaded, indexed
@@ -1535,6 +1544,76 @@ Client messages are the nine moderator commands of the
 | Reconnect | Always yields a fresh snapshot; the client adopts its `seq` as cursor. |
 | Disconnect | Only unsubscribes; the debate keeps running. |
 
+## Observability
+
+Local only (`agora.observability`): nothing is sent anywhere.
+
+### Structured logs
+
+`configure_logging(settings)` runs first in the app lifespan (and its
+shutdown last). The root logger gets one `DroppingQueueHandler`: the
+calling thread copies the record (message formatted, correlation ids
+captured, exception rendered) and enqueues it with `put_nowait` on a
+queue of `AGORA_LOG_QUEUE_SIZE`; a full queue drops and counts the
+record (a `logging.records_dropped` warning reports the count at
+shutdown). A `QueueListener` thread writes:
+
+- `<AGORA_LOG_DIR>/agora.log`: JSON lines, rotated at
+  `AGORA_LOG_MAX_BYTES` keeping `AGORA_LOG_BACKUP_COUNT` backups;
+- stderr: human readable (`… [event=… debate_id=…]`), JSON with
+  `AGORA_LOG_JSON_CONSOLE`.
+
+Handler errors are counted and swallowed (never raised, never printed),
+so logging can never break a debate. An unusable log directory disables
+the file only (warning `logging.file_unavailable`).
+
+A JSON line holds `ts` (ISO UTC), `level`, `logger`, `message`, `event`
+(the `extra={'event': …}` name, e.g. `speaker_selected`,
+`debate.failed`, `debate.budget_paused`, `trace.write_failed`), the bound
+correlation ids, the other `extra` fields and `exc_type` / `exc`.
+
+Correlation ids (`bind_log_context`, `contextvars`): `debate_id`,
+`round_id` (the round number: rounds are keyed by debate and number),
+`intervention_id`, `agent_id`, `request_id`, `command_id`,
+`llm_call_id`. The runner binds `debate_id` for the whole run task;
+asyncio copies the context per task, so ids never leak between debates.
+
+Redaction (`redact`, applied to messages, extra fields and trace
+payloads): keys containing `api_key`, `authorization`, `password`,
+`secret`, `credential`, `cookie`, or named `token` / `*_token` are
+masked (`[REDACTED]`; token *counts* such as `prompt_tokens` stay);
+strings lose `sk-…`, `AIza…`, `gh*_…`, `xai-…` keys and `Bearer …`
+values. Prompts, passages and interventions are never logged in full:
+`content_summary(text)` gives length and a 12-hex sha256, plus a
+redacted preview only with `AGORA_LOG_CONTENT=true`.
+
+### Diagnostic trace
+
+`debate_trace_events` (migration 18) is an operational trace, separate
+from the immutable transcript: one row per event with `kind`
+(`speaker_selected`, `moderator_command`, `challenge`, `topic_changed`,
+`retrieval`, `verification`, `memory_updated`, `budget_paused`,
+`execution_failed`), optional `round_number` / `intervention_id` /
+`agent_id`, and a small JSON payload (redacted; strings cut, a payload
+over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
+`SqliteTraceRepository.list_for_debate` returns a debate's events in
+recording order (`id`, AUTOINCREMENT) for reconstruction.
+
+Written today: `speaker_selected` (select_speaker step: reason and
+reserved sequence), `budget_paused` (reason) and `execution_failed`
+(reason, error type). Later Phase 5 tasks add the other kinds.
+
+Transactions: each run's `TraceRecorder` writes through its **own**
+connection (`SqliteTraceRepository.open`, opened lazily on the first
+event, closed when the run ends), committing per event, like the event
+sequence store. On the run's connection a committing write could commit
+or roll back an open `transaction` block, which the transaction rules
+forbid; buffering until the run ends would lose the trace of a crash.
+WAL serializes it with the run's millisecond `BEGIN IMMEDIATE` blocks; a
+1 s busy timeout bounds the wait. Fail-safe: any error (open, insert,
+close) is logged as `trace.write_failed`, counted, and the event is
+dropped; the debate goes on and the next event reopens the store.
+
 ## Settings
 
 All settings are environment variables (or `.env`, never committed).
@@ -1543,6 +1622,12 @@ All settings are environment variables (or `.env`, never committed).
 |----------|---------|---------|
 | `AGORA_DATA_DIR` | `data` | Holds `agora.db` (app) and `checkpoints.db` (LangGraph). |
 | `AGORA_LOG_LEVEL` | `INFO` | Logging level. |
+| `AGORA_LOG_DIR` | `<data_dir>/logs` | Directory of the rotated JSON-lines log `agora.log`. |
+| `AGORA_LOG_MAX_BYTES` | `10485760` | Rotation size of the log file (≥ 1024). |
+| `AGORA_LOG_BACKUP_COUNT` | `5` | Rotated files kept (1–100). |
+| `AGORA_LOG_JSON_CONSOLE` | `false` | `true` writes JSON lines to the console too. |
+| `AGORA_LOG_CONTENT` | `false` | `true` adds redacted previews of prompts/passages to logs (length + hash only by default). |
+| `AGORA_LOG_QUEUE_SIZE` | `10000` | Records waiting for the log writer thread; a full queue drops (and counts) new ones. |
 | `AGORA_LLM_BACKEND` | `fake` | `fake` (no keys, no network; offers only `fake/debate`) or `litellm` (offers the curated Gemini profiles). |
 | `AGORA_DEFAULT_MODEL` | `fake/debate` | Default debate model (the default of `GET /api/models`, listed first when the backend does not offer it); used by debates stored without a model. |
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |

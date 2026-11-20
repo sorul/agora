@@ -481,4 +481,22 @@ MIGRATIONS: tuple[str, ...] = (
   )
   ORDER BY q.debate_id, q.sequence;
   """,
+  # 18: diagnostic event trace (operational, separate from the transcript).
+  # AUTOINCREMENT keeps ids strictly increasing, so they order a debate's
+  # events even across deletions. Older debates simply have no events.
+  """
+  CREATE TABLE debate_trace_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    round_number INTEGER,
+    intervention_id TEXT,
+    agent_id TEXT,
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX debate_trace_events_debate
+    ON debate_trace_events (debate_id, id);
+  """,
 )

@@ -45,6 +45,7 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'cost_records',
     'debate_event_sequences',
     'debate_participants',
+    'debate_trace_events',
     'debates',
     'directed_questions',
     'documents',
@@ -57,6 +58,7 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'round_verifications',
     'rounds',
     'spokespersons',
+    'sqlite_sequence',
     'verification_attempts',
     'verification_cache',
   ]
