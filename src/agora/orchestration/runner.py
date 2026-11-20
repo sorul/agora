@@ -13,8 +13,9 @@ Outcomes:
   (`paused`, `awaiting_verification`, `interrupted`, a leftover
   `pausing`): its still-open round is closed as `cancelled` and the
   status becomes `stopped` with reason `moderator_stop`; no task runs.
-- cancelled (`stop` or `shutdown`): the live intervention is announced as
-  `intervention.cancelled` and its partial text is discarded, the open
+- cancelled (`stop` or `shutdown`): every live intervention (several
+  during parallel openings) is announced as `intervention.cancelled`
+  and its partial text is discarded, the open
   round is closed as `cancelled`, and the status becomes `stopped` with
   reason `moderator_stop` or `server_shutdown`.
 - moderator `pause` of a running debate: `pausing` (reason
@@ -370,11 +371,19 @@ class DebateRunner:
     return debate_id in self._runs
 
   def live(self, debate_id: str) -> LiveIntervention | None:
-    """The intervention being streamed right now, if any."""
+    """The intervention being streamed right now (the first by sequence
+    during parallel openings), if any."""
     run = self._runs.get(debate_id)
     if run is None or run.context is None:
       return None
     return run.context.live
+
+  def lives(self, debate_id: str) -> list[LiveIntervention]:
+    """Every intervention being streamed right now, by sequence."""
+    run = self._runs.get(debate_id)
+    if run is None or run.context is None:
+      return []
+    return sorted(run.context.lives.values(), key=lambda live: live.sequence)
 
   async def start(self, debate_id: str) -> None:
     """Start the debate in the background.
@@ -935,7 +944,10 @@ class DebateRunner:
     participants = await SqlitePersonaRepository(conn).list_participants_for(
       debate.party_ids
     )
-    costs = SqliteCostRepository(conn)
+    # Ledger writes and a parallel openings batch's persistence share it
+    # (see `DebateContext.write_lock`).
+    write_lock = asyncio.Lock()
+    costs = SqliteCostRepository(conn, lock=write_lock)
     budget = BudgetGuard(
       debate.config.max_cost_eur,
       spent=await costs.total_for_debate(debate_id),
@@ -1039,6 +1051,8 @@ class DebateRunner:
       status=debate.status,
       budget=budget,
       trace=TraceRecorder(self._open_trace),
+      max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
+      write_lock=write_lock,
     )
 
   def _debate_profile(self, debate: Debate) -> ModelProfile:
@@ -1310,8 +1324,7 @@ class DebateRunner:
             'message': PAUSING_MESSAGE,
           },
         )
-      live, ctx.live = ctx.live, None
-      if live is not None:
+      for live in ctx.take_lives():
         await self._close_live(ctx, live, reason)
       if close_round and ctx.open_round is not None:
         await ctx.rounds.complete_round(
@@ -1348,8 +1361,7 @@ class DebateRunner:
     and the open round stay as they are. Never raises."""
     try:
       await conn.rollback()
-      live, ctx.live = ctx.live, None
-      if live is not None:
+      for live in ctx.take_lives():
         await self._close_live(ctx, live, MESSAGE_REASON)
     except Exception as error:
       logger.error(

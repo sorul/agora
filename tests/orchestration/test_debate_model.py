@@ -92,7 +92,10 @@ async def test_historical_config_without_model_runs_with_default(
 
 async def test_fake_debate_keeps_todays_request(env: Env) -> None:
   await env.create(
-    rounds=1, max_interventions_per_round=1, max_words_per_intervention=30
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=1,
+    max_words_per_intervention=30,
   )
   llm = fake_llm()
 

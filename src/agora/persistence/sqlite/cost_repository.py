@@ -3,7 +3,10 @@
 Costs are stored as decimal text and summed in Python, so totals stay exact.
 """
 
+import asyncio
+import contextlib
 import sqlite3
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -44,10 +47,22 @@ _UPDATES = ', '.join(
 
 
 class SqliteCostRepository:
-  """Cost ledger ordered by insertion; `save` updates a call's row."""
+  """Cost ledger ordered by insertion; `save` updates a call's row.
 
-  def __init__(self, conn: aiosqlite.Connection) -> None:
+  `lock` (optional) is the run connection's write lock: every method
+  holds it for its statements (a write until its commit, a read until
+  its cursor is closed), so concurrent calls (parallel openings) never
+  commit a transaction another holder of the lock has open on the same
+  connection, nor run a write while another task's read keeps an old
+  snapshot open on it (SQLite then refuses the write at once with
+  `database is locked`, as another connection wrote since).
+  """
+
+  def __init__(
+    self, conn: aiosqlite.Connection, *, lock: asyncio.Lock | None = None
+  ) -> None:
     self._conn = conn
+    self._lock = lock
 
   async def add(self, record: CostRecord) -> None:
     await self._write(
@@ -62,22 +77,31 @@ class SqliteCostRepository:
       record,
     )
 
+  def _guard(self) -> AbstractAsyncContextManager[object]:
+    return contextlib.nullcontext() if self._lock is None else self._lock
+
   async def _write(self, sql: str, record: CostRecord) -> None:
-    try:
-      await self._conn.execute(sql, _to_row(record))
-    except sqlite3.IntegrityError as error:
-      await self._conn.rollback()
-      if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
-        raise DebateNotFoundError(record.debate_id) from error
-      raise
-    await self._conn.commit()
+    async with self._guard():
+      try:
+        await self._conn.execute(sql, _to_row(record))
+      except sqlite3.IntegrityError as error:
+        await self._conn.rollback()
+        if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
+          raise DebateNotFoundError(record.debate_id) from error
+        raise
+      await self._conn.commit()
+
+  async def _rows(
+    self, sql: str, params: tuple[Any, ...]
+  ) -> list[sqlite3.Row | tuple[Any, ...]]:
+    async with self._guard(), self._conn.execute(sql, params) as cursor:
+      return list(await cursor.fetchall())
 
   async def list_for_debate(self, debate_id: str) -> list[CostRecord]:
-    async with self._conn.execute(
+    rows = await self._rows(
       f'SELECT {_COLUMNS} FROM cost_records WHERE debate_id = ? ORDER BY id',
       (debate_id,),
-    ) as cursor:
-      rows = await cursor.fetchall()
+    )
     return [_to_record(row) for row in rows]
 
   async def total_for_debate(self, debate_id: str) -> Decimal:
@@ -98,13 +122,12 @@ class SqliteCostRepository:
 
     Sorted by agent id, then purpose. Costs are summed exactly in Python.
     """
-    async with self._conn.execute(
+    rows = await self._rows(
       'SELECT agent_id, purpose, prompt_tokens, completion_tokens,'
       ' cost_eur, accounting_status, latency_ms FROM cost_records'
       ' WHERE debate_id = ? ORDER BY id',
       (debate_id,),
-    ) as cursor:
-      rows = await cursor.fetchall()
+    )
     groups: dict[tuple[str, str], _UsageAccumulator] = {}
     for agent_id, purpose, prompt, completion, cost, status, latency in rows:
       group = groups.setdefault((agent_id, purpose), _UsageAccumulator())
@@ -112,12 +135,11 @@ class SqliteCostRepository:
     return [groups[key].stats(*key) for key in sorted(groups)]
 
   async def _totals(self, key: str, debate_id: str) -> dict[str, Decimal]:
-    async with self._conn.execute(
+    rows = await self._rows(
       f'SELECT {key}, cost_eur FROM cost_records'
       ' WHERE debate_id = ? ORDER BY id',
       (debate_id,),
-    ) as cursor:
-      rows = await cursor.fetchall()
+    )
     totals: dict[str, Decimal] = {}
     for group, cost in rows:
       totals[group] = totals.get(group, Decimal('0')) + Decimal(cost)

@@ -143,7 +143,7 @@ def test_message_while_streaming_keeps_the_debate_running(
   slow_settings: Settings,
 ) -> None:
   with TestClient(create_app(slow_settings)) as client:
-    debate_id = create_debate(client, **SLOW)
+    debate_id = create_debate(client, parallel_openings=False, **SLOW)
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
       ws.send_json({'type': 'start', 'command_id': 'c-start'})

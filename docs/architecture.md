@@ -610,6 +610,32 @@ stays in SQLite unchanged; memory is per debate.
   `llm_call_id` to join the cost row); trace kind `memory_updated` with
   the same payload.
 
+### Parallel openings
+
+`DebateConfig.parallel_openings` (default `true`, name kept) lets the
+round-1 opening statements stream at once
+(`orchestration.parallel_openings`, run by the `speak` node). The batch
+starts only when the coordinator picks an `opening` turn (so a moderator
+directive, a pending challenge or a reply request still goes first) and
+at least two parties are still owed an opening, the selected one first
+in the configured order; otherwise, and with the flag off, the
+sequential path runs unchanged. After the batch every turn is
+sequential again.
+
+| Concern | Behaviour |
+|---------|-----------|
+| Snapshot | Every opener's prompt is built, one after the other, from the same transcript (the rows before the batch's first sequence), with the same pending challenges and memory; no opener sees another opening of the batch. Documentary retrieval runs per party in that preparation step, before any LLM call, so the local embedder and Qdrant are never used concurrently. |
+| Budget | Each request's worst case (`MeteredLLMClient.estimate`, the same figure `_open` reserves) is held on the guard at once (`BudgetGuard.reserve_batch`, all or nothing) before any call starts. A refusal (or a model without a price) starts nothing: the selected speaker's already prepared turn streams sequentially, which pauses for budget as usual (`openings.batch_fallback`). A call carrying `metadata['budget_hold']` turns its hold into its own reservation when it opens (synchronously, so no other reservation slips in) and settles it as any call; holds never claimed (calls cancelled before starting) are released when the batch ends, however it ends, after every call settled its ledger row. |
+| Concurrency | At most `AGORA_MAX_PARALLEL_LLM_CALLS` (default 3) stream at once (semaphore). |
+| Streams | `DebateContext.lives` maps intervention id → live intervention (`live` stays as the first, by sequence); each opener publishes its own `intervention.started` / `token` / `completed` / `cancelled` with its own `intervention_id`. The event bus allocates `seq` without suspending between assignment and fan-out, and block reservations are serialized by a per-debate lock (plus the sequence store's own lock), so concurrent publishers get strictly increasing `seq`. The WebSocket snapshot adds `live_interventions` (all of them; `live_intervention` keeps the first). |
+| Sequences | The batch reserves consecutive sequences in the configured order; `turn_sequence` is the last one until the batch ends, so moderator rows written meanwhile go after it (a message still cuts the run, every opener included). A failed opener leaves a gap in the sequences. |
+| Order | Completed openings are persisted strictly in the configured order (one finishing early waits for the earlier ones), one at a time, each through the ordinary turn transaction; mentions and challenges are processed in that order, against the snapshot (an opener never answers a challenge it did not see). Fact-checking is unchanged (after the round). |
+| SQLite | All of it runs on the run's single connection. `DebateContext.write_lock` (an `asyncio.Lock`) is held by each batch persistence (transaction plus announcements) and by every `SqliteCostRepository` statement (writes until their commit, reads until their cursor closes), so concurrent ledger writes never land inside an open transaction nor run while another task's read keeps an old WAL snapshot open (SQLite refuses that write at once with `database is locked`). No concurrent transactions are ever opened on one connection. |
+| Failure | An opener whose call fails is announced `intervention.cancelled` (reason `execution_failed`), traced `execution_failed` (`stage: parallel_opening`), never persisted, and opens later through the sequential opening rule. A run tries one batch at most (`opening_batch_attempted`), so nothing loops. |
+| Pause / stop / message | The graph task's cancellation reaches the batch first (the ordered wait is shielded), which cancels every call at once (none waiting for a slot starts), waits for them to settle their ledger rows (`incomplete`), releases the holds and re-raises; the runner announces `intervention.cancelled` for every live intervention. Openings already persisted stay; a resume regenerates the missing ones (a new run may batch again). |
+| Checkpoints | The batch runs inside one `speak` step, so no checkpoint holds a half-done batch; the graph state is unchanged and older checkpoints load as before. |
+| Diagnostics | Logs `openings.batch_started` (party ids, `reserved_eur`, concurrency), `openings.batch_completed` (persisted, failed, duration) and `openings.batch_fallback` (reason); trace kind `openings_batch` (`started`, `completed`, `fallback`). |
+
 ## Orchestration
 
 | Piece | Responsibility |
@@ -1066,7 +1092,7 @@ unit of work; there is no distributed transaction framework.
 | Ownership | The caller that opens it commits; everything inside uses the no-commit repository writes (`insert_intervention`, `record_correction`, the command record `save`, …), never a committing method. The committing methods stay for other callers. |
 | Nesting | Refused (`NestedTransactionError`), also over a pending implicit transaction; the outer block rolls back |
 | Content | SQL only: never an LLM call, an embedding, a network call or an event publication; events are published after the commit |
-| Exclusivity | Nothing else may write on the same connection while a block is open (documented, not lock-enforced) |
+| Exclusivity | Nothing else may write on the same connection while a block is open (documented, not lock-enforced; while parallel openings stream, the run's `write_lock` serializes the batch persistence with the ledger, see [Parallel openings](#parallel-openings)) |
 | Busy timeout | `BEGIN IMMEDIATE` waits up to the connection's busy timeout (5 s, the sqlite3 default) for another connection's write lock, then raises `database is locked` and writes nothing (a party turn then fails the run) |
 
 **A party turn and everything it causes.** `DebateContext.persist_intervention`
@@ -1767,7 +1793,7 @@ Client messages are the nine moderator commands of the
 
 | Type | Payload | Notes |
 |------|---------|-------|
-| `debate.snapshot` | GET detail + `live_intervention` (`null` or started fields + `text`) | Sent once on connect; its `seq` is the cursor. |
+| `debate.snapshot` | GET detail + `live_intervention` (`null` or started fields + `text`) + `live_interventions` (all of them, by sequence) | Sent once on connect; its `seq` is the cursor. Several live interventions only during parallel openings. |
 | `debate.status` | `status`, `reason`, `message` | `message` is Spanish or `null`. |
 | `round.started` | `round_number`, `resumed?` | `resumed: true` when a paused or interrupted round is reopened. |
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
@@ -1776,7 +1802,7 @@ Client messages are the nine moderator commands of the
 | `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
 | `intervention.token` | `text` | Append to that intervention id only. |
 | `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
-| `intervention.cancelled` | `reason` | Discard the partial text. `moderator_pause` (debate goes `paused`) or `moderator_message` (debate stays `running`). |
+| `intervention.cancelled` | `reason` | Discard the partial text. `moderator_pause` (debate goes `paused`), `moderator_message` (debate stays `running`) or `execution_failed` (a parallel opening whose call failed; it opens later). |
 | `correction.recorded` | `intervention_id`, `claim_id`, `ref`, `kind` | Every stored correction row, after any `claim.resolved` of that intervention. |
 | `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete`, `committed_eur` | Decimal strings; see the call ledger. `committed_eur` = `max(total, guard.committed)`. |
 | `budget.updated` | `max_cost_eur`, `previous_eur`, `committed_eur`, `remaining_eur`, `command_id` | After a `set_budget` is stored. |
@@ -1871,7 +1897,7 @@ text, no keys.
 from the immutable transcript: one row per event with `kind`
 (`speaker_selected`, `moderator_command`, `challenge`, `topic_changed`,
 `retrieval`, `verification`, `memory_updated`, `budget_paused`,
-`execution_failed`), optional `round_number` / `intervention_id` /
+`execution_failed`, `openings_batch`), optional `round_number` / `intervention_id` /
 `agent_id`, and a small JSON payload (redacted; strings cut, a payload
 over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
 `SqliteTraceRepository.list_for_debate` returns a debate's events in
@@ -1882,7 +1908,9 @@ reserved sequence, `pending_challenges` counts and the coordinator's
 decision record, see [Hybrid coordinator](#hybrid-coordinator);
 listed by `list_coordinator_decisions`), `challenge`
 (`created`, `resolved`, `expired`, `dropped`, `invalid_target`),
-`budget_paused` (reason), `execution_failed` (reason, error type) and
+`budget_paused` (reason), `execution_failed` (reason, error type; also a
+failed parallel opening), `openings_batch` (see
+[Parallel openings](#parallel-openings)) and
 `memory_updated` (see [Hybrid memory](#hybrid-memory)).
 Later Phase 5 tasks add the other kinds.
 
@@ -1921,6 +1949,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_MEMORY_SUMMARY_BATCH` | `4` | Older party turns (1–50) that must accumulate since the last summary version before the summarizer runs. |
 | `AGORA_MEMORY_SUMMARY_MAX_CHARS` | `2000` | Rendered size limit (200–20000) of the memory summary, also the budget of the fallback excerpts. |
 | `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS` | `20.0` | Timeout (> 0, ≤ 300) of one summarizer call; exceeding it rejects that version. |
+| `AGORA_MAX_PARALLEL_LLM_CALLS` | `3` | Opening statements streaming at once (1–16) when a debate's `parallel_openings` is on. |
 | `AGORA_CHALLENGE_EXPIRY_ROUNDS` | `2` | A pending challenge expires when this many rounds started after its own (1–50). |
 | `AGORA_MAX_PAIR_EXCHANGES` | `2` | Consecutive challenge answers between the same two parties before the coordinator defers to balance (1–50). |
 | `AGORA_HYBRID_COORDINATION_ENABLED` | `true` | Lets the coordinator model break real balance ties; `false` keeps every turn deterministic. |
@@ -2183,7 +2212,6 @@ the lines to append
 | OCR for scanned PDFs | Later |
 | LLM coordinator fallback and the rest of Phase 5 (needs explicit authorization) | 5 |
 | Semantic checking of the visible correction wording | Later |
-| Parallel openings | Later |
 | Debate history browser | Later |
 | Web search (wired only when enabled, so a disabled debate has no code path to the web) | Later |
 

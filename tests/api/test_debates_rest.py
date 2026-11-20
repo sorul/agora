@@ -38,6 +38,7 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'memory_recent_interventions': 10,
     'fact_check_enabled': True,
     'model': 'fake/debate',
+    'parallel_openings': True,
     'grounding_modes': ['simulation', 'documentary'],
     'max_budget_cap_eur': '100',
   }

@@ -39,7 +39,9 @@ def tokens_by_intervention(env: Env) -> dict[str, str]:
 async def test_streamed_and_persisted_text_match_without_markers(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=2
+  )
   # Three-character chunks split every marker across deltas.
   llm = FakeLLM(responder=lambda request: TURN, chunk_chars=3)
   runner = env.runner(llm)
@@ -59,7 +61,10 @@ async def test_streamed_and_persisted_text_match_without_markers(
 
 async def test_the_word_limit_counts_visible_words(env: Env) -> None:
   await env.create(
-    rounds=1, max_interventions_per_round=2, max_words_per_intervention=20
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=2,
+    max_words_per_intervention=20,
   )
   words = [f'p{n}' for n in range(25)]
   # Two markers among the first 20 words never count as words.
@@ -98,7 +103,9 @@ class HangingLLM(FakeLLM):
 
 
 async def test_cancelling_mid_marker_discards_the_buffer(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=2
+  )
   llm = HangingLLM()
   runner = env.runner(llm)
 
@@ -120,7 +127,9 @@ BLOCK = '{"correcciones":[{"ref":"V-abcdef","tipo":"rectifica"}]}'
 async def test_the_metadata_block_is_never_streamed_nor_persisted(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=2
+  )
   turn = f'Vuelvo sobre aquel dato ⟦raro⟧.\n{SENTINEL}{BLOCK}'
   # Three-character chunks split the sentinel across deltas.
   llm = FakeLLM(responder=lambda request: turn, chunk_chars=3)
@@ -154,7 +163,9 @@ class HangingBlockLLM(FakeLLM):
 
 
 async def test_cancelling_mid_block_creates_nothing(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=2
+  )
   llm = HangingBlockLLM()
   runner = env.runner(llm)
 

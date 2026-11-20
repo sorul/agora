@@ -42,6 +42,7 @@ TraceKind = Literal[
   'memory_updated',
   'budget_paused',
   'execution_failed',
+  'openings_batch',
 ]
 
 DEFAULT_MAX_PAYLOAD_BYTES = 4096

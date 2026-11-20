@@ -71,6 +71,9 @@ class Settings(BaseSettings):
   memory_summary_batch: Annotated[int, Field(ge=1, le=50)] = 4
   memory_summary_max_chars: Annotated[int, Field(ge=200, le=20000)] = 2000
   memory_summary_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 20.0
+  # Parallel openings (Phase 5): at most this many opening statements
+  # stream at once when a debate's `parallel_openings` is on.
+  max_parallel_llm_calls: Annotated[int, Field(ge=1, le=16)] = 3
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0

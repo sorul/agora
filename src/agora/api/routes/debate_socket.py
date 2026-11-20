@@ -4,11 +4,13 @@ Every server message uses the envelope `{type, debate_id, intervention_id,
 seq, payload}`. On connect the server loads the debate's durable `seq`
 high water, subscribes to the event bus, then sends one
 `debate.snapshot` (persisted state plus the partial text of the
-intervention being streamed, if any) whose `seq` is the last event
-already reflected in it; live events follow (all with a greater `seq`),
-minus intervention events already covered by the snapshot. `seq` keeps
-growing across server restarts, so the snapshot cursor after a restart
-is greater than or equal to every `seq` sent before it. Replies to this
+intervention being streamed, if any: `live_intervention`, and every one
+of them in `live_interventions`, several during parallel openings)
+whose `seq` is the last event already reflected in it; live events
+follow (all with a greater `seq`), minus intervention events already
+covered by the snapshot. `seq` keeps growing across server restarts, so
+the snapshot cursor after a restart is greater than or equal to every
+`seq` sent before it. Replies to this
 connection only (errors about client messages) carry `seq: null`.
 
 Client messages are JSON objects whose `type` is `start`, `stop`,
@@ -166,10 +168,10 @@ async def debate_socket(websocket: WebSocket, debate_id: str) -> None:
     # Read the in-memory cursor right after subscribing, before awaiting
     # anything: every later event is queued on the subscription.
     seq = bus.last_seq(debate_id)
-    live = runner.live(debate_id)
-    live_payload = (
-      None if live is None else {**live.started_payload(), 'text': live.text}
-    )
+    lives = [
+      {**live.started_payload(), 'text': live.text}
+      for live in runner.lives(debate_id)
+    ]
     detail = await load_debate_detail(
       state.database,
       debate_id,
@@ -181,10 +183,12 @@ async def debate_socket(websocket: WebSocket, debate_id: str) -> None:
       await websocket.close(code=NOT_FOUND_CLOSE_CODE)
       return
     known = {i.id for i in detail.interventions}
-    if live is not None and live.intervention_id in known:
-      live_payload = None
+    lives = [live for live in lives if live['intervention_id'] not in known]
     snapshot = detail.model_dump(mode='json')
-    snapshot['live_intervention'] = live_payload
+    # `live_intervention`: the first (compatibility); `live_interventions`
+    # (additive): all of them, several during parallel openings.
+    snapshot['live_intervention'] = lives[0] if lives else None
+    snapshot['live_interventions'] = lives
     await send(_envelope('debate.snapshot', debate_id, snapshot, seq=seq))
 
     forward = asyncio.create_task(_forward(subscription, send, known))

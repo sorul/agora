@@ -136,7 +136,9 @@ def assert_turns_valid(
 async def test_pause_mid_stream_discards_the_partial_and_keeps_the_round(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   runner = env.runner(fake_llm(delay=0.005))
 
   await start_and_pause_mid_stream(env, runner)
@@ -258,7 +260,9 @@ async def test_pause_after_the_last_round_resumes_to_finished(
 async def test_repeated_pause_and_resume_never_duplicates_turns(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=6)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=6
+  )
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
 
@@ -450,7 +454,9 @@ async def _noop(*args: Any, **kwargs: Any) -> None:
 async def test_resume_after_a_restart_continues_the_cut_round(
   env: Env, pausing: bool
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   llm = fake_llm(delay=0.005)
   first = env.runner(llm)
   async with env.bus.subscribe('d1') as subscription:

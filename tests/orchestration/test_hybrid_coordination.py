@@ -61,7 +61,12 @@ def with_settings(env: Env, **update: Any) -> Env:
 
 
 async def run(env: Env, llm: FakeLLM) -> None:
-  await env.create(rounds=2, max_interventions_per_round=3, party_ids=(A, B, C))
+  await env.create(
+    rounds=2,
+    max_interventions_per_round=3,
+    party_ids=(A, B, C),
+    parallel_openings=False,
+  )
   runner = env.runner(llm)
   await runner.start('d1')
   await runner.wait('d1')

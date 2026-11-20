@@ -35,6 +35,13 @@ caller that must know the id before the call (to trace it even when the
 call fails) may set `metadata['llm_call_id']` to a fresh 32-digit hex
 id; any other value is ignored and an id generated.
 
+Aggregate reservations: `estimate(request)` returns the worst case
+`_open` would reserve for the request, so a caller can hold the sum of
+several calls on the guard first (`BudgetGuard.reserve_batch`). A
+request whose `metadata['budget_hold']` names such a hold claims it
+when it opens (see `BudgetGuard.reserve`); everything after that
+(settle, release, the ledger row) is the same as for any call.
+
 The final update runs to completion even if the calling task is cancelled
 (again) meanwhile; the cancellation is re-raised afterwards. Providers
 may bill slightly more than an incomplete estimate (for example tokens
@@ -80,6 +87,7 @@ from agora.shared.types import utc_now
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TOKENS = 1024
+BUDGET_HOLD_METADATA = 'budget_hold'
 _REQUIRED_METADATA = ('debate_id', 'agent_id', 'purpose')
 _CALL_ID = re.compile(r'[0-9a-f]{32}')
 
@@ -201,13 +209,15 @@ class MeteredLLMClient:
           with bind_log_context(**ids):
             await self._close_incomplete(call, ''.join(received), error)
 
-  async def _open(self, request: LLMRequest, call_id: str) -> _Call:
-    """Reserve the worst case and write the call's `pending` row."""
-    missing = [k for k in _REQUIRED_METADATA if not request.metadata.get(k)]
-    if missing:
-      raise MissingCostAttributionError(
-        f'missing request metadata: {", ".join(missing)}'
-      )
+  def estimate(self, request: LLMRequest) -> Decimal:
+    """The worst case (EUR) `request` would reserve when it opens;
+    raises `BudgetExceededError` (`pricing_unavailable`) for a model
+    without a known price. Reserves nothing."""
+    return self._worst_case(request)[3]
+
+  def _worst_case(
+    self, request: LLMRequest
+  ) -> tuple[LLMRequest, ModelPrice, TokenUsage, Decimal]:
     model = request.model or self._default_model
     price = self._pricing.price_for(model)
     if price is None:
@@ -221,7 +231,21 @@ class MeteredLLMClient:
       prompt_tokens=prompt_tokens, completion_tokens=max_tokens
     )
     estimate = cost_eur(price, worst_case, fx_usd_to_eur=self._fx)
-    self._budget.reserve(estimate)
+    return forwarded, price, worst_case, estimate
+
+  async def _open(self, request: LLMRequest, call_id: str) -> _Call:
+    """Reserve the worst case and write the call's `pending` row."""
+    missing = [k for k in _REQUIRED_METADATA if not request.metadata.get(k)]
+    if missing:
+      raise MissingCostAttributionError(
+        f'missing request metadata: {", ".join(missing)}'
+      )
+    forwarded, price, worst_case, estimate = self._worst_case(request)
+    model = forwarded.model or self._default_model
+    max_tokens = worst_case.completion_tokens
+    self._budget.reserve(
+      estimate, hold=request.metadata.get(BUDGET_HOLD_METADATA) or None
+    )
     metadata = forwarded.metadata
     pending = CostRecord(
       call_id=call_id,

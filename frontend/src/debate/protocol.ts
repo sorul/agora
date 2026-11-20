@@ -32,6 +32,9 @@ export interface LiveInterventionPayload extends InterventionStartedPayload {
 
 export interface SnapshotPayload extends DebateDetail {
   live_intervention: LiveInterventionPayload | null
+  // Every intervention being streamed (several during parallel
+  // openings); absent in payloads from servers older than Phase 5.
+  live_interventions?: LiveInterventionPayload[]
 }
 
 interface Envelope<Type extends string, Payload> {

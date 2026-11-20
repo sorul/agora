@@ -66,6 +66,39 @@ describe('debateReducer', () => {
     expect(state.live['i-1']?.acronym).toBe('PBE')
   })
 
+  it('keeps concurrent live interventions apart by id', () => {
+    const loaded = apply([
+      snapshot(3, {
+        live_intervention: { ...startedPayload('i-1'), text: 'Uno' },
+        live_interventions: [
+          { ...startedPayload('i-1'), text: 'Uno' },
+          { ...startedPayload('i-2', 'p-beta'), sequence: 1, text: 'Dos' },
+        ],
+      }),
+    ])
+    expect(Object.keys(loaded.live).sort()).toEqual(['i-1', 'i-2'])
+
+    const state = apply(
+      [
+        started(4, 'i-3', 'p-alfa'),
+        token(5, 'i-2', ' más'),
+        token(6, 'i-1', ' y'),
+        token(7, 'i-3', 'Tres'),
+        completed(8, intervention('i-2', 'Dos más.')),
+        cancelled(9, 'i-3', 'execution_failed'),
+      ],
+      loaded,
+    )
+
+    expect(state.live['i-1']?.text).toBe('Uno y')
+    expect(state.live['i-2']).toBeUndefined()
+    expect(state.live['i-3']).toBeUndefined()
+    expect(state.interventions.map((i) => i.id)).toEqual(['i-2'])
+    const views = interventionViews(state)
+    const streaming = views.filter((v) => 'streaming' in v && v.streaming)
+    expect(streaming.map((v) => v.id)).toEqual(['i-1'])
+  })
+
   it('streams tokens into a live intervention until it completes', () => {
     const final = intervention('i-1', 'Buenos días.')
     const streaming = apply([

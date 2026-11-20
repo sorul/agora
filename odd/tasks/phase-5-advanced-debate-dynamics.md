@@ -86,10 +86,11 @@ and persistence. 6. Diagnostic transparency.
   malformed-summary fallback, bounded size, versions persisted, restart
   recovery, memory diagnostics. Route: delegated (writer trigger: 2+
   non-trivial files). Commit `5fad0c3`.
-- [ ] **T6 Parallel openings** — concurrency limit, aggregate budget
+- [x] **T6 Parallel openings** — concurrency limit, aggregate budget
   reservation, shared context snapshot, multiple live interventions with
   isolated streams, deterministic persistence order under a lock,
-  cancellation / partial failure / pause-stop. Route: delegated.
+  cancellation / partial failure / pause-stop. Route: delegated (writer
+  trigger: 2+ non-trivial files). Commit: see T6 evidence.
 - [ ] **T7 Repetition and circularity detection** — deterministic
   n-gram + local embedding similarity, configurable thresholds,
   clarification / new-evidence exemptions, circular exchange and
@@ -127,7 +128,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
-Next: T6.
+T6 done. Next: T7.
 
 ### T1 evidence
 
@@ -268,6 +269,41 @@ Next: T6.
   stall a turn). No REST/WS change.
 - RDD off: no native review.
 
+### T6 evidence
+
+- Test-first: partial. `tests/billing/test_budget_holds.py` failed at
+  collection (ImportError: `BUDGET_HOLD_METADATA`) before the budget
+  holds, then passed. The graph batch was implemented first; then
+  `tests/orchestration/test_parallel_openings.py` (12 tests) drove two
+  fixes: `database is locked` from cost reads/writes interleaving on the
+  run connection (the lock now covers every cost statement, reads
+  included), and a fourth opener starting during a pause (the ordered
+  wait is now shielded so every call is cancelled at once). The Vitest
+  case failed against the old reducer, then passed.
+- `parallel_openings` defaults to `true`, so existing tests asserting
+  sequential streams (no interleaving, "cut the 2nd turn", single
+  `intervention.cancelled`, exact turn order) now pass
+  `parallel_openings=False` explicitly (27 tests plus the
+  `test_recovery.add_debate` and `test_hybrid_coordination.run`
+  helpers); `test_defaults_expose_the_debate_config` lists the new
+  `parallel_openings` output field.
+- Design: `orchestration.parallel_openings` (`opening_batch`,
+  `BatchHolds`, `log_batch`); `graph.speak` split into `_prepare_turn` /
+  `_stream_turn` / `_persist_turn`, batch in `_parallel_openings` /
+  `_run_batch`. `BudgetGuard.reserve_batch` / `reserve(hold=)` /
+  `release_hold`; `MeteredLLMClient.estimate` and
+  `metadata['budget_hold']`. `DebateContext.lives` (+ `live` property,
+  `take_lives`), `write_lock`, `max_parallel_llm_calls`,
+  `opening_batch_attempted` (one batch per run: no retry loop).
+  `SqliteCostRepository(lock=)`. Event bus `seq` allocation verified
+  safe under concurrency (no change). Additive API: WS snapshot
+  `live_interventions`, `config.parallel_openings` in/out, cancel reason
+  `execution_failed`, trace kind `openings_batch`. Budget fallback reuses
+  the selected speaker's prepared turn; the other openers' retrieval
+  logs from that preparation stay (documented cost of the snapshot).
+  A failed opener leaves a sequence gap.
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -296,4 +332,6 @@ AGORA_COORDINATOR_MAX_CALLS_PER_ROUND=2
 AGORA_MEMORY_SUMMARY_BATCH=4
 AGORA_MEMORY_SUMMARY_MAX_CHARS=2000
 AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS=20
+# Parallel openings: opening statements streaming at once (1-16)
+AGORA_MAX_PARALLEL_LLM_CALLS=3
 ```

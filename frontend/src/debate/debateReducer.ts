@@ -2,7 +2,9 @@
 //
 // - A `debate.snapshot` replaces the whole state and sets the `cursor`.
 // - Live events with `seq <= cursor` are already reflected and ignored.
-// - Live text is keyed by intervention id, so streams never mix.
+// - Live text is keyed by intervention id, so streams never mix (several
+//   stream at once during parallel openings; a snapshot carries them all
+//   in `live_interventions`).
 // - `intervention.cancelled` discards the partial text.
 // - `intervention.completed` replaces the live text with the persisted
 //   intervention.
@@ -196,7 +198,8 @@ function fromSnapshot(
   seq: number,
   previous: DebateState,
 ): DebateState {
-  const live = payload.live_intervention
+  const single = payload.live_intervention
+  const lives = payload.live_interventions ?? (single === null ? [] : [single])
   const lost = Object.keys(previous.pendingCommands).length
   return {
     ...initialDebateState,
@@ -215,7 +218,7 @@ function fromSnapshot(
     rounds: payload.rounds,
     currentRound: latestRound(payload.rounds),
     interventions: sortInterventions(payload.interventions),
-    live: live === null ? {} : { [live.intervention_id]: live },
+    live: Object.fromEntries(lives.map((l) => [l.intervention_id, l])),
     costs: payload.costs,
     // Absent in payloads from servers older than Phase 3.
     verifications: sortVerifications(payload.verifications ?? []),

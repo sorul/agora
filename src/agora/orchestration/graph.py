@@ -14,6 +14,9 @@ intervention being generated is mirrored in `DebateContext.live` so late
 subscribers can see its partial text; that partial text is never
 persisted. `live` is always updated right *after* the matching event is
 published (see `EventBus`), so a snapshot's cursor and live text agree.
+`DebateContext.lives` holds every intervention being streamed, keyed by
+id: several while a batch of parallel openings streams (see
+`orchestration.parallel_openings`); `live` is the first of them.
 
 The word limit is enforced while streaming: a `CorrectionStream` first
 withholds the trailing correction metadata block and removes legacy
@@ -85,7 +88,9 @@ placed after it (see `DebateRunner.moderate`).
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
+import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -94,7 +99,7 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
-from agora.billing.budget import BudgetGuard
+from agora.billing.budget import BudgetExceededError, BudgetGuard
 from agora.debate.challenges import Challenge, ChallengeStatus
 from agora.debate.models import (
   Debate,
@@ -190,6 +195,11 @@ from agora.orchestration.memory import (
   select_turn_memory,
 )
 from agora.orchestration.memory_keeper import MemoryDigest, MemoryKeeper
+from agora.orchestration.parallel_openings import (
+  BatchHolds,
+  log_batch,
+  opening_batch,
+)
 from agora.orchestration.prompts import (
   ChallengeNote,
   TurnContext,
@@ -206,6 +216,9 @@ from agora.verification.models import (
 from agora.verification.ports import DocumentLookup
 
 logger = logging.getLogger(__name__)
+
+# `intervention.cancelled` reason of a parallel opening whose call failed.
+OPENING_FAILED_REASON = 'execution_failed'
 
 
 @dataclass
@@ -278,7 +291,18 @@ class DebateContext:
   # Hybrid memory summaries (`orchestration.memory_keeper`); `None`, or
   # `memory_summary_enabled` off, keeps the recent window only.
   memory: MemoryKeeper | None = None
-  live: LiveIntervention | None = None
+  # The interventions being streamed, by intervention id: one turn at a
+  # time, or every opener of a parallel openings batch.
+  lives: dict[str, LiveIntervention] = field(default_factory=dict)
+  # At most this many openings stream at once (`parallel_openings`).
+  max_parallel_llm_calls: int = 3
+  # Set once this run tried (or refused) a parallel openings batch: a
+  # run tries at most one, so a failed opener never loops.
+  opening_batch_attempted: bool = False
+  # Serializes the writes on the run connection while several calls run
+  # at once: a batch's persistence and the ledger writes (see
+  # `SqliteCostRepository`), so no write lands in another's transaction.
+  write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
   open_round: int | None = None
   status: DebateStatus = DebateStatus.CREATED
   # Set once this run persisted its first status change.
@@ -301,6 +325,22 @@ class DebateContext:
   @property
   def debate_id(self) -> str:
     return self.debate.id
+
+  @property
+  def live(self) -> LiveIntervention | None:
+    """The first intervention being streamed (lowest sequence), if any;
+    see `lives` for all of them."""
+    return min(self.lives.values(), key=_by_sequence, default=None)
+
+  @live.setter
+  def live(self, value: LiveIntervention | None) -> None:
+    self.lives = {} if value is None else {value.intervention_id: value}
+
+  def take_lives(self) -> list[LiveIntervention]:
+    """Remove and return every live intervention, by sequence."""
+    lives = sorted(self.lives.values(), key=_by_sequence)
+    self.lives = {}
+    return lives
 
   async def record_trace(
     self,
@@ -450,12 +490,16 @@ class DebateContext:
     answered: DirectedQuestion | None = None,
     settled: '_Settled | None' = None,
   ) -> None:
-    self.turn_sequence = None
+    # A batch reserves its sequences up to its last opening's.
+    if (
+      self.turn_sequence is None or self.turn_sequence <= intervention.sequence
+    ):
+      self.turn_sequence = None
     refs = None
     if self.challenges is not None:
       refs = [] if settled is None else settled.created
     await announce_intervention(self, intervention, refs)
-    self.live = None
+    self.lives.pop(intervention.id, None)
     if self.fact_check is not None:
       await announce_corrections(
         self.fact_check.verifications,
@@ -626,266 +670,50 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   async def speak(state: DebateGraphState) -> dict[str, Any]:
     coordinator = _coordinator(state)
     decision = SpeakerSelected.model_validate(state['decision'])
-    speaker = ctx.by_party[decision.party_id]
-    addressed_by = None
-    pending: list[Challenge] = []
-    if ctx.challenges is not None:
-      pending = await ctx.challenges.pending(ctx.debate_id)
-      addressed_by = _challenge_counterpart(pending, decision)
-    elif decision.reason == 'pending_reply':
-      addressed_by = next(
-        (
-          p.requested_by
-          for p in coordinator.pending_replies
-          if p.party_id == decision.party_id
-        ),
-        None,
-      )
-    is_opening = decision.reason == 'opening'
     sequence = state['next_sequence']
-    live = LiveIntervention(
-      intervention_id=uuid4().hex,
-      party_id=speaker.party.id,
-      acronym=speaker.party.acronym,
-      display_name=speaker.spokesperson.display_name,
-      round_number=coordinator.round_number,
-      sequence=sequence,
-      kind=InterventionKind.OPENING if is_opening else InterventionKind.REPLY,
-      reason=decision.reason,
-      addressed_by=addressed_by,
-      note=decision.note,
-    )
-    transcript = [
-      i
-      for i in await ctx.debates.list_interventions(ctx.debate_id)
-      if i.sequence < sequence
-    ]
-    # The question this turn answers is fixed here, with the prompt: a
-    # question stored later is never resolved by this turn.
-    answering = None
-    directed: Intervention | DeriveDirected | None = DERIVE
-    if ctx.questions is not None:
-      answering = question_for_turn(
-        await ctx.questions.pending(ctx.debate_id),
-        transcript,
-        speaker.party.id,
-      )
-      directed = None if answering is None else answering[1]
-    memory = select_turn_memory(
-      transcript,
-      initial_topic=ctx.debate.topic,
-      speaker_id=speaker.party.id,
-      recent_limit=config.memory_recent_interventions,
-      directed=directed,
-    )
-    recent = list(memory.recent)
-    moderation = memory.moderator_context()
-    digest: MemoryDigest | None = None
-    if ctx.memory is not None and config.memory_summary_enabled:
-      digest = await ctx.memory.digest(transcript, memory.recent)
-    summary = None if digest is None else digest.text
-    turn = TurnContext(
-      round_number=coordinator.round_number,
-      is_opening=is_opening,
-      addressed_by=(
-        None if addressed_by is None else ctx.by_party[addressed_by]
-      ),
-      challenges=_challenge_notes(ctx, pending, speaker.party.id, transcript),
-    )
-    documentary = config.grounding_mode == 'documentary'
-    evidence: tuple[EvidencePassage, ...] = ()
-    feedback: tuple[VerifiedClaim, ...] = ()
-    if documentary:
-      feedback = await ctx.feedback_candidates(coordinator.round_number)
-      evidence = await retrieve_evidence(
-        ctx.retrieval,
-        build_retrieval_query(memory.topic, memory.query_context),
-        debate_id=ctx.debate_id,
-        round_number=coordinator.round_number,
-        agent_id=speaker.party.id,
-        logs=ctx.retrieval_logs,
-        documents=ctx.documents,
-        party_id=speaker.party.id,
-      )
-      messages = build_documentary_messages(
-        question=memory.topic,
-        speaker=speaker,
-        participants=ctx.participants,
-        recent=recent,
-        turn=turn,
-        max_words=config.max_words_per_intervention,
-        evidence=evidence,
-        feedback=feedback,
-        moderation=moderation,
-        summary=summary,
-      )
+    reused: _PreparedTurn | None = None
+    if (
+      decision.reason == 'opening'
+      and config.parallel_openings
+      and not ctx.opening_batch_attempted
+    ):
+      batch = await _parallel_openings(ctx, coordinator, decision, sequence)
+      if isinstance(batch, dict):
+        return batch
+      reused = batch
+    if reused is not None:
+      turn = reused
     else:
-      messages = build_intervention_messages(
-        question=memory.topic,
-        speaker=speaker,
-        participants=ctx.participants,
-        recent=recent,
-        turn=turn,
-        max_words=config.max_words_per_intervention,
-        feedback=feedback,
-        moderation=moderation,
-        summary=summary,
-      )
-    if digest is not None or ctx.memory is not None:
-      _log_context_built(
-        ctx,
-        round_number=coordinator.round_number,
-        agent_id=speaker.party.id,
-        recent=len(recent),
-        digest=digest,
-        context_chars=sum(len(m.content) for m in messages),
-      )
-    # Own contradicted claims whose resolution can still move forward
-    # (`open`, or `acknowledged` → `corrected`; `corrected` is final):
-    # only then can a metadata block matter, so only then is it read past
-    # the word limit and given room in `max_tokens`.
-    correctable = sum(
-      1
-      for c in feedback
-      if c.contradicted
-      and c.claim.speaker_id == speaker.party.id
-      and c.resolution is not ClaimResolution.CORRECTED
-    )
-    profile = ctx.model_profile
-    request = LLMRequest(
-      messages=messages,
-      model=ctx.default_model,
-      max_tokens=intervention_max_tokens(
-        profile,
-        config.max_words_per_intervention,
-        ctx.words_to_tokens * ctx.max_tokens_headroom,
-      )
-      + metadata_token_allowance(correctable),
-      temperature=profile.temperature,
-      reasoning_effort=profile.reasoning_effort,
-      metadata={
-        'debate_id': ctx.debate_id,
-        'agent_id': speaker.party.id,
-        'agent_acronym': speaker.party.acronym,
-        'purpose': 'intervention',
-        'round_number': str(coordinator.round_number),
-        'intervention_id': live.intervention_id,
-        'max_words': str(config.max_words_per_intervention),
-      },
-    )
-    await ctx.sink.publish(
-      'intervention.started',
-      ctx.debate_id,
-      live.started_payload(),
-      intervention_id=live.intervention_id,
-    )
-    ctx.live = live
-    limiter = CorrectionStream(
-      config.max_words_per_intervention,
-      collect_after_limit=correctable > 0,
-    )
-
-    async def emit(text: str) -> None:
-      if text:
-        await ctx.sink.publish(
-          'intervention.token',
-          ctx.debate_id,
-          {'text': text},
-          intervention_id=live.intervention_id,
+      pending: list[Challenge] = []
+      addressed_by = None
+      if ctx.challenges is not None:
+        pending = await ctx.challenges.pending(ctx.debate_id)
+        addressed_by = _challenge_counterpart(pending, decision)
+      elif decision.reason == 'pending_reply':
+        addressed_by = next(
+          (
+            p.requested_by
+            for p in coordinator.pending_replies
+            if p.party_id == decision.party_id
+          ),
+          None,
         )
-        live.text += text
-
-    events = ctx.llm.stream(request)
-    read_to_end = True
-    try:
-      async for event in events:
-        if isinstance(event, StreamCompleted):
-          # A provider cut (not our word limit): evidence for tuning the
-          # model profile's token headroom; nothing else changes.
-          if event.response.finish_reason == 'length':
-            logger.warning(
-              'Debate %s round %d: turn of %s cut by the provider at'
-              ' max_tokens=%s',
-              ctx.debate_id,
-              coordinator.round_number,
-              speaker.party.id,
-              request.max_tokens,
-            )
-          continue
-        await emit(limiter.feed(event.text))
-        if limiter.done:
-          read_to_end = False
-          break
-    finally:
-      await _close(events)
-    if not limiter.truncated:
-      await emit(limiter.finish())
-    content = limiter.text
-    requested = _requested_corrections(
-      limiter, read_to_end, ctx.debate_id, live.intervention_id
-    )
-    scan = classify_mentions(
-      content, coordinator.participants, speaker.party.id
-    )
-    addressed_to = scan.addressed
-    for invalid in scan.invalid:
-      logger.info(
-        'Debate %s: intervention %s ignored mention @%s (%s)',
-        ctx.debate_id,
-        live.intervention_id,
-        invalid.acronym,
-        invalid.reason,
+      transcript = [
+        i
+        for i in await ctx.debates.list_interventions(ctx.debate_id)
+        if i.sequence < sequence
+      ]
+      turn = await _prepare_turn(
+        ctx,
+        coordinator,
+        decision,
+        sequence=sequence,
+        transcript=transcript,
+        pending=pending,
+        addressed_by=addressed_by,
       )
-      await ctx.record_trace(
-        'challenge',
-        round_number=coordinator.round_number,
-        intervention_id=live.intervention_id,
-        agent_id=speaker.party.id,
-        payload={
-          'event': 'invalid_target',
-          'acronym': invalid.acronym,
-          'reason': invalid.reason,
-        },
-      )
-    grounding: dict[str, Any] = {}
-    if documentary:
-      outcome = validate_citations(content, evidence)
-      grounding = {
-        'citations': outcome.citations,
-        'evidence_status': outcome.evidence_status,
-        'invalid_citation_markers': outcome.invalid_markers,
-      }
-    intervention = Intervention(
-      id=live.intervention_id,
-      debate_id=ctx.debate_id,
-      round_number=coordinator.round_number,
-      sequence=sequence,
-      speaker_id=speaker.party.id,
-      kind=live.kind,
-      content=content,
-      addressed_to=addressed_to,
-      truncated=limiter.truncated,
-      **grounding,
-    )
-    plan = None
-    if ctx.challenges is not None:
-      plan = plan_challenges(
-        scan, intervention=intervention, transcript=transcript, pending=pending
-      )
-    await ctx.persist_intervention(
-      intervention,
-      requested,
-      answers=None if answering is None else answering[0].id,
-      challenges=plan,
-    )
-    updated = record_turn(
-      coordinator,
-      speaker.party.id,
-      addressed_to,
-      exchange_with=None if plan is None else plan.resolution.exchange_with,
-      used_reply_request=plan is not None
-      and plan.resolution.used_reply_request,
-    )
+    streamed = await _stream_turn(ctx, turn)
+    updated = await _persist_turn(ctx, coordinator, turn, streamed)
     return {
       'coordinator': updated.model_dump(mode='json'),
       'decision': None,
@@ -995,6 +823,523 @@ async def publish_intervention(
     intervention_id=intervention.id,
   )
   await debates.set_intervention_event_seq(intervention.id, event.seq)
+
+
+def _by_sequence(live: LiveIntervention) -> int:
+  return live.sequence
+
+
+@dataclass(frozen=True)
+class _PreparedTurn:
+  """A turn ready to stream: its live intervention (not yet announced),
+  the request, and what its persistence needs from the prompt's view."""
+
+  live: LiveIntervention
+  speaker: Participant
+  request: LLMRequest
+  transcript: list[Intervention]
+  pending: list[Challenge]
+  answering: tuple[DirectedQuestion, Intervention] | None
+  evidence: tuple[EvidencePassage, ...]
+  documentary: bool
+  correctable: int
+
+
+@dataclass(frozen=True)
+class _StreamedTurn:
+  """What a turn's stream produced (the published text)."""
+
+  content: str
+  truncated: bool
+  requested: list[CorrectionMarker]
+
+
+async def _prepare_turn(
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  decision: SpeakerSelected,
+  *,
+  sequence: int,
+  transcript: list[Intervention],
+  pending: list[Challenge],
+  addressed_by: str | None,
+) -> _PreparedTurn:
+  """Build the turn's prompt from `transcript` (the rows before it) and,
+  in documentary mode, retrieve its evidence. Publishes nothing."""
+  config = ctx.debate.config
+  speaker = ctx.by_party[decision.party_id]
+  is_opening = decision.reason == 'opening'
+  live = LiveIntervention(
+    intervention_id=uuid4().hex,
+    party_id=speaker.party.id,
+    acronym=speaker.party.acronym,
+    display_name=speaker.spokesperson.display_name,
+    round_number=coordinator.round_number,
+    sequence=sequence,
+    kind=InterventionKind.OPENING if is_opening else InterventionKind.REPLY,
+    reason=decision.reason,
+    addressed_by=addressed_by,
+    note=decision.note,
+  )
+  # The question this turn answers is fixed here, with the prompt: a
+  # question stored later is never resolved by this turn.
+  answering = None
+  directed: Intervention | DeriveDirected | None = DERIVE
+  if ctx.questions is not None:
+    answering = question_for_turn(
+      await ctx.questions.pending(ctx.debate_id),
+      transcript,
+      speaker.party.id,
+    )
+    directed = None if answering is None else answering[1]
+  memory = select_turn_memory(
+    transcript,
+    initial_topic=ctx.debate.topic,
+    speaker_id=speaker.party.id,
+    recent_limit=config.memory_recent_interventions,
+    directed=directed,
+  )
+  recent = list(memory.recent)
+  moderation = memory.moderator_context()
+  digest: MemoryDigest | None = None
+  if ctx.memory is not None and config.memory_summary_enabled:
+    digest = await ctx.memory.digest(transcript, memory.recent)
+  summary = None if digest is None else digest.text
+  turn = TurnContext(
+    round_number=coordinator.round_number,
+    is_opening=is_opening,
+    addressed_by=(None if addressed_by is None else ctx.by_party[addressed_by]),
+    challenges=_challenge_notes(ctx, pending, speaker.party.id, transcript),
+  )
+  documentary = config.grounding_mode == 'documentary'
+  evidence: tuple[EvidencePassage, ...] = ()
+  feedback: tuple[VerifiedClaim, ...] = ()
+  if documentary:
+    feedback = await ctx.feedback_candidates(coordinator.round_number)
+    evidence = await retrieve_evidence(
+      ctx.retrieval,
+      build_retrieval_query(memory.topic, memory.query_context),
+      debate_id=ctx.debate_id,
+      round_number=coordinator.round_number,
+      agent_id=speaker.party.id,
+      logs=ctx.retrieval_logs,
+      documents=ctx.documents,
+      party_id=speaker.party.id,
+    )
+    messages = build_documentary_messages(
+      question=memory.topic,
+      speaker=speaker,
+      participants=ctx.participants,
+      recent=recent,
+      turn=turn,
+      max_words=config.max_words_per_intervention,
+      evidence=evidence,
+      feedback=feedback,
+      moderation=moderation,
+      summary=summary,
+    )
+  else:
+    messages = build_intervention_messages(
+      question=memory.topic,
+      speaker=speaker,
+      participants=ctx.participants,
+      recent=recent,
+      turn=turn,
+      max_words=config.max_words_per_intervention,
+      feedback=feedback,
+      moderation=moderation,
+      summary=summary,
+    )
+  if digest is not None or ctx.memory is not None:
+    _log_context_built(
+      ctx,
+      round_number=coordinator.round_number,
+      agent_id=speaker.party.id,
+      recent=len(recent),
+      digest=digest,
+      context_chars=sum(len(m.content) for m in messages),
+    )
+  # Own contradicted claims whose resolution can still move forward
+  # (`open`, or `acknowledged` → `corrected`; `corrected` is final):
+  # only then can a metadata block matter, so only then is it read past
+  # the word limit and given room in `max_tokens`.
+  correctable = sum(
+    1
+    for c in feedback
+    if c.contradicted
+    and c.claim.speaker_id == speaker.party.id
+    and c.resolution is not ClaimResolution.CORRECTED
+  )
+  profile = ctx.model_profile
+  request = LLMRequest(
+    messages=messages,
+    model=ctx.default_model,
+    max_tokens=intervention_max_tokens(
+      profile,
+      config.max_words_per_intervention,
+      ctx.words_to_tokens * ctx.max_tokens_headroom,
+    )
+    + metadata_token_allowance(correctable),
+    temperature=profile.temperature,
+    reasoning_effort=profile.reasoning_effort,
+    metadata={
+      'debate_id': ctx.debate_id,
+      'agent_id': speaker.party.id,
+      'agent_acronym': speaker.party.acronym,
+      'purpose': 'intervention',
+      'round_number': str(coordinator.round_number),
+      'intervention_id': live.intervention_id,
+      'max_words': str(config.max_words_per_intervention),
+    },
+  )
+  return _PreparedTurn(
+    live=live,
+    speaker=speaker,
+    request=request,
+    transcript=transcript,
+    pending=pending,
+    answering=answering,
+    evidence=evidence,
+    documentary=documentary,
+    correctable=correctable,
+  )
+
+
+async def _stream_turn(
+  ctx: DebateContext, turn: _PreparedTurn
+) -> _StreamedTurn:
+  """Announce the turn and stream it under the word limit; every event
+  carries the turn's own intervention id."""
+  config = ctx.debate.config
+  live = turn.live
+  await ctx.sink.publish(
+    'intervention.started',
+    ctx.debate_id,
+    live.started_payload(),
+    intervention_id=live.intervention_id,
+  )
+  ctx.lives[live.intervention_id] = live
+  limiter = CorrectionStream(
+    config.max_words_per_intervention,
+    collect_after_limit=turn.correctable > 0,
+  )
+
+  async def emit(text: str) -> None:
+    if text:
+      await ctx.sink.publish(
+        'intervention.token',
+        ctx.debate_id,
+        {'text': text},
+        intervention_id=live.intervention_id,
+      )
+      live.text += text
+
+  events = ctx.llm.stream(turn.request)
+  read_to_end = True
+  try:
+    async for event in events:
+      if isinstance(event, StreamCompleted):
+        # A provider cut (not our word limit): evidence for tuning the
+        # model profile's token headroom; nothing else changes.
+        if event.response.finish_reason == 'length':
+          logger.warning(
+            'Debate %s round %d: turn of %s cut by the provider at'
+            ' max_tokens=%s',
+            ctx.debate_id,
+            live.round_number,
+            live.party_id,
+            turn.request.max_tokens,
+          )
+        continue
+      await emit(limiter.feed(event.text))
+      if limiter.done:
+        read_to_end = False
+        break
+  finally:
+    await _close(events)
+  if not limiter.truncated:
+    await emit(limiter.finish())
+  return _StreamedTurn(
+    content=limiter.text,
+    truncated=limiter.truncated,
+    requested=_requested_corrections(
+      limiter, read_to_end, ctx.debate_id, live.intervention_id
+    ),
+  )
+
+
+async def _persist_turn(
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  turn: _PreparedTurn,
+  streamed: _StreamedTurn,
+) -> CoordinatorState:
+  """Process the turn's mentions, validate its citations, persist it
+  (with its corrections, answered question and challenges) and return
+  the coordinator after it."""
+  live = turn.live
+  speaker_id = turn.speaker.party.id
+  content = streamed.content
+  scan = classify_mentions(content, coordinator.participants, speaker_id)
+  addressed_to = scan.addressed
+  for invalid in scan.invalid:
+    logger.info(
+      'Debate %s: intervention %s ignored mention @%s (%s)',
+      ctx.debate_id,
+      live.intervention_id,
+      invalid.acronym,
+      invalid.reason,
+    )
+    await ctx.record_trace(
+      'challenge',
+      round_number=coordinator.round_number,
+      intervention_id=live.intervention_id,
+      agent_id=speaker_id,
+      payload={
+        'event': 'invalid_target',
+        'acronym': invalid.acronym,
+        'reason': invalid.reason,
+      },
+    )
+  grounding: dict[str, Any] = {}
+  if turn.documentary:
+    outcome = validate_citations(content, turn.evidence)
+    grounding = {
+      'citations': outcome.citations,
+      'evidence_status': outcome.evidence_status,
+      'invalid_citation_markers': outcome.invalid_markers,
+    }
+  intervention = Intervention(
+    id=live.intervention_id,
+    debate_id=ctx.debate_id,
+    round_number=coordinator.round_number,
+    sequence=live.sequence,
+    speaker_id=speaker_id,
+    kind=live.kind,
+    content=content,
+    addressed_to=addressed_to,
+    truncated=streamed.truncated,
+    **grounding,
+  )
+  plan = None
+  if ctx.challenges is not None:
+    plan = plan_challenges(
+      scan,
+      intervention=intervention,
+      transcript=turn.transcript,
+      pending=turn.pending,
+    )
+  await ctx.persist_intervention(
+    intervention,
+    streamed.requested,
+    answers=None if turn.answering is None else turn.answering[0].id,
+    challenges=plan,
+  )
+  return record_turn(
+    coordinator,
+    speaker_id,
+    addressed_to,
+    exchange_with=None if plan is None else plan.resolution.exchange_with,
+    used_reply_request=plan is not None and plan.resolution.used_reply_request,
+  )
+
+
+async def _parallel_openings(
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  decision: SpeakerSelected,
+  sequence: int,
+) -> dict[str, Any] | _PreparedTurn | None:
+  """Run the round-1 openings still owed as one batch (see
+  `orchestration.parallel_openings`) and return the graph update; or,
+  when the batch does not apply or the budget refuses it, the turn to
+  stream sequentially (the selected speaker's, already prepared, or
+  `None`)."""
+  ctx.opening_batch_attempted = True
+  parties = opening_batch(coordinator)
+  if len(parties) < 2 or parties[0] != decision.party_id:
+    log_batch(
+      'openings.batch_fallback',
+      debate_id=ctx.debate_id,
+      party_ids=parties,
+      reason='single_opener' if len(parties) < 2 else 'order',
+    )
+    return None
+  pending: list[Challenge] = []
+  if ctx.challenges is not None:
+    pending = await ctx.challenges.pending(ctx.debate_id)
+  # One snapshot for every opener: the rows before the batch.
+  transcript = [
+    i
+    for i in await ctx.debates.list_interventions(ctx.debate_id)
+    if i.sequence < sequence
+  ]
+  turns: list[_PreparedTurn] = []
+  for offset, party_id in enumerate(parties):
+    turns.append(
+      await _prepare_turn(
+        ctx,
+        coordinator,
+        SpeakerSelected(party_id=party_id, reason='opening'),
+        sequence=sequence + offset,
+        transcript=transcript,
+        pending=pending,
+        addressed_by=None,
+      )
+    )
+  try:
+    holds = BatchHolds.reserve(
+      ctx.llm, {t.live.intervention_id: t.request for t in turns}
+    )
+  except BudgetExceededError as refused:
+    log_batch(
+      'openings.batch_fallback',
+      debate_id=ctx.debate_id,
+      party_ids=parties,
+      reason=refused.reason,
+      estimate_eur=None
+      if refused.estimate_eur is None
+      else str(refused.estimate_eur),
+      remaining_eur=str(refused.remaining_eur),
+    )
+    await ctx.record_trace(
+      'openings_batch',
+      round_number=coordinator.round_number,
+      payload={
+        'event': 'fallback',
+        'reason': refused.reason,
+        'party_ids': list(parties),
+      },
+    )
+    return turns[0]
+  return await _run_batch(ctx, coordinator, turns, holds, sequence)
+
+
+async def _run_batch(
+  ctx: DebateContext,
+  coordinator: CoordinatorState,
+  turns: Sequence[_PreparedTurn],
+  holds: BatchHolds,
+  sequence: int,
+) -> dict[str, Any]:
+  parties = [t.speaker.party.id for t in turns]
+  last = sequence + len(turns) - 1
+  # Moderator rows written meanwhile go after the whole batch.
+  ctx.turn_sequence = last
+  limit = max(1, ctx.max_parallel_llm_calls)
+  started = time.monotonic()
+  log_batch(
+    'openings.batch_started',
+    debate_id=ctx.debate_id,
+    party_ids=parties,
+    reserved_eur=str(holds.reserved),
+    concurrency=limit,
+  )
+  await ctx.record_trace(
+    'openings_batch',
+    round_number=coordinator.round_number,
+    payload={
+      'event': 'started',
+      'party_ids': parties,
+      'reserved_eur': str(holds.reserved),
+      'concurrency': limit,
+    },
+  )
+  semaphore = asyncio.Semaphore(limit)
+
+  async def generate(turn: _PreparedTurn) -> _StreamedTurn | Exception:
+    async with semaphore:
+      claimed = dataclasses.replace(
+        turn, request=holds.claim(turn.live.intervention_id, turn.request)
+      )
+      try:
+        return await _stream_turn(ctx, claimed)
+      except Exception as error:  # a cancellation is never caught
+        return error
+
+  tasks = [asyncio.create_task(generate(t)) for t in turns]
+  persisted: list[str] = []
+  failed: list[str] = []
+  try:
+    for turn, task in zip(turns, tasks, strict=True):
+      # Strictly in the configured order: a turn done early waits.
+      # Shielded: a cancellation reaches this loop first, so the
+      # `finally` cancels every call at once (cancelling only this one
+      # would free its slot to a call that has not started yet).
+      result = await asyncio.shield(task)
+      if isinstance(result, Exception):
+        failed.append(turn.speaker.party.id)
+        await _opening_failed(ctx, turn, result)
+        continue
+      async with ctx.write_lock:
+        coordinator = await _persist_turn(ctx, coordinator, turn, result)
+      persisted.append(turn.speaker.party.id)
+  finally:
+    for task in tasks:
+      task.cancel()
+    # Every call settles its ledger row before the holds are given back.
+    await asyncio.gather(*tasks, return_exceptions=True)
+    released = holds.release()
+    if released:
+      logger.info(
+        'Parallel openings: released %s EUR of unclaimed holds',
+        released,
+        extra={'event': 'openings.batch_released', 'debate_id': ctx.debate_id},
+      )
+  if ctx.turn_sequence == last:
+    ctx.turn_sequence = None
+  log_batch(
+    'openings.batch_completed',
+    debate_id=ctx.debate_id,
+    party_ids=parties,
+    started=started,
+    persisted=persisted,
+    failed=failed,
+    reserved_eur=str(holds.reserved),
+    concurrency=limit,
+  )
+  await ctx.record_trace(
+    'openings_batch',
+    round_number=coordinator.round_number,
+    payload={'event': 'completed', 'persisted': persisted, 'failed': failed},
+  )
+  return {
+    'coordinator': coordinator.model_dump(mode='json'),
+    'decision': None,
+    'next_sequence': last + 1,
+  }
+
+
+async def _opening_failed(
+  ctx: DebateContext, turn: _PreparedTurn, error: Exception
+) -> None:
+  """Close an opener whose call failed: never persisted, it opens later
+  through the sequential opening rule."""
+  live = turn.live
+  logger.warning(
+    'Debate %s: parallel opening of %s failed: %s',
+    ctx.debate_id,
+    live.party_id,
+    type(error).__name__,
+    extra={'event': 'openings.opening_failed'},
+  )
+  if ctx.lives.pop(live.intervention_id, None) is not None:
+    await ctx.sink.publish(
+      'intervention.cancelled',
+      ctx.debate_id,
+      {'reason': OPENING_FAILED_REASON},
+      intervention_id=live.intervention_id,
+    )
+  await ctx.record_trace(
+    'execution_failed',
+    round_number=live.round_number,
+    intervention_id=live.intervention_id,
+    agent_id=live.party_id,
+    payload={
+      'stage': 'parallel_opening',
+      'error_type': type(error).__name__,
+    },
+  )
 
 
 def _requested_corrections(

@@ -108,8 +108,13 @@ def fake_llm(*, delay: float = 0.0) -> FakeLLM:
 
 
 async def test_full_debate_runs_to_completion(env: Env) -> None:
+  # Sequential openings: this checks that turns never interleave (the
+  # parallel variant is in test_parallel_openings).
   await env.create(
-    rounds=2, max_interventions_per_round=6, max_words_per_intervention=30
+    parallel_openings=False,
+    rounds=2,
+    max_interventions_per_round=6,
+    max_words_per_intervention=30,
   )
   llm = fake_llm()
   runner = env.runner(llm)
@@ -186,7 +191,7 @@ def assert_no_interleaving(events: list[DebateEvent]) -> None:
 async def test_stop_mid_stream_discards_the_partial_intervention(
   env: Env,
 ) -> None:
-  await env.create(max_words_per_intervention=40)
+  await env.create(parallel_openings=False, max_words_per_intervention=40)
   runner = env.runner(fake_llm(delay=0.01))
 
   async with env.bus.subscribe('d1') as subscription:
@@ -288,7 +293,9 @@ class FailingLLM:
 
 
 async def test_llm_error_fails_the_debate(env: Env) -> None:
-  await env.create()
+  # Sequential openings: one failed call fails the debate (a parallel
+  # opening that fails is retried sequentially, see test_parallel_openings).
+  await env.create(parallel_openings=False)
   runner = env.runner(FailingLLM())
 
   await runner.start('d1')

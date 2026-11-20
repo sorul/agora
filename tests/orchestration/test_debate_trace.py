@@ -26,7 +26,10 @@ def runner_with(env: Env, inner: object, **kwargs: object) -> DebateRunner:
 
 async def test_speaker_selection_is_traced_in_order(env: Env) -> None:
   await env.create(
-    rounds=1, max_interventions_per_round=4, max_words_per_intervention=30
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=4,
+    max_words_per_intervention=30,
   )
   runner = env.runner(fake_llm())
 

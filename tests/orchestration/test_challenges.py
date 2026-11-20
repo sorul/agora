@@ -75,7 +75,12 @@ def events(env: Env, type: Any) -> list[dict[str, Any]]:
 async def test_a_direct_challenge_is_stored_and_answered_next(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4, party_ids=(A, B, C))
+  await env.create(
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=4,
+    party_ids=(A, B, C),
+  )
   prompts: list[str] = []
 
   def script(acronym: str, call: int) -> str:
@@ -124,7 +129,12 @@ async def test_a_direct_challenge_is_stored_and_answered_next(
 
 
 async def test_a_challenge_links_the_targets_latest_turn(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=3, party_ids=(A, B, C))
+  await env.create(
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=3,
+    party_ids=(A, B, C),
+  )
 
   def script(acronym: str, call: int) -> str:
     if acronym == ACRONYMS[C]:
@@ -175,7 +185,12 @@ async def test_invalid_targets_are_ignored_and_traced(env: Env) -> None:
 
 
 async def test_a_reply_request_gives_the_floor_once(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=9, party_ids=(A, B, C))
+  await env.create(
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=9,
+    party_ids=(A, B, C),
+  )
 
   def script(acronym: str, call: int) -> str:
     if acronym == ACRONYMS[A] and call == 1:
@@ -199,7 +214,12 @@ async def test_a_reply_request_gives_the_floor_once(env: Env) -> None:
 
 
 async def test_a_circular_exchange_is_capped(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=9, party_ids=(A, B, C))
+  await env.create(
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=9,
+    party_ids=(A, B, C),
+  )
   other = {ACRONYMS[A]: B, ACRONYMS[B]: A}
 
   def script(acronym: str, call: int) -> str:
@@ -222,7 +242,12 @@ async def test_a_circular_exchange_is_capped(env: Env) -> None:
 
 
 async def test_a_pending_challenge_survives_a_pause(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4, party_ids=(A, B, C))
+  await env.create(
+    parallel_openings=False,
+    rounds=1,
+    max_interventions_per_round=4,
+    party_ids=(A, B, C),
+  )
 
   def script(acronym: str, call: int) -> str:
     if acronym == ACRONYMS[A]:
