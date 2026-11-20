@@ -73,11 +73,13 @@ and persistence. 6. Diagnostic transparency.
   coordinator rules with anti-loop and anti-monopolization; repeated
   requests never grant extra turns. Route: delegated (writer trigger:
   2+ non-trivial files). Commit `b9f6ec8`.
-- [ ] **T4 Hybrid coordinator LLM fallback** — ambiguity detector,
+- [x] **T4 Hybrid coordinator LLM fallback** — ambiguity detector,
   structured response validated against eligible ids, timeout and
   deterministic fallback, metered calls, persisted operational
-  decisions with explainable reasons, coordinator diagnostics.
-  Route: delegated.
+  decisions with explainable reasons, coordinator diagnostics; T3
+  leftover: pending challenges expire when the debate finishes.
+  Route: delegated (writer trigger: 2+ non-trivial files). Commits
+  `83fa246` (finish expiry), `1675569` (hybrid coordinator).
 - [ ] **T5 Hybrid memory summaries** — incremental structured summary of
   interventions older than the recent window, epistemic categories,
   intervention references, validation (no invented ids/citations),
@@ -123,7 +125,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
-T3 done (`b9f6ec8`). Next: T4.
+T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). Next: T5.
 
 ### T1 evidence
 
@@ -199,6 +201,44 @@ T3 done (`b9f6ec8`). Next: T4.
   `resolve_role_model('fact_check', ...)` (spy test).
 - RDD off: no native review.
 
+### T4 evidence
+
+- Test-first: partial. The pure ambiguity tests, the LLM call unit tests
+  and the e2e tests were written alongside the implementation, not run
+  RED first; four existing tests failed after the change (expected
+  behaviour changes: coordination calls counted as requests/costs, the
+  renamed `coordinator.decision` log event, a challenge left pending at
+  the end now expired) and were updated.
+- `poetry run pytest -q tests`: 1288 passed, 2 skipped; ruff check /
+  format clean; mypy: no issues (267 files). The known WebSocket flake
+  did not occur.
+- Design: `explain(state)` (rule, deferred rules, eligible) backs
+  `decide`. `coordinator.ambiguity` (pure): balance chose, ≥2 guarded
+  candidates tie on turns this round (cap, no-consecutive, pair cap with
+  the last speaker), and a value signal (`party_reaction`,
+  `answered_challenge`, `open_contradiction`, `topic_changed`). No
+  `LLMFallbackRule` in the chain: it would only run when nobody may
+  speak; the hook sits on balance's outcome, `select_speaker` asks the
+  LLM outside the transcript lock (`orchestration.hybrid_coordinator`)
+  and finalizes `balance_llm` + `note` (`selection_note` in
+  `intervention.started`, additive). Strict JSON validated against the
+  candidates; `llm_rejected:*` / `llm_failed:*` / `llm_skipped:*` keep
+  the balance choice; `CancelledError` is never caught. Per-round cap in
+  `CoordinatorState.llm_calls` (reset per round; a resumed round counts
+  from zero). Trace: extended `speaker_selected` payload (no new table);
+  `SqliteTraceRepository.list_coordinator_decisions`. The metered client
+  adopts a caller `metadata['llm_call_id']` (32 hex) so the trace links
+  the cost row. Fake: `FakeCoordinatorResponder` picks the first listed
+  candidate (= the deterministic choice) so offline debates keep their
+  order; modes for tests; `FakeLLM(delay_for=…)`.
+- Finish expiry lives in `SqliteDebateRepository.update_status`
+  (`expire_on_finish`, same commit as `finished`, every finish path),
+  not in the `ChallengeRepository` port: `src/agora/debate/ports.py` was
+  outside the edit surface. `DebateContext.set_status` announces them.
+- Log event `speaker_selected` renamed to `coordinator.decision` (also
+  logged for ended rounds).
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -217,4 +257,9 @@ AGORA_LOG_QUEUE_SIZE=10000
 # consecutive challenge answers between two parties before deferring
 AGORA_CHALLENGE_EXPIRY_ROUNDS=2
 AGORA_MAX_PAIR_EXCHANGES=2
+# Hybrid coordinator: the coordinator model may break real balance ties
+# only; any failure keeps the deterministic choice
+AGORA_HYBRID_COORDINATION_ENABLED=true
+AGORA_COORDINATOR_TIMEOUT_SECONDS=8
+AGORA_COORDINATOR_MAX_CALLS_PER_ROUND=2
 ```
