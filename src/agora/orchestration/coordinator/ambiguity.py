@@ -17,16 +17,16 @@ ambiguous when, and only when:
    `max_pair_exchanges`;
 3. at least one value signal says a semantic choice can matter:
 
-   - `party_reaction`: a party already spoke this round, so there is
-     something concrete to react to (never at a round's first turn,
-     hence never for the round-1 openings, which the opening rule picks
-     anyway);
    - `answered_challenge`: a challenge was answered this round, a
      natural rebuttal opportunity;
    - `open_contradiction`: the debate has contradicted claims not yet
      corrected, which another party may rebut;
    - `topic_changed`: the moderator changed the topic after the last
      party turn.
+
+   "A party already spoke this round" is deliberately not a signal: it
+   holds at almost every turn, so it would ask the LLM nearly every
+   round instead of only when a semantic choice adds value.
 
 The signals that need storage (`SignalContext`) are gathered by the
 caller only when 1 and 2 hold (`may_be_ambiguous`).
@@ -43,7 +43,7 @@ from agora.orchestration.coordinator.state import (
 )
 
 AmbiguitySignal = Literal[
-  'party_reaction', 'answered_challenge', 'open_contradiction', 'topic_changed'
+  'answered_challenge', 'open_contradiction', 'topic_changed'
 ]
 
 
@@ -99,8 +99,6 @@ def ambiguity_signals(
 ) -> tuple[AmbiguitySignal, ...]:
   """The value signals present, in a fixed order."""
   signals: list[AmbiguitySignal] = []
-  if state.interventions:
-    signals.append('party_reaction')
   if context.answered_challenges > 0:
     signals.append('answered_challenge')
   if context.open_contradictions > 0:

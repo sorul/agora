@@ -61,10 +61,13 @@ def with_settings(env: Env, **update: Any) -> Env:
 
 
 async def run(env: Env, llm: FakeLLM) -> None:
+  # Four parties, four turns a round: in round 2 a challenge is answered
+  # and then two parties tie, so the tie carries a value signal
+  # (`answered_challenge`); "a party already spoke" alone is none.
   await env.create(
     rounds=2,
-    max_interventions_per_round=3,
-    party_ids=(A, B, C),
+    max_interventions_per_round=4,
+    party_ids=PARTY_IDS,
     parallel_openings=False,
   )
   runner = env.runner(llm)
@@ -85,7 +88,7 @@ async def test_a_real_tie_asks_the_coordinator_model(env: Env) -> None:
       assert event.payload['ambiguity'] is None
       assert not event.payload['llm_called']
   ambiguity = tie.payload['ambiguity']
-  assert ambiguity['signals'] == ['party_reaction']
+  assert ambiguity['signals'] == ['answered_challenge']
   assert len(ambiguity['candidates']) == 2
   assert tie.payload['reason'] == 'balance_llm'
   assert tie.payload['llm_used'] and tie.payload['llm_called']
@@ -97,7 +100,7 @@ async def test_a_real_tie_asks_the_coordinator_model(env: Env) -> None:
     'reply_request',
     'opening',
   ]
-  assert set(tie.payload['eligible']) == {A, B, C}
+  assert set(tie.payload['eligible']) == set(PARTY_IDS)
   [request] = coordination_requests(llm)
   assert request.metadata['agent_id'] == 'coordinator'
   costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
@@ -165,4 +168,5 @@ async def test_the_default_fake_debate_still_finishes(env: Env) -> None:
   # The fake coordinator agrees with the deterministic balance choice.
   assert tie.payload['llm_used']
   assert tie.agent_id == tie.payload['ambiguity']['fallback']
-  assert env.bus.events[-1].payload['status'] == 'finished'
+  statuses = [e.payload['status'] for e in env.bus.of_type('debate.status')]
+  assert statuses[-1] == 'finished'

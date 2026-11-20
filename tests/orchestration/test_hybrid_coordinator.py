@@ -30,7 +30,7 @@ from agora.orchestration.hybrid_coordinator import (
 PARTICIPANTS = {'aa': 'AA', 'bb': 'BB', 'cc': 'CC'}
 FALLBACK = SpeakerSelected(party_id='bb', reason='balance')
 AMBIGUITY = Ambiguity(
-  candidates=('bb', 'cc'), signals=('party_reaction',), fallback=FALLBACK
+  candidates=('bb', 'cc'), signals=('answered_challenge',), fallback=FALLBACK
 )
 CONFIG = HybridCoordination(model='fake/debate', timeout_seconds=1.0)
 

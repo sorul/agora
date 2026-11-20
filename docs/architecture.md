@@ -476,10 +476,14 @@ rules that deferred before it and the eligible speakers (`decide` is
 
 | Signal | Meaning |
 |--------|---------|
-| `party_reaction` | A party already spoke this round (never at a round's first turn, so never for round-1 openings). |
 | `answered_challenge` | A challenge was answered this round (rebuttal opportunity). |
 | `open_contradiction` | The debate has contradicted claims still `open` (from verified earlier rounds). |
 | `topic_changed` | The moderator changed the topic after the last party turn. |
+
+"A party already spoke this round" is deliberately **not** a signal
+(it was, as `party_reaction`, until Phase 5 T7): it holds at almost
+every turn, so it asked the LLM nearly every round instead of only on
+real ambiguity where a semantic choice adds value.
 
 Flow in `select_speaker`: the decision is taken under the transcript
 lock (the sequence reserved as for any selected speaker); signals are

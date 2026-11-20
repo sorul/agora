@@ -52,15 +52,25 @@ def test_explain_reports_the_rule_and_the_deferred_ones() -> None:
   assert explanation.eligible == ('aa', 'bb', 'cc')
 
 
-def test_a_tie_after_a_party_turn_is_ambiguous() -> None:
+def test_a_party_turn_alone_is_not_a_value_signal() -> None:
   s = record_turn(state(), 'aa', ())
 
-  ambiguity = detect_ambiguity(s, explain(s), NO_SIGNALS)
+  # A real tie, but "someone already spoke" adds no semantic value.
+  assert may_be_ambiguous(s, explain(s))
+  assert detect_ambiguity(s, explain(s), NO_SIGNALS) is None
+
+
+def test_a_tie_with_a_value_signal_is_ambiguous() -> None:
+  s = record_turn(state(), 'aa', ())
+
+  ambiguity = detect_ambiguity(
+    s, explain(s), SignalContext(answered_challenges=1)
+  )
 
   assert ambiguity is not None
   # Tied on turns this round; order and recency are not applied.
   assert ambiguity.candidates == ('bb', 'cc')
-  assert ambiguity.signals == ('party_reaction',)
+  assert ambiguity.signals == ('answered_challenge',)
   assert ambiguity.fallback == SpeakerSelected(party_id='bb', reason='balance')
 
 
