@@ -176,6 +176,59 @@ export interface Intervention {
   // Empty for interventions stored before Phase 4, whose `content` may
   // still carry the `[RECTIFICO V-…]` markers.
   corrections?: InterventionCorrection[]
+  // Repetition flags of a party turn (diagnostic; the text never
+  // changes). REST/snapshot; live through `intervention.flagged`.
+  // Absent before Phase 5.
+  repetition_flags?: RepetitionFlag[]
+}
+
+export type RepetitionKind =
+  | 'exact'
+  | 'near_duplicate'
+  | 'circular_exchange'
+  | 'repeated_challenge'
+
+// Same fields as the `intervention.flagged` payload.
+export interface RepetitionFlag {
+  id: number | null
+  kind: RepetitionKind
+  speaker_id: string
+  compared_intervention_id: string | null
+  counterpart_id: string | null
+  challenge_id: number | null
+  after_topic_change: boolean
+  ngram_score: number | null
+  embedding_score: number | null
+  // Deterministic English explanation (never the turn's text).
+  reason: string
+  created_at: string
+}
+
+export type ChallengeKind =
+  | 'challenge'
+  | 'question'
+  | 'clarification'
+  | 'reply_request'
+
+export type ChallengeStatus = 'pending' | 'answered' | 'expired' | 'dropped'
+
+// A direct challenge between parties: `GET /api/debates/{id}/challenges`
+// entries and the `challenge.created` / `challenge.resolved` payloads.
+export interface Challenge {
+  id: number
+  debate_id: string
+  source_intervention_id: string
+  source_agent_id: string
+  target_agent_id: string
+  target_intervention_id: string | null
+  kind: ChallengeKind
+  status: ChallengeStatus
+  round_number: number
+  resolved_by_intervention_id: string | null
+  resolved_round: number | null
+  reason: string | null
+  created_at: string
+  resolved_at: string | null
 }
 
 // `total_eur` and `remaining_eur` count every recorded LLM call.
@@ -449,4 +502,87 @@ export interface UploadOptions {
   sourceType?: SourceType
   // Blank or omitted fields keep the stored values.
   metadata?: Partial<Record<MetadataField, string>>
+}
+
+// `GET /api/debates/{id}/diagnostics` (moderator diagnostics). Costs are
+// decimal strings.
+export interface AgentUsage {
+  agent_id: string
+  purpose: string
+  system_agent: boolean
+  calls: number
+  incomplete_calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  cost_eur: string
+  avg_latency_ms: number | null
+}
+
+export interface PurposeUsage {
+  purpose: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  cost_eur: string
+}
+
+export interface CacheCounters {
+  retrieval_searches: number
+  retrieval_cache_hits: number
+  verification_attempts: number
+  verification_cache_hits: number
+  extraction_cache_hits: number
+}
+
+export interface CoordinatorDecision {
+  id: number
+  ts: string
+  round_number: number | null
+  sequence: number | null
+  selected: string | null
+  reason: string | null
+  rule: string | null
+  eligible: string[]
+  deferred: string[]
+  ambiguity_signals: string[]
+  llm_called: boolean
+  llm_used: boolean
+  fallback_reason: string | null
+  note: string | null
+}
+
+export type DiagnosticWarningKind =
+  | 'repetition'
+  | 'challenge_expired'
+  | 'challenge_dropped'
+  | 'challenge_invalid_target'
+  | 'coordinator_fallback'
+  | 'budget_paused'
+  | 'execution_failed'
+  | 'openings_fallback'
+  | 'memory_rejected'
+  | 'verification_failed'
+  | 'other'
+
+export interface DiagnosticWarning {
+  id: number
+  ts: string
+  kind: DiagnosticWarningKind
+  round_number: number | null
+  intervention_id: string | null
+  agent_id: string | null
+  reason: string | null
+  detail: string | null
+}
+
+export interface DebateDiagnostics {
+  debate_id: string
+  usage: AgentUsage[]
+  by_purpose: PurposeUsage[]
+  total: PurposeUsage
+  caches: CacheCounters
+  // The latest `limit` of each, oldest first.
+  decisions: CoordinatorDecision[]
+  warnings: DiagnosticWarning[]
+  limit: number
 }

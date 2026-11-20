@@ -1,6 +1,7 @@
 // Spanish labels for codes sent by the backend.
 
 import type {
+  ChallengeKind,
   ClaimKind,
   ClaimResolution,
   DebateStatus,
@@ -13,7 +14,9 @@ import type {
   GroundingMode,
   IngestAction,
   InterventionKind,
+  DiagnosticWarningKind,
   ModeratorMessageKind,
+  RepetitionKind,
   RoundVerificationStatus,
   SourceType,
   Uncertainty,
@@ -347,3 +350,59 @@ export const QUESTION_REASON_LABELS: Record<string, string> = {
 
 export const QUESTION_REASON_UNKNOWN = 'sin motivo indicado'
 
+
+// Kind of a direct challenge between parties.
+export const CHALLENGE_KIND_LABELS: Record<ChallengeKind, string> = {
+  challenge: 'Reto',
+  question: 'Pregunta',
+  clarification: 'Aclaración',
+  reply_request: 'Petición de réplica',
+}
+
+// Badge of a repetition flag (diagnostic; the text never changes).
+export const REPETITION_LABELS: Record<RepetitionKind, string> = {
+  exact: 'Argumento repetido',
+  near_duplicate: 'Argumento repetido',
+  circular_exchange: 'Intercambio circular',
+  repeated_challenge: 'Reto ya respondido',
+}
+
+// Agora's own agents in the diagnostics view.
+export const SYSTEM_AGENT_LABELS: Record<string, string> = {
+  coordinator: 'Coordinador',
+  summarizer: 'Resumidor de memoria',
+  fact_checker: 'Verificador',
+}
+
+// LLM call purposes in the diagnostics view; unknown ones show verbatim.
+export const PURPOSE_LABELS: Record<string, string> = {
+  intervention: 'Intervención',
+  claim_extraction: 'Extracción de afirmaciones',
+  fact_check: 'Verificación',
+  coordination: 'Coordinación',
+  summary: 'Resumen de memoria',
+}
+
+// Why the coordinator gave the turn; unknown reasons show verbatim.
+export const DECISION_REASON_LABELS: Record<string, string> = {
+  moderator_priority: 'Prioridad del moderador',
+  pending_reply: 'Réplica pendiente',
+  reply_request: 'Petición de réplica',
+  opening: 'Apertura',
+  balance: 'Equilibrio de turnos',
+  balance_llm: 'Desempate del coordinador',
+}
+
+export const WARNING_KIND_LABELS: Record<DiagnosticWarningKind, string> = {
+  repetition: 'Repetición',
+  challenge_expired: 'Reto caducado',
+  challenge_dropped: 'Reto descartado',
+  challenge_invalid_target: 'Mención no válida',
+  coordinator_fallback: 'Fallo del coordinador (se mantuvo la regla)',
+  budget_paused: 'Pausa por presupuesto',
+  execution_failed: 'Fallo de ejecución',
+  openings_fallback: 'Aperturas en serie',
+  memory_rejected: 'Resumen de memoria descartado',
+  verification_failed: 'Verificación fallida',
+  other: 'Aviso',
+}

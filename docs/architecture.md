@@ -1946,7 +1946,7 @@ Client messages are the nine moderator commands of the
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
 | `round.verified` | Same as a REST `verifications` entry (incl. `attempt`, `attempts`, finding `ref`/`resolution`/`flags` and evidence dates) | After the round's verification is persisted; also for `failed`, `paused`, `skipped`, `cancelled` and `not_applicable`, and after each retry. Before the next `round.started`. |
 | `claim.resolved` | `claim_id`, `ref`, `round_number` (of the claim), `speaker_id`, `resolution`, `resolved_by_intervention_id`, `resolved_at` | After the resolving `intervention.completed`, with that intervention's id. |
-| `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
+| `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by`, `selection_note?` | `selection_note` only when the hybrid coordinator chose (see [Hybrid coordinator](#hybrid-coordinator)). |
 | `intervention.token` | `text` | Append to that intervention id only. |
 | `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
 | `intervention.cancelled` | `reason` | Discard the partial text. `moderator_pause` (debate goes `paused`), `moderator_message` (debate stays `running`) or `execution_failed` (a parallel opening whose call failed; it opens later). |
@@ -2212,8 +2212,8 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
 | `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color; the awaiting verification; `contradictionViews` |
 | `src/ui/documentMetadata.ts` | Pure: document date/version labels and the changed-fields PATCH body |
-| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
-| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
+| `src/components/` | `PendingReplies`, `DiagnosticsPanel` (Phase 5), `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
+| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle), `DiagnosticsContainer` (Phase 5) |
 
 ### Verification panel
 
@@ -2300,6 +2300,18 @@ command/ack path.** It is hidden for terminal debates.
 | Upload | Sends only non-blank metadata fields. |
 | Edit | «Editar fechas y versión» opens an inline form that PATCHes only the changed fields (emptied -> `null`) and shows `422` messages per field (`ApiError.fieldErrors`). |
 | Refresh | The list reloads after an upload or edit that involves sibling versions. |
+
+### Direct challenges, repetition and diagnostics (Phase 5)
+
+| Piece | Behaviour |
+|-------|-----------|
+| Challenges state | Not in the snapshot: `DebateContainer` fetches `GET …/challenges` on every (re)connect (`challengesLoaded`, ignored for another debate); `challenge.created` / `challenge.resolved` upsert by id; a settled challenge is never replaced by a loaded `pending` copy; a snapshot of the same debate keeps them. |
+| Challenge chips | `InterventionCard` lists the challenges a turn raised («Interpelaciones»): kind label (Reto, Pregunta, Aclaración, Petición de réplica) + the target's `@HANDLE` badge in its party color. A turn that answered challenges shows «Responde a @SIGLAS» linking to the challenging turn. |
+| Pending replies | `PendingReplies` («Réplicas pendientes», hidden when empty): who owes a reply to whom, kind and round, linking to the challenge. |
+| Repetition badges | REST/snapshot `repetition_flags` plus live `intervention.flagged` (added once per flag id). Discreet badge «Argumento repetido» / «Intercambio circular» / «Reto ya respondido» with a Spanish tooltip built from the flag's structured fields; the text never changes. |
+| Selection note | `selection_note` of `intervention.started` shows, muted, on the live card only. |
+| Diagnostics | `DiagnosticsContainer` («Diagnóstico», collapsed after the transcript): fetches `GET …/diagnostics` when opened, on «Actualizar» and when `costs.total_eur` changes while open; `DiagnosticsPanel` renders plain tables (usage per agent and purpose with system agents named, totals, caches, latest coordinator decisions with model use / fallback, warnings) and loading / error states. No chart library. |
+| Unknown events | The socket parser drops unknown types; the reducer leaves state unchanged for any it does not handle. |
 
 ### Party identity in the UI
 

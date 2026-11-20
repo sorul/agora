@@ -30,6 +30,8 @@ import {
   verified,
   directedQuestion,
   questionUpdated,
+  challenge,
+  challengeEvent,
 } from '../test/fixtures.ts'
 import { DebateContainer } from './DebateContainer.tsx'
 
@@ -1367,5 +1369,57 @@ describe('DebateContainer moderation display', () => {
       statusEvent(3, 'interrupted', 'server_crash:checkpoint_mismatch'),
     )
     expect(screen.getByText(/no se puede reanudar/)).toBeDefined()
+  })
+})
+
+describe('DebateContainer direct challenges', () => {
+  it('loads pending replies over REST and follows live events', async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith('/challenges')
+        ? new Response(JSON.stringify([challenge(1)]), { status: 200 })
+        : new Response('[]', { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    await act(async () => {
+      socket.receive(running(1))
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/debates/${DEBATE_ID}/challenges`,
+      undefined,
+    )
+    const region = screen.getByRole('region', { name: 'Réplicas pendientes' })
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1)
+
+    act(() => {
+      socket.receive(challengeEvent(2, challenge(2, { kind: 'question' })))
+    })
+    expect(within(region).getAllByRole('listitem')).toHaveLength(2)
+
+    act(() => {
+      socket.receive(
+        challengeEvent(
+          3,
+          challenge(1, { status: 'expired', reason: 'expired' }),
+        ),
+      )
+      socket.receive(
+        challengeEvent(
+          4,
+          challenge(2, { kind: 'question', status: 'dropped' }),
+        ),
+      )
+    })
+    expect(
+      screen.queryByRole('region', { name: 'Réplicas pendientes' }),
+    ).toBeNull()
+    // Diagnostics stay collapsed on the main screen.
+    expect(
+      screen.getByRole('button', { name: 'Diagnóstico' }).getAttribute(
+        'aria-expanded',
+      ),
+    ).toBe('false')
   })
 })

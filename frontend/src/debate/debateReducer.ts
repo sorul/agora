@@ -35,15 +35,25 @@
 //   `question.updated` replaces the entry with the same id; they stay
 //   unique by id, ordered by `created_at` then id. Unknown statuses are
 //   kept as received (the views decide what to show).
+// - Direct challenges are not in the snapshot: they come from
+//   `GET …/challenges` (`challengesLoaded`) and `challenge.created` /
+//   `challenge.resolved`, unique by id. A settled challenge (answered,
+//   expired, dropped) is final, so a loaded `pending` copy never undoes a
+//   live resolution. A snapshot of the same debate keeps them.
+// - `intervention.flagged` adds a repetition flag to its intervention
+//   once (by flag id); the text never changes.
+// - Unknown event types leave the state unchanged.
 
 import type {
   BudgetChange,
+  Challenge,
   Costs,
   Debate,
   DirectedQuestion,
   Intervention,
   InterventionCorrection,
   Party,
+  RepetitionFlag,
   Round,
   RoundVerification,
 } from '../api/types.ts'
@@ -87,6 +97,8 @@ export interface DebateState {
   currentTopic: string | null
   // Oldest first, unique by id.
   directedQuestions: DirectedQuestion[]
+  // Direct challenges between parties, by id, unique.
+  challenges: Challenge[]
 }
 
 export interface CommandOutcome {
@@ -103,6 +115,8 @@ export type DebateAction =
   | { type: 'error'; code: string; message: string }
   | { type: 'dismissError' }
   | { type: 'commandSent'; commandId: string; command: CommandType }
+  // `GET …/challenges` answered; ignored for another debate.
+  | { type: 'challengesLoaded'; debateId: string; challenges: Challenge[] }
 
 export const initialDebateState: DebateState = {
   cursor: null,
@@ -121,6 +135,7 @@ export const initialDebateState: DebateState = {
   budgetChanges: [],
   currentTopic: null,
   directedQuestions: [],
+  challenges: [],
 }
 
 export function debateReducer(
@@ -137,6 +152,15 @@ export function debateReducer(
         ...state.pendingCommands,
         [action.commandId]: action.command,
       },
+    }
+  }
+  if (action.type === 'challengesLoaded') {
+    if (state.debate?.id !== action.debateId) {
+      return state
+    }
+    return {
+      ...state,
+      challenges: mergeChallenges(state.challenges, action.challenges),
     }
   }
   if (action.type === 'dismissError') {
@@ -225,6 +249,8 @@ function fromSnapshot(
     budgetChanges: payload.budget_changes ?? [],
     currentTopic: payload.current_topic ?? payload.debate.question,
     directedQuestions: sortQuestions(payload.directed_questions ?? []),
+    challenges:
+      previous.debate?.id === payload.debate.id ? previous.challenges : [],
   }
 }
 
@@ -410,6 +436,22 @@ function applyLive(
         ]),
       }
     }
+    case 'challenge.created':
+    case 'challenge.resolved':
+      return {
+        ...state,
+        challenges: mergeChallenges(state.challenges, [event.payload]),
+      }
+    case 'intervention.flagged': {
+      const id = event.intervention_id
+      const interventions =
+        id === null
+          ? state.interventions
+          : withFlag(state.interventions, id, event.payload)
+      return interventions === state.interventions
+        ? state
+        : { ...state, interventions }
+    }
     case 'budget.updated': {
       const value = event.payload
       const change: BudgetChange = {
@@ -443,7 +485,45 @@ function applyLive(
         budgetChanges: [...state.budgetChanges, change],
       }
     }
+    default:
+      return state
   }
+}
+
+// Unique by id, by id; a settled entry is never replaced by a pending one.
+function mergeChallenges(
+  current: Challenge[],
+  incoming: Challenge[],
+): Challenge[] {
+  const byId = new Map(current.map((c) => [c.id, c]))
+  for (const value of incoming) {
+    const known = byId.get(value.id)
+    if (known === undefined || known.status === 'pending') {
+      byId.set(value.id, value)
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id)
+}
+
+// The intervention gains the flag once (by id, else by kind and time).
+function withFlag(
+  interventions: Intervention[],
+  interventionId: string,
+  flag: RepetitionFlag,
+): Intervention[] {
+  const target = interventions.find((i) => i.id === interventionId)
+  const same = (f: RepetitionFlag) =>
+    flag.id === null
+      ? f.kind === flag.kind && f.created_at === flag.created_at
+      : f.id === flag.id
+  if (target === undefined || (target.repetition_flags ?? []).some(same)) {
+    return interventions
+  }
+  return interventions.map((i) =>
+    i === target
+      ? { ...i, repetition_flags: [...(i.repetition_flags ?? []), flag] }
+      : i,
+  )
 }
 
 // The intervention gains the correction once (by claim id).

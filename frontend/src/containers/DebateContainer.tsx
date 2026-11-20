@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, fetchModels, getChunk } from '../api/client.ts'
+import {
+  ApiError,
+  fetchModels,
+  getChunk,
+  listChallenges,
+} from '../api/client.ts'
 import type { Citation, ModelProfile } from '../api/types.ts'
 import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { PendingContradictions } from '../components/PendingContradictions.tsx'
+import { PendingReplies } from '../components/PendingReplies.tsx'
 import { SimulationNotice } from '../components/SimulationNotice.tsx'
 import { ModeratorControls } from '../components/ModeratorControls.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
@@ -15,11 +21,13 @@ import {
   pendingControls,
 } from '../debate/controls.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
+import { DiagnosticsContainer } from './DiagnosticsContainer.tsx'
 import {
   type PassageState,
   awaitingRound,
   contradictionViews,
   interventionViews,
+  pendingReplyViews,
   speakingParty,
   verificationViews,
 } from '../debate/views.ts'
@@ -44,6 +52,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     setBudget,
     retry,
     dismissError,
+    loadChallenges,
   } = useDebateSocket(debateId)
   const startSent = useRef(false)
   const status = state.debate?.status
@@ -91,6 +100,22 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       }
     }
   }, [])
+
+  // Challenges are not in the snapshot: load them on every (re)connect;
+  // live `challenge.*` events keep them current afterwards.
+  useEffect(() => {
+    if (connection !== 'open') return
+    let active = true
+    listChallenges(debateId).then(
+      (listed) => {
+        if (active && Array.isArray(listed)) loadChallenges(listed)
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [connection, debateId, loadChallenges])
 
   // A freshly created debate is started as soon as its snapshot arrives,
   // once per mount: a reconnect snapshot still `created` never re-sends it.
@@ -180,12 +205,18 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
           {state.verifications.length > 0 && (
             <PendingContradictions view={contradictionViews(state)} />
           )}
+          <PendingReplies items={pendingReplyViews(state)} />
           <InterventionList
             items={interventionViews(state)}
             passages={passages}
             onRequestPassage={requestPassage}
             verifications={verificationViews(state)}
             decision={decision}
+          />
+          <DiagnosticsContainer
+            debateId={debateId}
+            participants={state.participants}
+            refreshKey={state.costs?.total_eur ?? null}
           />
         </>
       )}

@@ -1,4 +1,5 @@
 import type {
+  Challenge,
   Citation,
   DebateConfig,
   DebateDefaults,
@@ -9,6 +10,7 @@ import type {
   Intervention,
   ModelProfile,
   Party,
+  RepetitionFlag,
   RoundVerification,
   VerificationAttempt,
   VerificationEvidence,
@@ -482,6 +484,77 @@ export function questionUpdated(
     type: 'question.updated',
     debate_id: DEBATE_ID,
     intervention_id: null,
+    seq,
+    payload: value,
+  }
+}
+
+export function challenge(
+  id: number,
+  overrides: Partial<Challenge> = {},
+): Challenge {
+  return {
+    id,
+    debate_id: DEBATE_ID,
+    source_intervention_id: 'i-1',
+    source_agent_id: 'p-alfa',
+    target_agent_id: 'p-beta',
+    target_intervention_id: null,
+    kind: 'challenge',
+    status: 'pending',
+    round_number: 1,
+    resolved_by_intervention_id: null,
+    resolved_round: null,
+    reason: null,
+    created_at: '2026-11-17T10:02:00Z',
+    resolved_at: null,
+    ...overrides,
+  }
+}
+
+export function challengeEvent(
+  seq: number,
+  value: Challenge,
+): ServerEvent {
+  return {
+    type:
+      value.status === 'pending' ? 'challenge.created' : 'challenge.resolved',
+    debate_id: DEBATE_ID,
+    intervention_id:
+      value.resolved_by_intervention_id ?? value.source_intervention_id,
+    seq,
+    payload: value,
+  }
+}
+
+export function repetitionFlag(
+  overrides: Partial<RepetitionFlag> = {},
+): RepetitionFlag {
+  return {
+    id: 1,
+    kind: 'near_duplicate',
+    speaker_id: 'p-alfa',
+    compared_intervention_id: 'i-0',
+    counterpart_id: null,
+    challenge_id: null,
+    after_topic_change: false,
+    ngram_score: 0.7,
+    embedding_score: null,
+    reason: 'near duplicate of its intervention #0 (3-gram 0.70)',
+    created_at: '2026-11-17T10:03:00Z',
+    ...overrides,
+  }
+}
+
+export function flagged(
+  seq: number,
+  interventionId: string,
+  value: RepetitionFlag = repetitionFlag(),
+): ServerEvent {
+  return {
+    type: 'intervention.flagged',
+    debate_id: DEBATE_ID,
+    intervention_id: interventionId,
     seq,
     payload: value,
   }

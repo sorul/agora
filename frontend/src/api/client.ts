@@ -1,10 +1,12 @@
 // Typed REST client for the FastAPI backend (proxied under `/api`).
 
 import type {
+  Challenge,
   ChunkOut,
   Debate,
   DebateCreateInput,
   DebateDefaults,
+  DebateDiagnostics,
   DocumentIngestOut,
   DocumentMetadataPatch,
   DocumentOut,
@@ -197,4 +199,14 @@ export function getChunk(documentId: string, chunkId: string): Promise<ChunkOut>
     `/api/documents/${encodeURIComponent(documentId)}/chunks/` +
       encodeURIComponent(chunkId),
   )
+}
+
+// Direct challenges of a debate, oldest first.
+export function listChallenges(debateId: string): Promise<Challenge[]> {
+  return request(`/api/debates/${encodeURIComponent(debateId)}/challenges`)
+}
+
+// Moderator diagnostics: usage, caches, coordinator decisions, warnings.
+export function getDiagnostics(debateId: string): Promise<DebateDiagnostics> {
+  return request(`/api/debates/${encodeURIComponent(debateId)}/diagnostics`)
 }

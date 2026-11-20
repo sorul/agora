@@ -1,6 +1,8 @@
 // Maps reducer state to what the intervention list renders.
 
 import type {
+  Challenge,
+  ChallengeKind,
   ChunkOut,
   Citation,
   ClaimKind,
@@ -13,6 +15,7 @@ import type {
   InterventionKind,
   ModeratorMessageKind,
   Party,
+  RepetitionFlag,
   RoundVerificationStatus,
   Uncertainty,
   VerificationAttempt,
@@ -26,6 +29,7 @@ import {
   mentionTargets,
 } from '../ui/richText.ts'
 import type { DebateState } from './debateReducer.ts'
+import { CHALLENGE_KIND_LABELS, REPETITION_LABELS } from './labels.ts'
 import {
   type QuestionStatusView,
   questionFor,
@@ -59,6 +63,35 @@ export interface InterventionView {
   // Natural-language corrections, minus those still shown as a marker in
   // historical content.
   corrections: CorrectionView[]
+  // Direct challenges this turn raised, oldest first.
+  challenges: ChallengeChipView[]
+  // Parties whose challenges this turn answered (once per party).
+  answers: AnswerRefView[]
+  // Repetition badges (diagnostic; the content is never altered).
+  flags: FlagView[]
+  // Live turns only: the hybrid coordinator's note for the moderator.
+  selectionNote: string | null
+}
+
+export interface ChallengeChipView {
+  id: number
+  kind: ChallengeKind
+  label: string
+  target: PartyView
+  pending: boolean
+}
+
+export interface AnswerRefView {
+  party: PartyView
+  // The challenging turn, to link to it.
+  sourceInterventionId: string
+}
+
+export interface FlagView {
+  key: string
+  label: string
+  // Spanish explanation shown as a tooltip.
+  title: string
 }
 
 export interface CorrectionView {
@@ -168,6 +201,22 @@ export function interventionViews(state: DebateState): TranscriptView[] {
       corrections: (i.corrections ?? [])
         .filter((c) => !shown.has(`V-${c.ref.slice(2).toLowerCase()}`))
         .map((c) => ({ claimId: c.claim_id, ref: c.ref, kind: c.kind })),
+      challenges: state.challenges
+        .filter((c) => c.source_intervention_id === i.id)
+        .map((c) => ({
+          id: c.id,
+          kind: c.kind,
+          label: CHALLENGE_KIND_LABELS[c.kind] ?? c.kind,
+          target: partyView(byId, c.target_agent_id),
+          pending: c.status === 'pending',
+        })),
+      answers: answerRefs(state.challenges, i.id, byId),
+      flags: (i.repetition_flags ?? []).map((f, index) => ({
+        key: `${f.id ?? 'n'}-${index}`,
+        label: REPETITION_LABELS[f.kind] ?? 'Repetición',
+        title: flagTitle(f, byId),
+      })),
+      selectionNote: null,
     }
   })
   const live = Object.values(state.live)
@@ -192,8 +241,107 @@ export function interventionViews(state: DebateState): TranscriptView[] {
       mentionTargets: targets,
       findingRefs: refs,
       corrections: [],
+      challenges: [],
+      answers: [],
+      flags: [],
+      selectionNote: l.selection_note ?? null,
     }))
   return [...stored, ...live]
+}
+
+function partyView(byId: Map<string, Party>, partyId: string): PartyView {
+  const party = byId.get(partyId)
+  return {
+    name: party?.name ?? partyId,
+    acronym: party?.acronym ?? partyId,
+    color: party?.color ?? NEUTRAL_PARTY_COLOR,
+  }
+}
+
+function answerRefs(
+  challenges: Challenge[],
+  interventionId: string,
+  byId: Map<string, Party>,
+): AnswerRefView[] {
+  const seen = new Set<string>()
+  const refs: AnswerRefView[] = []
+  for (const c of challenges) {
+    if (
+      c.status !== 'answered' ||
+      c.resolved_by_intervention_id !== interventionId ||
+      seen.has(c.source_agent_id)
+    ) {
+      continue
+    }
+    seen.add(c.source_agent_id)
+    refs.push({
+      party: partyView(byId, c.source_agent_id),
+      sourceInterventionId: c.source_intervention_id,
+    })
+  }
+  return refs
+}
+
+function score(value: number | null, digits: number): string | null {
+  return value === null ? null : value.toFixed(digits).replace('.', ',')
+}
+
+// Spanish tooltip of a repetition flag, built from its structured fields.
+export function flagTitle(
+  flag: RepetitionFlag,
+  byId: Map<string, Party>,
+): string {
+  const other =
+    flag.counterpart_id === null
+      ? 'otro partido'
+      : `@${partyView(byId, flag.counterpart_id).acronym}`
+  const scores = [
+    score(flag.ngram_score, 2) === null
+      ? null
+      : `3-gramas ${score(flag.ngram_score, 2)}`,
+    score(flag.embedding_score, 3) === null
+      ? null
+      : `similitud ${score(flag.embedding_score, 3)}`,
+  ].filter((part) => part !== null)
+  const base = {
+    exact: 'Repite literalmente una intervención anterior del mismo partido.',
+    near_duplicate:
+      'Muy parecida a una intervención anterior del mismo partido.',
+    circular_exchange: `Repite el mismo intercambio con ${other}.`,
+    repeated_challenge: `Repite un reto que ${other} ya respondió.`,
+  }[flag.kind] ?? 'Repetición detectada.'
+  const parts = [base]
+  if (scores.length > 0) parts.push(`(${scores.join(', ')})`)
+  if (flag.after_topic_change) {
+    parts.push('Retoma un argumento anterior al cambio de tema.')
+  }
+  return parts.join(' ')
+}
+
+export interface PendingReplyView {
+  id: number
+  kindLabel: string
+  // The party that owes the reply.
+  debtor: PartyView
+  // The party that raised the challenge.
+  creditor: PartyView
+  roundNumber: number
+  sourceInterventionId: string
+}
+
+// Pending challenges: who owes a reply to whom, oldest first.
+export function pendingReplyViews(state: DebateState): PendingReplyView[] {
+  const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
+  return state.challenges
+    .filter((c) => c.status === 'pending')
+    .map((c) => ({
+      id: c.id,
+      kindLabel: CHALLENGE_KIND_LABELS[c.kind] ?? c.kind,
+      debtor: partyView(byId, c.target_agent_id),
+      creditor: partyView(byId, c.source_agent_id),
+      roundNumber: c.round_number,
+      sourceInterventionId: c.source_intervention_id,
+    }))
 }
 
 // The party streaming right now, if any.

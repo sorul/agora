@@ -21,6 +21,10 @@ import {
   cancelled,
   directedQuestion,
   questionUpdated,
+  challenge,
+  challengeEvent,
+  flagged,
+  repetitionFlag,
 } from '../test/fixtures.ts'
 import type { DirectedQuestion } from '../api/types.ts'
 import {
@@ -1100,5 +1104,94 @@ describe('debateReducer corrections', () => {
       const state = apply([snapshot(1), questionUpdated(2, odd)])
       expect(state.directedQuestions).toEqual([odd])
     })
+  })
+})
+
+describe('debateReducer challenges and repetition flags', () => {
+  it('upserts challenges by id from live events', () => {
+    const pending = challenge(1)
+    const answered = challenge(1, {
+      status: 'answered',
+      resolved_by_intervention_id: 'i-2',
+      resolved_round: 1,
+    })
+    const state = apply([
+      snapshot(1),
+      challengeEvent(2, pending),
+      challengeEvent(3, challenge(2, { kind: 'question' })),
+      challengeEvent(4, answered),
+    ])
+    expect(state.challenges).toEqual([
+      answered,
+      challenge(2, { kind: 'question' }),
+    ])
+  })
+
+  it('merges loaded challenges without undoing a live resolution', () => {
+    const answered = challenge(1, {
+      status: 'answered',
+      resolved_by_intervention_id: 'i-2',
+    })
+    const live = apply([snapshot(1), challengeEvent(2, answered)])
+    const loaded = debateReducer(live, {
+      type: 'challengesLoaded',
+      debateId: 'debate-1',
+      challenges: [challenge(1), challenge(3)],
+    })
+    expect(loaded.challenges.map((c) => [c.id, c.status])).toEqual([
+      [1, 'answered'],
+      [3, 'pending'],
+    ])
+    const ignored = debateReducer(live, {
+      type: 'challengesLoaded',
+      debateId: 'other',
+      challenges: [challenge(9)],
+    })
+    expect(ignored).toBe(live)
+  })
+
+  it('keeps challenges across snapshots of the same debate', () => {
+    const state = apply([
+      snapshot(1),
+      challengeEvent(2, challenge(1)),
+      snapshot(5),
+    ])
+    expect(state.challenges).toHaveLength(1)
+  })
+
+  it('adds a repetition flag to its intervention once', () => {
+    const flag = repetitionFlag({ kind: 'circular_exchange' })
+    const state = apply([
+      snapshot(1, { interventions: [intervention('i-1', 'Hola.')] }),
+      flagged(2, 'i-1', flag),
+      flagged(3, 'i-1', flag),
+      flagged(4, 'missing', flag),
+    ])
+    expect(state.interventions[0].repetition_flags).toEqual([flag])
+    expect(state.interventions[0].content).toBe('Hola.')
+  })
+
+  it('keeps the selection note of a live intervention', () => {
+    const state = apply([
+      snapshot(1),
+      {
+        ...started(2, 'i-1'),
+        payload: {
+          ...startedPayload('i-1'),
+          selection_note: 'Réplica directa.',
+        },
+      } as ServerEvent,
+    ])
+    expect(state.live['i-1'].selection_note).toBe('Réplica directa.')
+  })
+
+  it('ignores unknown event types safely', () => {
+    const state = apply([snapshot(1)])
+    const next = debateReducer(state, {
+      type: 'event',
+      event: { type: 'something.new', seq: 2 } as unknown as ServerEvent,
+    })
+    // Only the cursor moves past the unknown event.
+    expect({ ...next, cursor: state.cursor }).toEqual(state)
   })
 })

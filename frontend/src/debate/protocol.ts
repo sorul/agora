@@ -3,6 +3,8 @@
 // `src/agora/orchestration/events.py`.
 
 import type {
+  Challenge,
+  ChallengeKind,
   ClaimResolution,
   Costs,
   DebateDetail,
@@ -11,6 +13,7 @@ import type {
   Intervention,
   InterventionKind,
   ModeratorMessageKind,
+  RepetitionFlag,
   RoundVerification,
 } from '../api/types.ts'
 
@@ -24,6 +27,9 @@ export interface InterventionStartedPayload {
   kind: InterventionKind
   reason: string
   addressed_by: string | null
+  // Hybrid coordinator: a short Spanish note on why this party was
+  // chosen (only when the coordinator model broke a tie).
+  selection_note?: string | null
 }
 
 export interface LiveInterventionPayload extends InterventionStartedPayload {
@@ -73,9 +79,13 @@ export type InterventionTokenEvent = Envelope<
   'intervention.token',
   { text: string }
 >
+// `challenges`: those the turn created (Phase 5, challenge tracking on).
 export type InterventionCompletedEvent = Envelope<
   'intervention.completed',
-  { intervention: Intervention }
+  {
+    intervention: Intervention
+    challenges?: { id: number; target_agent_id: string; kind: ChallengeKind }[]
+  }
 >
 // `reason`: `moderator_stop`, `server_shutdown`, `moderator_pause` or
 // `moderator_message` (a moderator message cut the turn; the debate stays
@@ -131,6 +141,18 @@ export type QuestionUpdatedEvent = Envelope<
   DirectedQuestion
 >
 
+// A direct challenge stored or settled (answered, expired, dropped);
+// clients replace the entry by `id`.
+export type ChallengeCreatedEvent = Envelope<'challenge.created', Challenge>
+export type ChallengeResolvedEvent = Envelope<'challenge.resolved', Challenge>
+
+// A persisted party turn (the envelope's `intervention_id`) was flagged
+// for repetition; its text never changes.
+export type InterventionFlaggedEvent = Envelope<
+  'intervention.flagged',
+  RepetitionFlag
+>
+
 // Replies to one client carry `seq: null`: they are not bus events.
 interface ReplyEnvelope<Type extends string, Payload> {
   type: Type
@@ -183,6 +205,9 @@ export type ServerEvent =
   | ClaimResolvedEvent
   | CorrectionRecordedEvent
   | QuestionUpdatedEvent
+  | ChallengeCreatedEvent
+  | ChallengeResolvedEvent
+  | InterventionFlaggedEvent
   | CommandAcceptedEvent
   | CommandRejectedEvent
   | ErrorEvent
@@ -249,6 +274,9 @@ const SERVER_EVENT_TYPES = new Set<string>([
   'claim.resolved',
   'correction.recorded',
   'question.updated',
+  'challenge.created',
+  'challenge.resolved',
+  'intervention.flagged',
   'command.accepted',
   'command.rejected',
   'error',

@@ -30,6 +30,7 @@
 //   drops the pending commands (their acks were lost).
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import type { Challenge } from '../api/types.ts'
 import { debateReducer, initialDebateState } from './debateReducer.ts'
 import { COMMAND_LABELS } from './labels.ts'
 import {
@@ -286,6 +287,12 @@ export function useDebateSocket(debateId: string) {
   )
   const retry = useCallback(() => retryRef.current(), [])
   const dismissError = useCallback(() => dispatch({ type: 'dismissError' }), [])
+  // Challenges fetched over REST (they are not in the snapshot).
+  const loadChallenges = useCallback(
+    (challenges: Challenge[]) =>
+      dispatch({ type: 'challengesLoaded', debateId, challenges }),
+    [debateId],
+  )
 
   return {
     state,
@@ -302,5 +309,6 @@ export function useDebateSocket(debateId: string) {
     setBudget,
     retry,
     dismissError,
+    loadChallenges,
   }
 }
