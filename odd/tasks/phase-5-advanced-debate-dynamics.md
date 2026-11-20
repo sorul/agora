@@ -66,12 +66,13 @@ and persistence. 6. Diagnostic transparency.
   `AGORA_COORDINATOR_MODEL` / `AGORA_SUMMARY_MODEL` resolution; new
   purposes `coordination` and `summary`. Route: delegated (writer
   trigger: 2+ non-trivial files). Commit `1cc4f29`.
-- [ ] **T3 Direct challenges and reply requests** — structured mention
+- [x] **T3 Direct challenges and reply requests** — structured mention
   intents (challenge, clarification, question, reply request) linked to
   target intervention ids; target validation; persisted challenges with
   resolution state across rounds and pause/resume; deterministic
   coordinator rules with anti-loop and anti-monopolization; repeated
-  requests never grant extra turns. Route: delegated.
+  requests never grant extra turns. Route: delegated (writer trigger:
+  2+ non-trivial files). Commit `b9f6ec8`.
 - [ ] **T4 Hybrid coordinator LLM fallback** — ambiguity detector,
   structured response validated against eligible ids, timeout and
   deterministic fallback, metered calls, persisted operational
@@ -121,7 +122,8 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 ## Progress
 
 Branch created; mapping done (coordinator, memory, metered client,
-SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`). Next: T3.
+SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
+T3 done (`b9f6ec8`). Next: T4.
 
 ### T1 evidence
 
@@ -168,6 +170,35 @@ SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`). Next: T3.
   the swap to `resolve_role_model('fact_check', ...)` is left for T4/T5.
 - RDD off: no native review.
 
+### T3 evidence
+
+- Test-first: `tests/orchestration/test_challenges.py` failed at
+  collection (ImportError: `load_challenges`) before the graph/runner/API
+  wiring, then passed; the pure coordinator/intent tests were written
+  alongside the coordinator change.
+- `poetry run pytest -q tests`: 1250 passed, 2 skipped; ruff check /
+  format clean; mypy: no issues (261 files). The known WebSocket flake
+  did not occur.
+- Design: `classify_mentions` (sentence cues, accent/case-insensitive;
+  precedence reply_request > clarification > question > challenge).
+  Migration 20 `challenges`; `SqliteChallengeRepository` (no-commit
+  writes with `RETURNING`). The turn's transaction resolves then inserts
+  (`DebateContext.persist_intervention`); expiry runs in a short
+  transaction at `begin_round` before `round.started`; topic changes
+  drop every pending row in `_store_moderation`'s transaction (kept
+  simple). The coordinator reads pending rows before every decision
+  (`challenge_tracking`), so pause/resume/restart need no checkpoint
+  data; `_replay` rebuilds the anti-loop pair count and used reply
+  requests from `resolved_by_intervention_id`. `pending_reply` keeps its
+  reason name (now challenge-driven); new `ReplyRequestRule`
+  (`reply_request`). A turn answers the oldest source's challenges plus
+  those of every source it mentions; a requester's turn consumes its
+  reply requests whichever rule picked it. Without a challenge
+  repository (bare `DebateContext` in tests) Phase 1 behaviour is kept.
+- T2 leftover fixed: the runner resolves the fact-checker with
+  `resolve_role_model('fact_check', ...)` (spy test).
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -182,4 +213,8 @@ AGORA_LOG_QUEUE_SIZE=10000
 # Models of the system roles; unset uses each debate's model
 # AGORA_COORDINATOR_MODEL=gemini/gemini-flash-lite-latest
 # AGORA_SUMMARY_MODEL=gemini/gemini-flash-lite-latest
+# Direct challenges: rounds before a pending challenge expires, and
+# consecutive challenge answers between two parties before deferring
+AGORA_CHALLENGE_EXPIRY_ROUNDS=2
+AGORA_MAX_PAIR_EXCHANGES=2
 ```
