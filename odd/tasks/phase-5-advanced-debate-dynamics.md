@@ -90,7 +90,7 @@ and persistence. 6. Diagnostic transparency.
   reservation, shared context snapshot, multiple live interventions with
   isolated streams, deterministic persistence order under a lock,
   cancellation / partial failure / pause-stop. Route: delegated (writer
-  trigger: 2+ non-trivial files). Commit: see T6 evidence.
+  trigger: 2+ non-trivial files). Commit `591b582`.
 - [ ] **T7 Repetition and circularity detection** — deterministic
   n-gram + local embedding similarity, configurable thresholds,
   clarification / new-evidence exemptions, circular exchange and
@@ -128,7 +128,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
-T6 done. Next: T7.
+T6 done (`591b582`). Next: T7.
 
 ### T1 evidence
 
@@ -302,6 +302,10 @@ T6 done. Next: T7.
   the selected speaker's prepared turn; the other openers' retrieval
   logs from that preparation stay (documented cost of the snapshot).
   A failed opener leaves a sequence gap.
+- `poetry run pytest -q tests`: 1343 passed, 2 skipped; ruff check /
+  format clean; mypy: no issues (278 files); frontend: 349 Vitest
+  passed, typecheck and lint clean. The known WebSocket flake did not
+  occur.
 - RDD off: no native review.
 
 ## Manual `.env.example` additions
