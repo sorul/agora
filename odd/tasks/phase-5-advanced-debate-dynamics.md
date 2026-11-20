@@ -91,11 +91,14 @@ and persistence. 6. Diagnostic transparency.
   isolated streams, deterministic persistence order under a lock,
   cancellation / partial failure / pause-stop. Route: delegated (writer
   trigger: 2+ non-trivial files). Commit `591b582`.
-- [ ] **T7 Repetition and circularity detection** — deterministic
+- [x] **T7 Repetition and circularity detection** — deterministic
   n-gram + local embedding similarity, configurable thresholds,
   clarification / new-evidence exemptions, circular exchange and
   repeated-challenge detection, coordinator redirection, warnings and
-  logged reasons; never alters published text. Route: delegated.
+  logged reasons; never alters published text. Accepted change: the
+  `party_reaction` ambiguity signal is removed. Route: delegated (writer
+  trigger: 2+ non-trivial files). Commits `b39c3cd` (party_reaction
+  correction), `58b03b8` (repetition detection).
 - [ ] **T8 Token optimization + RAG/verification/memory diagnostics** —
   retrieval cache, avoid re-verifying unchanged claims, bounded
   contexts, token/cost statistics; RAG and verification diagnostics.
@@ -128,7 +131,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
-T6 done (`591b582`). Next: T7.
+T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). Next: T8.
 
 ### T1 evidence
 
@@ -308,6 +311,50 @@ T6 done (`591b582`). Next: T7.
   occur.
 - RDD off: no native review.
 
+### T7 evidence
+
+- Accepted change (orchestrator decision, user condition "real
+  ambiguity + value"): `party_reaction` is no longer an ambiguity value
+  signal ("a party already spoke this round" held at almost every turn).
+  Remaining: `answered_challenge`, `open_contradiction`,
+  `topic_changed`, new `repetition`. The hybrid e2e run moved to four
+  parties / four turns so its tie carries `answered_challenge`.
+- Test-first: not followed strictly. The ambiguity change was made
+  first and the old test failed as expected, then tests were updated.
+  The repetition implementation was written before its tests; they
+  passed on the first run, so one meaningful-change test was tightened
+  (it did not reach the exemption) and the deprioritization e2e test
+  was checked by mutation (removing the flag from the balance key makes
+  it fail).
+- Calibration (offline, cached `multilingual-e5-small` in `data/models`,
+  `HF_HUB_OFFLINE=1`, nothing downloaded): Spanish paraphrases
+  0.967-0.977, different arguments on the same topic 0.876-0.908;
+  default `AGORA_REPETITION_SIMILARITY_THRESHOLD=0.94`.
+- Design: `orchestration.repetition` (pure helpers + async check with an
+  injected embed callable and per-run cache by intervention id);
+  `agora.debate.repetition` (flag model); migration 22
+  `repetition_flags`; `ChallengeRepository.drop`;
+  `RetrievalService.embed_passages` (tiny hook in `knowledge/`). Only
+  documentary debates embed (their knowledge runtime is already in use);
+  simulation debates use lexical signals, so a check never loads a model
+  by itself. `_persist_turn` returns the stored turn; `_check_repetition`
+  runs after it (sequential and after each parallel opening, outside the
+  batch's lock), writes under `write_lock`, then publishes
+  `intervention.flagged`, trace `repetition`, log `repetition.detected`.
+  Coordinator: `repetition_flagged` (balance key after turns this round,
+  cleared by the party's next turn), `circular_pairs` (`pair_capped`,
+  reset per round), both rebuilt in `_replay`. Any flag kind marks the
+  party (also `repeated_challenge`). Prompt note in Spanish names the
+  turn number, never quotes it.
+- Not covered by an e2e test: circular exchange on a full run (covered
+  by pure detector + coordinator tests) and `_replay` rebuilding the
+  repetition state on resume.
+- `poetry run pytest -q tests`: 1380 passed, 2 skipped; ruff check /
+  format clean; mypy: no issues (285 files). The known WebSocket flake
+  did not occur. Detection is on by default and no pre-existing test
+  needed to disable it.
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -338,4 +385,9 @@ AGORA_MEMORY_SUMMARY_MAX_CHARS=2000
 AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS=20
 # Parallel openings: opening statements streaming at once (1-16)
 AGORA_MAX_PARALLEL_LLM_CALLS=3
+# Repetition detection (no LLM call): local embedding cosine and word
+# 3-gram Jaccard thresholds (cosine calibrated for multilingual-e5-small)
+AGORA_REPETITION_DETECTION_ENABLED=true
+AGORA_REPETITION_SIMILARITY_THRESHOLD=0.94
+AGORA_REPETITION_NGRAM_THRESHOLD=0.5
 ```
