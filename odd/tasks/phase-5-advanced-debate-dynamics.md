@@ -102,8 +102,9 @@ and persistence. 6. Diagnostic transparency.
 - [x] **T8 Token optimization + RAG/verification/memory diagnostics** —
   retrieval cache, avoid re-verifying unchanged claims, bounded
   contexts, token/cost statistics; RAG and verification diagnostics.
-  Route: delegated (writer trigger: 2+ non-trivial files). Commits: see
-  T8 evidence.
+  Route: delegated (writer trigger: 2+ non-trivial files). Commits
+  `14aee47` (retrieval cache + RAG diagnostics), `42ee338` (extraction
+  cache, verification/usage diagnostics, prompt sizes, bounded contexts).
 - [ ] **T9 Frontend** — challenge targets, pending replies, repetition /
   unresolved warnings, lightweight moderator diagnostics view (tokens,
   cost by participant and system agent, coordinator decisions,
@@ -132,7 +133,8 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
-T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). T8 done. Next: T9.
+T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). T8 done (`14aee47`, `42ee338`).
+Next: T9.
 
 ### T1 evidence
 
@@ -395,6 +397,10 @@ T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). T8 done. Next: T9.
 - Retrieval-cache hit rate in ordinary turns is low (each turn's query
   includes the latest intervention); the main wins are one embedding
   per text across party quotas and filtered/global claim searches.
+- `poetry run pytest -q tests`: 1406 passed, 2 skipped (WebSocket flake
+  did not occur); ruff check / format clean; mypy: no issues (292
+  files). `14aee47` checked alone in a worktree: focused tests (167
+  passed) and mypy clean.
 - RDD off: no native review.
 
 ## Manual `.env.example` additions
