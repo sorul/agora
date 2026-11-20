@@ -129,7 +129,7 @@ def test_curated_profiles_leave_the_temperature_to_the_settings() -> None:
 def test_role_models_fall_back_to_the_debate_model() -> None:
   config = settings()
 
-  for role in ('fact_check', 'coordinator', 'summary'):
+  for role in ('fact_check', 'coordinator', 'summary', 'claim_extraction'):
     resolved = resolve_role_model(role, 'gemini/gemini-flash-latest', config)
     assert resolved == profile_for('gemini/gemini-flash-latest')
 
@@ -147,6 +147,23 @@ def test_role_model_overrides_apply_per_role() -> None:
   assert resolve('fact_check') == 'gemini/gemini-pro-latest'
   assert resolve('coordinator') == 'gemini/gemini-flash-lite-latest'
   assert resolve('summary') == 'custom/summarizer'
+
+
+def test_the_claim_extractor_falls_back_to_the_fact_check_model(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  checker = settings(fact_check_model='gemini/gemini-pro-latest')
+  monkeypatch.setenv('AGORA_CLAIM_EXTRACTION_MODEL', 'custom/extractor')
+  both = settings(fact_check_model='gemini/gemini-pro-latest')
+
+  def resolve(config: Settings) -> str:
+    return resolve_role_model('claim_extraction', 'fake/debate', config).id
+
+  assert resolve(checker) == 'gemini/gemini-pro-latest'
+  assert resolve(both) == 'custom/extractor'
+  assert resolve_role_model('fact_check', 'fake/debate', both).id == (
+    'gemini/gemini-pro-latest'
+  )
 
 
 def test_role_model_outside_the_catalog_is_synthesized() -> None:

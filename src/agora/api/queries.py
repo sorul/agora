@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 import aiosqlite
+from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
 from agora.api.schemas import (
   BudgetChangeOut,
@@ -16,6 +17,8 @@ from agora.api.schemas import (
   RoundOut,
   RoundVerificationOut,
 )
+from agora.billing.attribution import PURPOSE_SUMMARY
+from agora.billing.models import UsageStats
 from agora.debate.moderation import current_topic
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
 from agora.persistence.sqlite.challenge_repository import (
@@ -28,6 +31,10 @@ from agora.persistence.sqlite.question_repository import (
   SqliteDirectedQuestionRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.trace_repository import (
+  CacheCounters,
+  SqliteTraceRepository,
+)
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
 )
@@ -113,3 +120,63 @@ async def load_challenges(
     ChallengeOut.of(c)
     for c in await SqliteChallengeRepository(conn).list_for_debate(debate_id)
   ]
+
+
+class PurposeTotals(BaseModel):
+  """LLM usage of one purpose over every agent of a debate."""
+
+  model_config = ConfigDict(frozen=True)
+
+  purpose: str
+  calls: NonNegativeInt
+  prompt_tokens: NonNegativeInt
+  completion_tokens: NonNegativeInt
+  cost_eur: Decimal
+
+
+class UsageDiagnostics(BaseModel):
+  """Token, cost and cache statistics of one debate, for later analysis
+  (the moderator diagnostics view): usage per agent and purpose (role),
+  totals per purpose, the memory summarizer's share (`summary`) and the
+  retrieval / verification / claim-extraction cache counters."""
+
+  model_config = ConfigDict(frozen=True)
+
+  debate_id: str
+  by_agent: tuple[UsageStats, ...]
+  by_purpose: tuple[PurposeTotals, ...]
+  summary: PurposeTotals
+  caches: CacheCounters
+
+
+async def load_usage_diagnostics(
+  conn: aiosqlite.Connection, debate_id: str
+) -> UsageDiagnostics:
+  """Usage statistics of `debate_id` from the cost ledger and the trace
+  (empty for an unknown debate)."""
+  by_agent = await SqliteCostRepository(conn).usage_stats(debate_id)
+  totals: dict[str, PurposeTotals] = {}
+  for row in by_agent:
+    known = totals.get(row.purpose)
+    totals[row.purpose] = PurposeTotals(
+      purpose=row.purpose,
+      calls=row.calls + (known.calls if known else 0),
+      prompt_tokens=row.prompt_tokens + (known.prompt_tokens if known else 0),
+      completion_tokens=row.completion_tokens
+      + (known.completion_tokens if known else 0),
+      cost_eur=row.cost_eur + (known.cost_eur if known else Decimal('0')),
+    )
+  summary = totals.get(PURPOSE_SUMMARY) or PurposeTotals(
+    purpose=PURPOSE_SUMMARY,
+    calls=0,
+    prompt_tokens=0,
+    completion_tokens=0,
+    cost_eur=Decimal('0'),
+  )
+  return UsageDiagnostics(
+    debate_id=debate_id,
+    by_agent=tuple(by_agent),
+    by_purpose=tuple(totals[p] for p in sorted(totals)),
+    summary=summary,
+    caches=await SqliteTraceRepository(conn).cache_counters(debate_id),
+  )

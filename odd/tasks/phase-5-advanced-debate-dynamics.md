@@ -99,10 +99,11 @@ and persistence. 6. Diagnostic transparency.
   `party_reaction` ambiguity signal is removed. Route: delegated (writer
   trigger: 2+ non-trivial files). Commits `b39c3cd` (party_reaction
   correction), `58b03b8` (repetition detection).
-- [ ] **T8 Token optimization + RAG/verification/memory diagnostics** —
+- [x] **T8 Token optimization + RAG/verification/memory diagnostics** —
   retrieval cache, avoid re-verifying unchanged claims, bounded
   contexts, token/cost statistics; RAG and verification diagnostics.
-  Route: delegated.
+  Route: delegated (writer trigger: 2+ non-trivial files). Commits: see
+  T8 evidence.
 - [ ] **T9 Frontend** — challenge targets, pending replies, repetition /
   unresolved warnings, lightweight moderator diagnostics view (tokens,
   cost by participant and system agent, coordinator decisions,
@@ -131,7 +132,7 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
 T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
-T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). Next: T8.
+T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). T8 done. Next: T9.
 
 ### T1 evidence
 
@@ -355,6 +356,47 @@ T6 done (`591b582`). T7 done (`b39c3cd`, `58b03b8`). Next: T8.
   needed to disable it.
 - RDD off: no native review.
 
+### T8 evidence
+
+- Test-first: not followed. The implementation was written first, then
+  the tests (retrieval cache, RAG diagnostics, extraction cache,
+  verification diagnostics, bounded contexts, prompt sizes, stats);
+  they drove fixes: duck-typed retrieval fakes lacked `own_limit` /
+  `corpus_version` (the cache and quota now apply only to the real
+  `RetrievalService`), and a pre-existing T5 bug where
+  `render_excerpts` counted a left-out long turn twice in `truncations`.
+  The prompt-size baseline first moved with prompt changes because the
+  fake's turn text is seeded by the prompt; the measurement now uses a
+  prompt-independent seed.
+- Prompt sizes (calls, total chars, largest; chars/4 ≈ tokens), 2-party
+  documentary FakeLLM fixture, before → after: intervention
+  9/55176/7679 → 9/54960/7607; claim_extraction 3/8939/3063 (=);
+  fact_check 3/10098/3366 (=); summary 1/3368/3368 (=); coordination
+  1/1885/1885 (=). Savings come mostly from skipped calls/embeddings.
+- Design: `knowledge.cache.RetrievalCache` per run (query-vector LRU by
+  exact text + report LRU keyed by service, `corpus_version`, kind,
+  party, query, filters, limit); `QdrantVectorIndex.version` bumped per
+  upsert/delete (`VersionedIndex`); `RetrievalService.search*(vector=)`
+  and `embed_query`; `RetrievalReport.empty_reason` / `cache_hit`.
+  `rag.retrieval` log + `retrieval` trace in `retrieve_evidence`
+  (reasons `no_index`, `no_documents`, `below_min_score`,
+  `filtered_out`). Migration 23 `claim_extraction_cache` (key: sha256
+  of the exact extraction prompt + extraction model + `PROMPT_VERSION`;
+  `ExtractionCache` port on `SqliteVerificationRepository`).
+  `verification_cache` confirmed to key claim text + kind + target +
+  model + prompt version + evidence fingerprints (unchanged). The
+  fact-checker passes its own `llm_call_id`s; `RoundDiagnostics` feeds
+  `verification.round` + `verification` trace (also on failure).
+  `AGORA_CLAIM_EXTRACTION_MODEL` (role `claim_extraction`, falls back to
+  the fact-check model). Summary «Fuentes citadas» groups turns per
+  file. `load_usage_diagnostics` (api/queries) + `cache_counters`
+  (trace repository) ready for T9. Not done (quality): sharing passages
+  across claims in the verification prompt.
+- Retrieval-cache hit rate in ordinary turns is low (each turn's query
+  includes the latest intervention); the main wins are one embedding
+  per text across party quotas and filtered/global claim searches.
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -390,4 +432,6 @@ AGORA_MAX_PARALLEL_LLM_CALLS=3
 AGORA_REPETITION_DETECTION_ENABLED=true
 AGORA_REPETITION_SIMILARITY_THRESHOLD=0.94
 AGORA_REPETITION_NGRAM_THRESHOLD=0.5
+# Claim extractor of the fact-checker; unset uses the fact-check model
+# AGORA_CLAIM_EXTRACTION_MODEL=gemini/gemini-flash-lite-latest
 ```

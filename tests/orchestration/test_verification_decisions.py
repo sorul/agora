@@ -336,7 +336,7 @@ async def test_a_crash_during_a_retry_keeps_the_debate_awaiting(
   crashed._settle = _noop  # type: ignore[method-assign]
   ctx = crashed._runs['d1'].context
   assert ctx is not None and ctx.fact_check is not None
-  ctx.fact_check._settle_stored = _noop  # type: ignore[method-assign]
+  ctx.fact_check._settle_stored = _noop  # type: ignore[method-assign,assignment]
   ctx.fact_check._publish = _noop  # type: ignore[method-assign,assignment]
   await crashed.stop('d1')
 

@@ -731,14 +731,21 @@ async def test_requests_are_attributed_for_metering(env: Env) -> None:
   )
 
   assert result.llm_calls == 2
+  # Each call carries a fresh 32-hex `llm_call_id` (the ledger call id).
+  call_ids = [r.metadata['llm_call_id'] for r in llm.requests]
+  assert all(len(c) == 32 and int(c, 16) >= 0 for c in call_ids)
+  assert len(set(call_ids)) == 2
   assert [r.metadata for r in llm.requests] == [
     {
       'debate_id': DEBATE,
       'agent_id': 'fact_checker',
       'purpose': purpose,
       'round_number': '1',
+      'llm_call_id': call_id,
     }
-    for purpose in ('claim_extraction', 'fact_check')
+    for purpose, call_id in zip(
+      ('claim_extraction', 'fact_check'), call_ids, strict=True
+    )
   ]
   assert all(r.model == 'fake/fact-check' for r in llm.requests)
 

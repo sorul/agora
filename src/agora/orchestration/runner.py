@@ -993,6 +993,10 @@ class DebateRunner:
     documents = SqliteDocumentRepository(conn)
     profile = self._debate_profile(debate)
     checker = resolve_role_model('fact_check', profile.id, self._settings)
+    extractor = resolve_role_model(
+      'claim_extraction', profile.id, self._settings
+    )
+    trace = TraceRecorder(self._open_trace)
     # Per run: repeated queries reuse one embedding and search; the
     # corpus version invalidates it.
     retrieval_cache = RetrievalCache()
@@ -1058,13 +1062,17 @@ class DebateRunner:
         retrieval=self._retrieval,
         model=checker.id,
         timeout_seconds=self._settings.fact_check_timeout_seconds,
-        extraction_max_tokens=checker.fact_check_extraction_tokens,
+        extraction_max_tokens=extractor.fact_check_extraction_tokens,
         verification_max_tokens=checker.fact_check_verification_tokens,
         reasoning_effort=checker.reasoning_effort,
+        extraction_model=extractor.id,
+        extraction_cache=verifications,
+        retrieval_cache=retrieval_cache,
+        trace=trace,
       ),
       status=debate.status,
       budget=budget,
-      trace=TraceRecorder(self._open_trace),
+      trace=trace,
       max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
       write_lock=write_lock,
       repetition=self._repetition(conn, debate),

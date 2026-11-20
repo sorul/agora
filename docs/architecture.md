@@ -315,17 +315,31 @@ The metered client does not reject unknown values; the sets only tell
 system agents from participants in diagnostics.
 
 Role models: `resolve_role_model(role, debate_model, settings)`
-(`agora.llm.catalog`, roles `fact_check`, `coordinator`, `summary`)
-returns the profile of `AGORA_FACT_CHECK_MODEL`,
+(`agora.llm.catalog`, roles `fact_check`, `coordinator`, `summary`,
+`claim_extraction`) returns the profile of `AGORA_FACT_CHECK_MODEL`,
 `AGORA_COORDINATOR_MODEL` or `AGORA_SUMMARY_MODEL` when set, else of the
 debate's model, synthesized outside the catalog, so token budgets derive
-from the model that really runs.
+from the model that really runs. `claim_extraction` (Phase 5 T8) uses
+`AGORA_CLAIM_EXTRACTION_MODEL`, else the fact-check model, else the
+debate's model: the extractor (a cheaper, structural task) can run on a
+smaller model while the verifier keeps its own; its extraction token
+budget comes from the extractor's profile.
 
 `SqliteCostRepository.usage_stats(debate_id)` aggregates the ledger per
 `(agent_id, purpose)`: calls, incomplete calls (`incomplete` +
 `pending`), prompt/completion tokens, exact EUR cost, mean latency (rows
 without latency ignored) and `system_agent`. Additive: `totals_by_agent`
 and the cost payloads are unchanged.
+
+`agora.api.queries.load_usage_diagnostics(conn, debate_id)` (Phase 5
+T8, no endpoint yet: the T9 diagnostics view exposes it) returns a
+`UsageDiagnostics`: `by_agent` (the `usage_stats` rows: tokens and cost
+per role), `by_purpose` (totals over every agent), `summary` (the memory
+summarizer's share, purpose `summary`) and `caches`
+(`SqliteTraceRepository.cache_counters`: retrieval searches and
+retrieval-cache hits, verification attempts, verification-cache hits and
+claim-extraction cache hits, counted from the `retrieval` /
+`verification` trace events; lost trace events are not counted).
 
 ### Word limit
 
@@ -1302,6 +1316,7 @@ Phase 5:
 | 20 | `challenges(id, debate_id, source_intervention_id, source_agent_id, target_agent_id, target_intervention_id, kind, status, round_number, resolved_by_intervention_id, resolved_round, reason, created_at, resolved_at)`: CHECK on `kind` and `status`, FK cascade on debate and source turn, index `(debate_id, status)`; no backfill (see [Direct challenges](#direct-challenges)) |
 | 21 | `memory_summaries(id, debate_id, version, covers_through_intervention_id, covers_through_sequence, content, chars, status, reason, model, llm_call_id, created_at)`: CHECK on `status`, `UNIQUE(debate_id, version)`, FK cascade on debate; no backfill (see [Hybrid memory](#hybrid-memory)) |
 | 22 | `repetition_flags(id, debate_id, intervention_id, speaker_id, kind, ngram_score, embedding_score, compared_intervention_id, counterpart_id, challenge_id, after_topic_change, reason, created_at)`: CHECK on `kind`, FK cascade on debate and flagged turn, index `(debate_id, intervention_id)`; no backfill (see [Repetition and circularity](#repetition-and-circularity)) |
+| 23 | `claim_extraction_cache(cache_key PK, output, model, created_at)`: parsed claim-extraction replies by prompt hash (see [Token and cost optimizations](#token-and-cost-optimizations)) |
 
 Debates stored before 18 have no trace events (`[]`); before 20, no
 challenges (`[]`).
@@ -1415,7 +1430,8 @@ party's passages above the min score first, by score, then global
 passages by score; deduplicated by chunk id, at most `top_k`, same
 skip-not-truncate character budget. A party without documents gets the
 global result; a share of `0` is the plain global search. The
-fact-checker keeps the plain search.
+fact-checker keeps the plain search. Both accept a precomputed `vector`
+(`embed_query`) so `RetrievalCache` can embed a query text once.
 
 The own passages also keep to the same share of
 `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` (2000 of 4000 by default), so a few
@@ -1625,6 +1641,41 @@ Deterministic flags (`claims.flags`, also on findings):
 
 Conflicts between undated documents stay plain conflicts (no flag). On
 a cache hit, flags are recomputed against the current corpus.
+
+### Token and cost optimizations
+
+Phase 5 T8. Rule: grounding and verification quality never change; only
+work that would produce the same result is skipped.
+
+| Optimization | Behaviour |
+|--------------|-----------|
+| Retrieval cache | `agora.knowledge.cache.RetrievalCache`, one per debate run (`DebateContext.retrieval_cache`, shared with the fact-check stage). Query vectors are cached by exact text (parallel openings embed the shared query once for every party quota; a claim is embedded once for its filtered and global searches). Reports are cached (LRU, 256) by service, `corpus_version`, kind, party, exact query, filters and limit: a hit returns the very passages of the uncached search. `QdrantVectorIndex.version` grows on every upsert / delete (`VersionedIndex`), so ingesting, reindexing or removing a document invalidates the reports (vectors stay valid). The query is never normalized, since any rewrite could change the vector. Duck-typed test services bypass the cache. |
+| Verification cache | Unchanged (`verification_cache`): normalized claim text, kind, target party, verifier model, `PROMPT_VERSION` and the sorted evidence fingerprints (chunk, content hash, space, temporal metadata). |
+| Claim-extraction cache | `claim_extraction_cache` (migration 23, `ExtractionCache` port, implemented by `SqliteVerificationRepository`). Key: sha256 of the exact extraction prompt (intervention ids and texts, question, parties, limits), the extraction model and `PROMPT_VERSION`. Only replies that parsed are stored; the acceptance rules (exact quotes, dedup, limits) always run again. A retried or resumed attempt over unchanged interventions skips the extraction call; editing an intervention, the model or the prompt version extracts again. Cache hits log `llm.cache.hit` (`cache: claim_extraction`). |
+| Bounded contexts | Retrieved passages: `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` (skip, never truncate) and the own-party share; feedback: `FEEDBACK_MAX_CHARS` (2400); memory: `AGORA_MEMORY_SUMMARY_MAX_CHARS` for the summary and the excerpts fallback; coordinator: topic and turn excerpts (240 / 160 chars, last 3 turns, 6 challenge lines); fact-check passages: `max_passages_per_claim` / `max_passage_chars`. Recent turns stay in full (bounded by the word limit). `tests/orchestration/test_bounded_contexts.py` checks each budget. |
+| Prompt dedup | The summary's «Fuentes citadas» section lists each file once with all its turns (`- programa_a.txt [#2, #3, #4]`) instead of one line per turn and file. Safety reminders that repeat system rules at the end of the turn prompt (untrusted data, `[sin verificar]`) are kept on purpose. |
+
+Prompt sizes per role are measured by
+`tests/orchestration/test_prompt_sizes.py` (a fixed 2-party documentary
+FakeLLM debate whose turn texts do not depend on the prompt; chars / 4
+as the token estimate). It fails if any role grows past its recorded
+baseline. Before → after T8 (calls, total chars, largest prompt):
+
+| Role (purpose) | Before | After |
+|----------------|--------|-------|
+| Spokesperson (`intervention`) | 9, 55176, 7679 | 9, 54960, 7607 |
+| Claim extractor (`claim_extraction`) | 3, 8939, 3063 | 3, 8939, 3063 |
+| Fact-checker (`fact_check`) | 3, 10098, 3366 | 3, 10098, 3366 |
+| Summarizer (`summary`) | 1, 3368, 3368 | 1, 3368, 3368 |
+| Coordinator (`coordination`, built from the transcript) | 1, 1885, 1885 | 1, 1885, 1885 |
+
+The spokesperson prompt is ~78% of the prompt volume; its variable parts
+are already bounded, so the remaining savings come from skipped calls
+(extraction cache, verification cache) and skipped embeddings (retrieval
+cache) rather than from shorter prompts. Not done, to protect
+verification quality: sharing passages between claims of one
+verification call (each claim keeps its own `E1..En` block, which the
+post-validation relies on).
 
 ### Attempts and cost
 
@@ -1952,7 +2003,7 @@ yields).
 | `llm.call.failed` | WARNING | Error: `error_type` (class name), adapter `provider_error` / `status_code`; never the message |
 | `llm.call.timeout` | WARNING | `LLMTimeoutError` / `TimeoutError` |
 | `llm.call.cancelled` | INFO | Task cancelled (`reason=cancelled`) or stream closed early (`closed_early`) |
-| `llm.cache.hit` | INFO | Answer served from a cache without a call (verification cache) |
+| `llm.cache.hit` | INFO | Answer served from a cache without a call (`cache`: `verification` or `claim_extraction`) |
 
 Fields: `llm_call_id`, `model`, `provider` (the LiteLLM `provider/`
 prefix, `unknown` without one), `purpose`, `agent_id`, `debate_id`,
@@ -1962,6 +2013,43 @@ prefix, `unknown` without one), `purpose`, `agent_id`, `debate_id`,
 retry; the fact-checker's truncation retry is a separate call and row),
 `cache_hit`, `accounting_status`, `pricing_source`. No prompt or reply
 text, no keys.
+
+### RAG and verification diagnostics
+
+Phase 5 T8. Neither event ever carries a query, claim, passage or
+intervention text.
+
+`rag.retrieval` (INFO, logger `agora.orchestration.grounding`, plus a
+`retrieval` trace event with the same compact payload) for every
+grounding search, failed ones included: `duration_ms` (wall time of the
+lookup), `query_length`, `passages`, `candidates`, `top_score` (best
+candidate, even below the floor) and `min_score` (lowest returned),
+rounded to 3 decimals, `party_filter` and `party_quota` (reserved
+slots), `document_ids` (at most 20), `cache_hit`, `empty_reason` and
+`error` (exception class). Empty reasons: `no_index` (no service or the
+knowledge runtime failed), `no_documents` (the index matched nothing),
+`below_min_score` (every candidate under `AGORA_RETRIEVAL_MIN_SCORE`),
+`filtered_out` (good candidates removed by deduplication or the char
+budget); `None` with passages or for a blank query. The fact-checker's
+own searches are summarized by `verification.round`.
+
+`verification.round` (INFO, logger `agora.orchestration.fact_check`,
+plus a `verification` trace event, `agent_id` `fact_checker`) at the end
+of every attempt, whatever its outcome: `attempt`, `status`, `error`,
+`claims_extracted`, `claims_verifiable`, `claims_verified`, `verdicts`
+(counts by status), `evidence_ids` (chunk ids, at most 20),
+`verification_cache_hits`, `extraction_cache_hit`, `llm_calls`,
+`llm_call_ids` (the fact-checker's calls of the attempt: it passes its
+own 32-hex `metadata['llm_call_id']`, which the metered client adopts as
+the ledger `call_id`), `latency_ms` and `cost_eur` (the attempt's share
+of the ledger). A diagnostics error is logged and never fails the
+stage.
+
+`memory.context_built` (T5) already carries the recent count, summary
+version and size, excerpts, truncations and the whole context size; T8
+fixed the truncation count of the excerpts fallback (a turn left out was
+counted twice when it was also long). The summarizer's cost is in
+`load_usage_diagnostics(...).summary`.
 
 ### Diagnostic trace
 
@@ -1985,8 +2073,9 @@ failed parallel opening), `openings_batch` (see
 [Parallel openings](#parallel-openings)), `repetition` (kind, scores,
 compared turn, reason; see
 [Repetition and circularity](#repetition-and-circularity)) and
-`memory_updated` (see [Hybrid memory](#hybrid-memory)).
-Later Phase 5 tasks add the other kinds.
+`memory_updated` (see [Hybrid memory](#hybrid-memory)), `retrieval`
+and `verification` (see
+[RAG and verification diagnostics](#rag-and-verification-diagnostics)).
 
 Transactions: each run's `TraceRecorder` writes through its **own**
 connection (`SqliteTraceRepository.open`, opened lazily on the first
@@ -2020,6 +2109,7 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
 | `AGORA_COORDINATOR_MODEL` | unset | Model of the hybrid coordinator (Phase 5); unset uses each debate's model. |
 | `AGORA_SUMMARY_MODEL` | unset | Model of the memory summarizer (Phase 5); unset uses each debate's model. |
+| `AGORA_CLAIM_EXTRACTION_MODEL` | unset | Model of the fact-checker's claim extractor (Phase 5 T8); unset uses the fact-check model, then each debate's model. |
 | `AGORA_MEMORY_SUMMARY_BATCH` | `4` | Older party turns (1–50) that must accumulate since the last summary version before the summarizer runs. |
 | `AGORA_MEMORY_SUMMARY_MAX_CHARS` | `2000` | Rendered size limit (200–20000) of the memory summary, also the budget of the fallback excerpts. |
 | `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS` | `20.0` | Timeout (> 0, ≤ 300) of one summarizer call; exceeding it rejects that version. |

@@ -38,6 +38,7 @@ import aiosqlite
 from pydantic import TypeAdapter
 
 from agora.debate.errors import DebateNotFoundError
+from agora.shared.types import utc_now
 from agora.verification.models import (
   RESOLUTION_RANK,
   CachedVerdict,
@@ -486,6 +487,24 @@ class SqliteVerificationRepository:
         entry.created_at.isoformat(),
         _flags_json(entry.flags),
       ),
+    )
+    await self._conn.commit()
+
+  async def get_cached_extraction(self, cache_key: str) -> str | None:
+    async with self._conn.execute(
+      'SELECT output FROM claim_extraction_cache WHERE cache_key = ?',
+      (cache_key,),
+    ) as cursor:
+      row = await cursor.fetchone()
+    return None if row is None else str(row[0])
+
+  async def put_cached_extraction(
+    self, cache_key: str, output: str, *, model: str
+  ) -> None:
+    await self._conn.execute(
+      'INSERT OR REPLACE INTO claim_extraction_cache'
+      ' (cache_key, output, model, created_at) VALUES (?, ?, ?, ?)',
+      (cache_key, output, model, utc_now().isoformat()),
     )
     await self._conn.commit()
 

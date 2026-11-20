@@ -618,12 +618,14 @@ def render_summary(summary: MemorySummary, render: RenderContext) -> str:
       for m in summary.moderator_instructions
     ],
   )
+  # One line per file with every intervention citing it (first-cited
+  # order): the same filename is never repeated.
+  cited: dict[str, list[str]] = {}
+  for e in summary.evidence_refs:
+    cited.setdefault(_text(e.filename, 120), []).append(e.intervention_id)
   section(
     'Fuentes citadas en esas intervenciones (solo como referencia)',
-    [
-      f'- {_text(e.filename, 120)}{_refs([e.intervention_id], render)}'
-      for e in summary.evidence_refs
-    ],
+    [f'- {name}{_refs(ids, render)}' for name, ids in cited.items()],
   )
   return '\n'.join(lines)
 
@@ -641,13 +643,14 @@ def render_excerpts(
   truncations = 0
   for turn in reversed(turns):
     text = moderator_text(turn.content, EXCERPT_CHARS)
-    if len(' '.join(turn.content.split())) > EXCERPT_CHARS:
-      truncations += 1
     who = acronyms.get(turn.speaker_id, turn.speaker_id)
     line = f'- [#{turn.sequence}] @{who}: «{text}»'
     if used + len(line) + 1 > budget:
+      # Every turn left out counts once (not also as clipped).
       truncations += len(turns) - len(kept)
       break
+    if len(' '.join(turn.content.split())) > EXCERPT_CHARS:
+      truncations += 1
     kept.append(line)
     used += len(line) + 1
   if not kept:

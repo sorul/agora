@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import aiosqlite
+from pydantic import BaseModel, ConfigDict, NonNegativeInt
 
 from agora.observability.trace import TraceEvent, TraceKind
 
@@ -25,6 +26,25 @@ TRACE_BUSY_TIMEOUT_MS = 1000
 _COLUMNS = (
   'id, debate_id, ts, kind, round_number, intervention_id, agent_id, payload'
 )
+
+
+class CacheCounters(BaseModel):
+  """Cache use of one debate, counted from its trace events.
+
+  Retrieval: searches traced (`retrieval`) and how many the run's
+  retrieval cache answered. Verification: attempts traced
+  (`verification`), verdicts served from the verification cache and
+  attempts whose claim extraction came from the extraction cache. Lost
+  trace events (the trace is fail-safe) are not counted.
+  """
+
+  model_config = ConfigDict(frozen=True)
+
+  retrieval_searches: NonNegativeInt = 0
+  retrieval_cache_hits: NonNegativeInt = 0
+  verification_attempts: NonNegativeInt = 0
+  verification_cache_hits: NonNegativeInt = 0
+  extraction_cache_hits: NonNegativeInt = 0
 
 
 class SqliteTraceRepository:
@@ -96,6 +116,29 @@ class SqliteTraceRepository:
     ) as cursor:
       rows = await cursor.fetchall()
     return [_event(row) for row in rows]
+
+  async def cache_counters(self, debate_id: str) -> CacheCounters:
+    """Retrieval, verification and claim-extraction cache counters."""
+    async with self._conn.execute(
+      'SELECT kind, payload FROM debate_trace_events WHERE debate_id = ?'
+      " AND kind IN ('retrieval', 'verification') ORDER BY id",
+      (debate_id,),
+    ) as cursor:
+      rows = await cursor.fetchall()
+    counts = dict.fromkeys(CacheCounters.model_fields, 0)
+    for kind, raw in rows:
+      payload = json.loads(raw)
+      if kind == 'retrieval':
+        counts['retrieval_searches'] += 1
+        counts['retrieval_cache_hits'] += payload.get('cache_hit') is True
+      else:
+        counts['verification_attempts'] += 1
+        hits = payload.get('verification_cache_hits')
+        counts['verification_cache_hits'] += hits if type(hits) is int else 0
+        counts['extraction_cache_hits'] += (
+          payload.get('extraction_cache_hit') is True
+        )
+    return CacheCounters(**counts)
 
   async def close(self) -> None:
     if self._owns:

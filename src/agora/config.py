@@ -51,6 +51,8 @@ class Settings(BaseSettings):
   # Resolved with `agora.llm.catalog.resolve_role_model`.
   coordinator_model: str | None = None
   summary_model: str | None = None
+  # Claim extractor of the fact-checker; `None` uses the fact-check model.
+  claim_extraction_model: str | None = None
   # Direct challenges (Phase 5): a pending challenge expires when this
   # many rounds started after the one it was made in; the coordinator
   # stops prioritizing challenge answers between the same two parties

@@ -59,7 +59,7 @@ __all__ = [
 
 PositiveInt = Annotated[int, Field(ge=1)]
 
-ModelRole = Literal['fact_check', 'coordinator', 'summary']
+ModelRole = Literal['fact_check', 'coordinator', 'summary', 'claim_extraction']
 
 # Limits before the catalog existed (and the `DebateConfig` bounds).
 _LEGACY_MIN_WORDS = 20
@@ -188,12 +188,17 @@ def resolve_role_model(
 
   The role's setting when set, else `debate_model`; either way through
   `profile_for`, so a model outside the catalog gets a synthesized
-  profile with the pre-catalog token budgets.
+  profile with the pre-catalog token budgets. `claim_extraction` falls
+  back to the fact-check model first (the extractor belongs to the
+  fact-checker).
   """
   overrides: dict[ModelRole, str | None] = {
     'fact_check': settings.fact_check_model,
     'coordinator': settings.coordinator_model,
     'summary': settings.summary_model,
+    'claim_extraction': (
+      settings.claim_extraction_model or settings.fact_check_model
+    ),
   }
   return profile_for(overrides[role] or debate_model)
 

@@ -580,4 +580,16 @@ MIGRATIONS: tuple[str, ...] = (
   CREATE INDEX repetition_flags_debate
     ON repetition_flags (debate_id, intervention_id);
   """,
+  # 23: raw claim-extraction replies keyed by a hash of the exact prompt
+  # (see `agora.verification.ports.ExtractionCache`), so a retried or
+  # resumed verification over unchanged interventions does not call the
+  # extractor again. Only parsed replies are stored.
+  """
+  CREATE TABLE claim_extraction_cache (
+    cache_key TEXT PRIMARY KEY,
+    output TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  """,
 )
