@@ -80,11 +80,12 @@ and persistence. 6. Diagnostic transparency.
   leftover: pending challenges expire when the debate finishes.
   Route: delegated (writer trigger: 2+ non-trivial files). Commits
   `83fa246` (finish expiry), `1675569` (hybrid coordinator).
-- [ ] **T5 Hybrid memory summaries** — incremental structured summary of
+- [x] **T5 Hybrid memory summaries** — incremental structured summary of
   interventions older than the recent window, epistemic categories,
   intervention references, validation (no invented ids/citations),
   malformed-summary fallback, bounded size, versions persisted, restart
-  recovery, memory diagnostics. Route: delegated.
+  recovery, memory diagnostics. Route: delegated (writer trigger: 2+
+  non-trivial files). Commit `5fad0c3`.
 - [ ] **T6 Parallel openings** — concurrency limit, aggregate budget
   reservation, shared context snapshot, multiple live interventions with
   isolated streams, deterministic persistence order under a lock,
@@ -125,7 +126,8 @@ more per task). Strategy `single-pr`, as in phases 4–4.2.
 
 Branch created; mapping done (coordinator, memory, metered client,
 SQLite, logging, frontend). T1 done (`9094cda`). T2 done (`1cc4f29`).
-T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). Next: T5.
+T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). T5 done.
+Next: T6.
 
 ### T1 evidence
 
@@ -239,6 +241,33 @@ T3 done (`b9f6ec8`). T4 done (`83fa246`, `1675569`). Next: T5.
   logged for ended rounds).
 - RDD off: no native review.
 
+### T5 evidence
+
+- Test-first: not followed strictly. The implementation was written
+  first; the new tests (`tests/orchestration/test_memory_summary.py`,
+  `test_hybrid_memory.py`, `tests/persistence/test_memory_summary_repository.py`,
+  the v21 migration test) were then run and drove fixes (the fake
+  `oversize` mode never reached `over_limit`; a debate of 2 parties had
+  fewer turns than assumed; summary rules were added for excerpts-only
+  sections).
+- Design: `agora.debate.summaries` (frozen schema, record, port in
+  `debate/ports.py`); `orchestration.summary` (pure: `ground_facts`
+  from rows, `parse_draft`, `ground_draft` + `enforce_category`, `fit`
+  with one trim, Spanish rendering, incremental summarizer prompt);
+  `orchestration.memory_keeper.MemoryKeeper` (update at the start of
+  `select_speaker`, outside the transcript lock; digest in `speak`).
+  Migration 21 `memory_summaries` (every attempt is a version; rejected
+  rows keep no content). The batch threshold counts from the last
+  version of any status, so a rejected batch is not retried each turn;
+  the input restarts from the last valid version. Older turns without a
+  valid summary fall back to bounded transcript excerpts. Deterministic
+  sections are rebuilt from current rows when rendered and stored
+  categories are re-checked (only downgrades). New settings
+  `AGORA_MEMORY_SUMMARY_BATCH`, `_MAX_CHARS`, `_TIMEOUT_SECONDS`
+  (the timeout was not in the brief; added so a hung summarizer cannot
+  stall a turn). No REST/WS change.
+- RDD off: no native review.
+
 ## Manual `.env.example` additions
 
 ```dotenv
@@ -262,4 +291,9 @@ AGORA_MAX_PAIR_EXCHANGES=2
 AGORA_HYBRID_COORDINATION_ENABLED=true
 AGORA_COORDINATOR_TIMEOUT_SECONDS=8
 AGORA_COORDINATOR_MAX_CALLS_PER_ROUND=2
+# Hybrid memory: summarize once this many older turns accumulated; the
+# summary's prompt size limit (also the fallback excerpts budget)
+AGORA_MEMORY_SUMMARY_BATCH=4
+AGORA_MEMORY_SUMMARY_MAX_CHARS=2000
+AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS=20
 ```
