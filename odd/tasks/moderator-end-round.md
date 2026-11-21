@@ -36,7 +36,7 @@ next round starts.
 - [x] T1 Backend: `end_round` command + graph forced close
 - [x] T2 Backend: remove rounds / max_interventions_per_round limits
 - [x] T3 Frontend: End round button; remove both setup fields
-- [ ] T4 Docs, full checks, close
+- [x] T4 Docs, full checks, close
 
 ## Progress / evidence
 
@@ -49,6 +49,7 @@ next round starts.
   the open round is completed at once, the debate stays paused and
   `resume` verifies it and starts the next round (durable through the
   persisted rounds).
+- T1 commit 832f4c5, T2 commit 06f1554, T3 commit 8757886.
 - T2 (route: delegated direct): removed `rounds` and
   `max_interventions_per_round` from `DebateConfig`, API schemas, graph
   (`done`, finish node, `RECURSION_LIMIT` = 1e9), coordinator (per-agent
@@ -70,3 +71,7 @@ next round starts.
   still needs `endRound` from `useDebateSocket`, `onEndRound={endRound}`
   on `ModeratorControls` and the `totalRounds` prop removed (tsc fails
   only there until applied; verified green on a scratch copy).
+- T4: docs (architecture.md, README, WS docstring) updated alongside T1-T2.
+  Checks: `pytest -q tests` 1422 passed, 2 skipped; `ruff check`, `ruff
+  format --check`, `mypy` clean; vitest 378 passed; oxlint clean; `tsc -b`
+  fails only in `DebateContainer.tsx` (pending wiring above).
