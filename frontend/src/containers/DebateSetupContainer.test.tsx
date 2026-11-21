@@ -140,6 +140,7 @@ describe('DebateSetupContainer', () => {
         max_cost_eur: '0.5',
         grounding_mode: 'simulation',
         model: 'fake/debate',
+        pause_after_each_intervention: true,
       },
     })
   })
@@ -261,6 +262,35 @@ describe('DebateSetupContainer', () => {
       ([url, options]) => url === '/api/debates' && options?.method === 'POST',
     )!
     expect(JSON.parse(init.body).config.fact_check_enabled).toBe(false)
+  })
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])('posts the auto-pause choice (unchecked: %s)', async (uncheck, sent) => {
+    const onCreated = await renderLoaded()
+    const toggle = screen.getByLabelText<HTMLInputElement>(
+      /Pausar automáticamente tras cada intervención/,
+    )
+    // Checked by default.
+    expect(toggle.checked).toBe(true)
+    if (uncheck) {
+      fireEvent.click(toggle)
+      expect(toggle.checked).toBe(false)
+    }
+
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls.find(
+      ([url, options]) => url === '/api/debates' && options?.method === 'POST',
+    )!
+    expect(JSON.parse(init.body).config.pause_after_each_intervention).toBe(
+      sent,
+    )
   })
 
   it('reports that no documents are indexed for the documentary mode', async () => {

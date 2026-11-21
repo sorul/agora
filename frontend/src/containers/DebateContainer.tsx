@@ -180,6 +180,10 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
                 state.debate.status_reason,
               )}
               pending={pending}
+              autoPaused={
+                state.debate.status === 'paused' &&
+                state.debate.status_reason === 'auto_pause'
+              }
               participants={state.participants}
               budget={
                 state.costs === null

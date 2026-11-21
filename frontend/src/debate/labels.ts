@@ -51,6 +51,8 @@ const AWAITING_EXPLANATION =
 const REASON_LABELS: Record<string, string> = {
   moderator_stop: 'El moderador ha detenido el debate.',
   moderator_pause: 'Debate en pausa por el moderador.',
+  auto_pause:
+    'Pausa automática tras la intervención. Pulsa Reanudar para continuar.',
   server_shutdown: 'El servidor se ha detenido y el debate se interrumpió.',
   budget_exhausted: 'Debate en pausa: se ha alcanzado el presupuesto máximo.',
   pricing_unavailable:

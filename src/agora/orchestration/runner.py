@@ -25,6 +25,13 @@ Outcomes:
   `incomplete`), the open round stays `running` and the status becomes
   `paused` with reason `moderator_pause` (no `error` event). A round
   verification it cuts off becomes `paused` with error `moderator_pause`.
+- `AutoPause` (config `pause_after_each_intervention`): raised by the
+  graph when the next party speaker is about to be selected after a
+  stored party turn (one pause after a whole parallel openings batch).
+  Status `paused` with reason `auto_pause`, no `error` event; the open
+  round stays `running` and `resume` continues as after a moderator
+  pause. A resumed run starts with no turn pending, so it never pauses
+  before its own first turn; a round or the debate ending pauses nothing.
 - `BudgetExceededError`: status `paused` with reason `budget_exhausted` or
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
   The open round stays `running` until the moderator resumes or stops.
@@ -210,6 +217,7 @@ from agora.orchestration.fact_check import (
   VerificationAwaitingDecision,
 )
 from agora.orchestration.graph import (
+  AutoPause,
   DebateContext,
   LiveIntervention,
   announce_intervention,
@@ -270,6 +278,12 @@ Action = Literal[
 ]
 AWAITING_REASON = 'verification_failed'
 PAUSE_REASON: Literal['moderator_pause'] = 'moderator_pause'
+AUTO_PAUSE_REASON = 'auto_pause'
+# Pauses the moderator asked for or the debate chose: no `error` event.
+QUIET_REASONS = frozenset({PAUSE_REASON, AUTO_PAUSE_REASON})
+AUTO_PAUSE_MESSAGE = (
+  'Pausa automática tras la intervención. Pulsa Reanudar para continuar.'
+)
 MESSAGE_REASON: Literal['moderator_message'] = 'moderator_message'
 # Statuses that accept moderator messages and topic changes.
 MODERATABLE: frozenset[DebateStatus] = frozenset(
@@ -1198,6 +1212,16 @@ class DebateRunner:
         close_round=False,
         details={'round_number': signal.round_number, 'error': signal.error},
       )
+    except AutoPause:
+      run.settled = True
+      await self._settle(
+        ctx,
+        conn,
+        status=DebateStatus.PAUSED,
+        reason=AUTO_PAUSE_REASON,
+        message=AUTO_PAUSE_MESSAGE,
+        close_round=False,
+      )
     except BudgetExceededError as error:
       run.settled = True
       logger.warning(
@@ -1387,7 +1411,7 @@ class DebateRunner:
         )
         ctx.open_round = None
       await ctx.set_status(status, reason=reason, message=message)
-      if status is not DebateStatus.STOPPED and reason != PAUSE_REASON:
+      if status is not DebateStatus.STOPPED and reason not in QUIET_REASONS:
         await self._sink.publish(
           'error',
           ctx.debate_id,

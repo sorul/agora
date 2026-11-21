@@ -19,6 +19,7 @@ def create_debate(client: TestClient, **config: Any) -> str:
         'rounds': 1,
         'max_words_per_intervention': 20,
         'grounding_mode': 'simulation',
+        'pause_after_each_intervention': False,
         **config,
       },
     },

@@ -41,6 +41,7 @@ export const debateDefaults: DebateDefaults = {
   // The server default for new debates.
   grounding_mode: 'documentary',
   grounding_modes: ['simulation', 'documentary'],
+  pause_after_each_intervention: true,
   model: 'fake/debate',
 }
 

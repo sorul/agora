@@ -96,6 +96,9 @@ class DebateConfig(BaseModel):
   max_words_per_intervention: Annotated[int, Field(ge=20, le=2000)] = 300
   grounding_mode: GroundingMode = 'simulation'
   parallel_openings: bool = True
+  # Pause after each party intervention (reason `auto_pause`). Off here so
+  # stored configs keep running; new debates default to on at creation.
+  pause_after_each_intervention: bool = False
   web_search_enabled: bool = False
   fact_check_enabled: bool = True
   memory_recent_interventions: Annotated[int, Field(ge=1)] = 10

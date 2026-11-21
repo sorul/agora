@@ -47,6 +47,9 @@ router = APIRouter(prefix='/api/debates', tags=['debates'])
 # Deliberately not the `DebateConfig` default: stored configs from before
 # Phase 2 lack the field and must keep loading as `simulation`.
 NEW_DEBATE_GROUNDING_MODE: GroundingMode = 'documentary'
+# Same pattern: new debates pause after each intervention so the moderator
+# can read; `DebateConfig` itself defaults to off for stored configs.
+NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION = True
 NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
 INACTIVE_PARTY = 'Partido no disponible: {}'
 UNAVAILABLE_MODEL = 'El modelo seleccionado no está disponible.'
@@ -74,6 +77,7 @@ async def debate_defaults(
       model=profile.id,
       max_words_per_intervention=profile.default_words,
       grounding_mode=NEW_DEBATE_GROUNDING_MODE,
+      pause_after_each_intervention=NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION,
     ),
     max_budget_cap_eur=runner.max_budget_eur,
   )
@@ -129,6 +133,9 @@ async def create_debate(
     )
   overrides = _model_overrides(overrides, settings)
   overrides.setdefault('grounding_mode', NEW_DEBATE_GROUNDING_MODE)
+  overrides.setdefault(
+    'pause_after_each_intervention', NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION
+  )
   try:
     config = DebateConfig(**overrides)
   except ValidationError as error:

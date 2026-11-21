@@ -769,6 +769,7 @@ serialize the only write (debate creation) with a lock.
 | Graph completes | `finished` | — |
 | Moderator stop | `stopped` | `moderator_stop` |
 | Moderator pause | `pausing`, then `paused` | `moderator_pause` |
+| Automatic pause (config `pause_after_each_intervention`) | `paused` | `auto_pause` |
 | Server shutdown | `stopped` | `server_shutdown` |
 | Crash (found at next startup) | `interrupted` | `server_crash` or `server_crash:checkpoint_mismatch` |
 | Budget refusal | `paused` | `budget_exhausted` or `pricing_unavailable` |
@@ -866,7 +867,8 @@ An invalid move raises `InvalidStatusTransitionError`.
   status, so historical rows of every status stay readable.
 - "Budget exhausted" is not a status: it stays `paused` with reason
   `budget_exhausted` or `pricing_unavailable`. A moderator pause is
-  `paused` with `moderator_pause`.
+  `paused` with `moderator_pause`; an automatic pause is `paused` with
+  `auto_pause`.
 - `pausing` is persisted while the active task is being cancelled.
 - `STOPPABLE_WITHOUT_TASK` (`pausing`, `paused`, `awaiting_verification`,
   `interrupted`): `stop` persists `stopped` / `moderator_stop` directly
@@ -887,6 +889,21 @@ An invalid move raises `InvalidStatusTransitionError`.
    publishes no `error` event. The metered client settles the cut call
    as `incomplete`.
 4. The ack is sent once `paused` is persisted.
+
+**Automatic pause** (`DebateConfig.pause_after_each_intervention`): no
+task is cancelled. `speak` marks a stored party turn (the whole batch of
+parallel openings counts once) on the run context; the next
+`select_speaker`, when it picks another party speaker, raises `AutoPause`
+before any tie-break call, and the runner settles it like a budget
+refusal: `paused` / `auto_pause`, round left `running`, no `error` event,
+nothing cut (the turn is already stored and announced). The mark lives
+only in the run, so a resumed run never pauses before its own first turn
+(no pause loop) and a restart changes nothing: `resume` continues
+mid-round from the transcript as after any pause. Not paused: moderator
+entries, fact-checks, and the end of a round or of the debate (the pause
+after the last turn of a non-final round comes at the next round's first
+speaker; after the final turn the debate simply finishes). Moderator
+messages, questions, topic and budget changes work while paused as usual.
 
 A pause during a round verification calls
 `RoundFactCheckStage.cancel_as_pause()`: the cut attempt is stored
@@ -1918,6 +1935,9 @@ first; `[]` for unflagged turns), so badges survive a reload.
 
 `config.fact_check_enabled` (default `true`) is accepted on creation and
 returned by the defaults; it only takes effect in documentary mode.
+`config.pause_after_each_intervention` (additive; `true` by default on
+creation and in the defaults, `false` on the model) enables the automatic
+pause above.
 `verifications` lists one entry per round verification (empty for older
 debates or before the first round ends), with the same shape as the
 `round.verified` payload: `round_number`, `status`, `model`, `error`,
@@ -2228,7 +2248,9 @@ Debate limits (`DebateConfig`, per debate): `rounds` 3,
 `max_interventions_per_round` 10, `max_words_per_intervention` 300
 (20–2000), `max_cost_eur` 1.0, `grounding_mode` `documentary` for new debates (legacy stored
 configs without the field load as `simulation`),
-`fact_check_enabled` `true` (documentary only).
+`fact_check_enabled` `true` (documentary only),
+`pause_after_each_intervention` `true` for new debates (the model and legacy
+stored configs default to `false`, so they never start pausing).
 
 ## Factual integrity
 
@@ -2271,7 +2293,7 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Neutral | No per-party scores, counts or rankings. Verdict colors are fixed status colors (never party colors) with text and border style. |
 | Statuses | Failure codes map to Spanish reasons (unknown ones read `Motivo: …`); `not_applicable` reads «No aplica en modo simulación» or «verificación desactivada». |
 | Labels | The intervention badge reads «Validación de citas: …», kept apart from the verdicts. |
-| Setup | «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
+| Setup | «Pausar automáticamente tras cada intervención (para poder leer)» checkbox, checked by default (`pause_after_each_intervention`); «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
 | Findings (3.1) | Each finding shows its `ref` (anchor `#finding-<claim_id>`), its resolution, temporal flags («Conflicto temporal entre versiones», «Fuente sin fecha», «Existen otras versiones de la fuente — revisar») and each passage's date and version snapshot. `skipped` reads «Continuada sin verificación». |
 
 ### Verification decision controls
@@ -2331,7 +2353,7 @@ command/ack path.** It is hidden for terminal debates.
 |---------|-----------|
 | Moderator rows | `interventionViews` → `TranscriptView` (`party` \| `moderator` \| `topic`); `ModeratorMessageCard`: neutral dashed card «Moderador», kind label, recipient chip «→ Partido» with text, link to the referenced intervention |
 | Topic changes | Inline «Nuevo tema: …» divider (`TopicDivider`) |
-| Status bar | `Pausando…`, `moderator_pause` reason, resume hint for `interrupted`, «Presupuesto restante», «Interviene» (speaking party), «Tema actual» (only when it differs from the question) |
+| Status bar | `Pausando…`, `moderator_pause` and `auto_pause` reasons (the latter points to «Reanudar», which is highlighted), resume hint for `interrupted`, «Presupuesto restante», «Interviene» (speaking party), «Tema actual» (only when it differs from the question) |
 | Live state | `budget.updated` updates `costs`, `debate.config` and `budgetChanges`; `currentTopic` from `current_topic` and live `topic_change` rows; snapshot interventions deduplicated by id |
 | Directed questions (4.1) | Reducer `directedQuestions`: the snapshot replaces, `question.updated` upserts by id (`seq` cursor), ordered by `created_at`, id. Under each directed message card (`debate/questions.ts`, `ModeratorEntry`): «Pendiente de respuesta», «Respondida · Ver respuesta» (link to the answer), «Cancelada: …» with the reason, «Sin respuesta posible con los límites actuales del debate»; an unknown status shows no line (never a code). «Preguntas pendientes: N» in the panel. |
 | New rejections (4.1) | `question_unanswerable` and `command_interrupted` show the server's Spanish message like any `command.rejected` |

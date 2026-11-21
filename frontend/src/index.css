@@ -799,6 +799,12 @@ input[type='date'] {
   margin: 0;
 }
 
+.lifecycle button.resume-highlight {
+  outline: 3px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+  font-weight: 600;
+}
+
 .lifecycle button.secondary {
   margin-top: 0;
 }

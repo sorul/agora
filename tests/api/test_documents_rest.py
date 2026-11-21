@@ -306,7 +306,10 @@ def test_debate_can_be_created_while_a_document_embeds(
           json={
             'question': '¿Vivienda?',
             'party_ids': PARTY_IDS[:2],
-            'config': {'grounding_mode': 'simulation'},
+            'config': {
+              'grounding_mode': 'simulation',
+              'pause_after_each_intervention': False,
+            },
           },
         ).status_code
       )

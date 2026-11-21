@@ -113,6 +113,8 @@ class DebateConfigOut(_Out):
   model: str | None = None
   # Phase 5 (additive): round-1 openings stream at once.
   parallel_openings: bool = True
+  # Additive: pause after every party intervention.
+  pause_after_each_intervention: bool = False
 
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
@@ -127,6 +129,7 @@ class DebateConfigOut(_Out):
       memory_recent_interventions=config.memory_recent_interventions,
       model=config.model,
       parallel_openings=config.parallel_openings,
+      pause_after_each_intervention=config.pause_after_each_intervention,
     )
 
 
@@ -168,6 +171,7 @@ class DebateConfigIn(BaseModel):
   fact_check_enabled: bool | None = None
   model: str | None = None
   parallel_openings: bool | None = None
+  pause_after_each_intervention: bool | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)

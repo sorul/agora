@@ -126,6 +126,10 @@ export function DebateSetupForm({
   const [factCheck, setFactCheck] = useState(
     defaults.fact_check_enabled ?? true,
   )
+  // Older servers omit it; new debates pause to be read by default.
+  const [autoPause, setAutoPause] = useState(
+    defaults.pause_after_each_intervention ?? true,
+  )
   const [errors, setErrors] = useState<Errors>({})
 
   const toggleParty = (id: string) =>
@@ -163,6 +167,7 @@ export function DebateSetupForm({
         max_cost_eur: parseEurInput(limits.maxCost),
         grounding_mode: mode,
         model: profile.id,
+        pause_after_each_intervention: autoPause,
         // Only documentary debates are fact-checked.
         ...(mode === 'documentary' ? { fact_check_enabled: factCheck } : {}),
       },
@@ -249,6 +254,22 @@ export function DebateSetupForm({
           </>
         )}
       </fieldset>
+
+      <div className="field">
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={autoPause}
+            onChange={(e) => setAutoPause(e.target.checked)}
+            aria-describedby="auto-pause-help"
+          />{' '}
+          Pausar automáticamente tras cada intervención (para poder leer)
+        </label>
+        <p id="auto-pause-help" className="hint">
+          El debate se detiene tras cada intervención hasta que pulses
+          «Reanudar».
+        </p>
+      </div>
 
       <div className="field">
         <label htmlFor="model">Modelo</label>

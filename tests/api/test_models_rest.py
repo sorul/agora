@@ -36,7 +36,11 @@ def create(client: TestClient, **config: Any) -> Any:
     json={
       'question': 'Tema',
       'party_ids': PARTY_IDS[:2],
-      'config': {'grounding_mode': 'simulation', **config},
+      'config': {
+        'grounding_mode': 'simulation',
+        'pause_after_each_intervention': False,
+        **config,
+      },
     },
   )
 

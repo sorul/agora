@@ -39,6 +39,7 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'fact_check_enabled': True,
     'model': 'fake/debate',
     'parallel_openings': True,
+    'pause_after_each_intervention': True,
     'grounding_modes': ['simulation', 'documentary'],
     'max_budget_cap_eur': '100',
   }
@@ -167,3 +168,22 @@ def test_simulation_is_still_selectable_explicitly(
 
   assert response.status_code == 201
   assert response.json()['config']['grounding_mode'] == 'simulation'
+
+
+def test_new_debates_pause_after_each_intervention_by_default(
+  client: TestClient,
+) -> None:
+  def create(config: dict[str, object]) -> bool:
+    response = client.post(
+      '/api/debates',
+      json={
+        'question': '¿Vivienda?',
+        'party_ids': PARTY_IDS[:2],
+        'config': {'grounding_mode': 'simulation', **config},
+      },
+    )
+    assert response.status_code == 201
+    return bool(response.json()['config']['pause_after_each_intervention'])
+
+  assert create({}) is True
+  assert create({'pause_after_each_intervention': False}) is False

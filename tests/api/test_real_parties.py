@@ -66,7 +66,10 @@ def test_debate_needs_two_catalog_parties(
       json={
         'question': '¿Vivienda?',
         'party_ids': party_ids,
-        'config': {'grounding_mode': 'simulation'},
+        'config': {
+          'grounding_mode': 'simulation',
+          'pause_after_each_intervention': False,
+        },
       },
     )
     return response.status_code, response.text
@@ -155,7 +158,10 @@ def test_historical_debates_with_legacy_parties_survive(
       json={
         'question': '¿Otra vez?',
         'party_ids': ['pfn', 'psoe'],
-        'config': {'grounding_mode': 'simulation'},
+        'config': {
+          'grounding_mode': 'simulation',
+          'pause_after_each_intervention': False,
+        },
       },
     )
     upload = client.post(

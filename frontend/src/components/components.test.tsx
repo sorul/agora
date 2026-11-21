@@ -174,6 +174,14 @@ describe('DebateStatusBar phase 1.1', () => {
     expect(screen.getByRole('status').textContent).toMatch(text)
   })
 
+  it('explains an automatic pause and points to Reanudar', () => {
+    bar({ status: 'paused', reason: 'auto_pause' })
+
+    expect(screen.getByRole('status').textContent).toMatch(
+      /Pausa automática tras la intervención.*Reanudar/,
+    )
+  })
+
   it('labels a pausing debate', () => {
     bar({ status: 'pausing', reason: 'moderator_pause' })
 

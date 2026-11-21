@@ -233,6 +233,12 @@ logger = logging.getLogger(__name__)
 OPENING_FAILED_REASON = 'execution_failed'
 
 
+class AutoPause(Exception):
+  """Raised between turns to pause the debate after a party intervention
+  (`pause_after_each_intervention`); the runner maps it to status
+  `paused` with reason `auto_pause`, like a budget refusal."""
+
+
 @dataclass
 class LiveIntervention:
   """The intervention currently being streamed (in memory only)."""
@@ -313,6 +319,10 @@ class DebateContext:
   # Set once this run tried (or refused) a parallel openings batch: a
   # run tries at most one, so a failed opener never loops.
   opening_batch_attempted: bool = False
+  # Set once a party turn (or the openings batch) of this run is stored;
+  # the next speaker selection then pauses the debate and clears it. Never
+  # persisted, so a resumed run starts clear and cannot re-pause at once.
+  auto_pause_due: bool = False
   # Serializes the writes on the run connection while several calls run
   # at once: a batch's persistence and the ledger writes (see
   # `SqliteCostRepository`), so no write lands in another's transaction.
@@ -645,6 +655,17 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       # Decided under the lock: a question stored from now on cannot
       # count on this round's turns (see `question_feasible`).
       ctx.round_ending = isinstance(decision, EndRound)
+    # Another party turn is due and the one just stored was not read yet:
+    # pause before any tie-break call; an ended round or debate never
+    # pauses here (the pause waits for the next round's first speaker).
+    if (
+      config.pause_after_each_intervention
+      and ctx.auto_pause_due
+      and isinstance(decision, SpeakerSelected)
+    ):
+      ctx.auto_pause_due = False
+      ctx.turn_sequence = None
+      raise AutoPause
     # The LLM, if asked, is asked outside the lock: the sequence is
     # already reserved and the decision stays a selected speaker.
     ambiguity: Ambiguity | None = None
@@ -696,6 +717,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     ):
       batch = await _parallel_openings(ctx, coordinator, decision, sequence)
       if isinstance(batch, dict):
+        ctx.auto_pause_due = True
         return batch
       reused = batch
     if reused is not None:
@@ -732,6 +754,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
     streamed = await _stream_turn(ctx, turn)
     updated, stored = await _persist_turn(ctx, coordinator, turn, streamed)
     updated = await _check_repetition(ctx, updated, turn, stored)
+    ctx.auto_pause_due = True
     return {
       'coordinator': updated.model_dump(mode='json'),
       'decision': None,

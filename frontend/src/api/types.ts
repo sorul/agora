@@ -6,7 +6,7 @@ export type DebateStatus =
   | 'running'
   // A moderator pause is cancelling the active generation.
   | 'pausing'
-  // Reasons: `moderator_pause`, `budget_exhausted`, `pricing_unavailable`.
+  // Reasons: `moderator_pause`, `auto_pause`, `budget_exhausted`, `pricing_unavailable`.
   | 'paused'
   | 'stopped'
   | 'finished'
@@ -89,6 +89,9 @@ export interface DebateConfig {
   memory_recent_interventions: number
   // Independent per-round fact-check; only applies to documentary mode.
   fact_check_enabled: boolean
+  // Pause after each party intervention (reason `auto_pause`); absent on
+  // older servers.
+  pause_after_each_intervention?: boolean
   // Catalog id of the model every speaker uses; absent on older servers.
   model?: string | null
 }
@@ -124,6 +127,7 @@ export interface DebateConfigInput {
   max_cost_eur?: string
   grounding_mode?: GroundingMode
   fact_check_enabled?: boolean
+  pause_after_each_intervention?: boolean
   model?: string
 }
 

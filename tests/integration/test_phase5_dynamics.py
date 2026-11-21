@@ -234,6 +234,7 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
           'max_interventions_per_round': 6,
           'max_words_per_intervention': 60,
           'grounding_mode': 'documentary',
+          'pause_after_each_intervention': False,
           'memory_recent_interventions': 2,
         },
       },

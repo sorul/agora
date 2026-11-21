@@ -71,6 +71,15 @@ describe('ModeratorControls lifecycle', () => {
     expect(onResume).toHaveBeenCalledOnce()
   })
 
+  it('highlights resume after an automatic pause only', () => {
+    const { props, view } = renderControls('paused', { reason: 'auto_pause' })
+    expect(button('Reanudar').className).toBe('')
+
+    view.rerender(<ModeratorControls {...props} autoPaused />)
+
+    expect(button('Reanudar').className).toBe('resume-highlight')
+  })
+
   it('cannot resume an interrupted debate with a checkpoint mismatch', () => {
     renderControls('interrupted', {
       reason: 'server_crash:checkpoint_mismatch',
