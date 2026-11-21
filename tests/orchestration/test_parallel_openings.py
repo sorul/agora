@@ -223,9 +223,23 @@ async def test_every_opener_gets_the_same_initial_context(env: Env) -> None:
 
 async def test_streams_are_isolated_by_intervention_id(env: Env) -> None:
   await create(env)
-  llm = OpeningsLLM(delays={A: 0.03, B: 0.01, C: 0.02})
+  gate = asyncio.Event()
+  llm = OpeningsLLM(delays={A: 0.03, B: 0.01, C: 0.02}, gate=gate)
 
-  await run(env, runner_for(env, llm, limit=4))
+  async def release_when_all_streams_overlap() -> None:
+    while llm.active < 4:
+      await asyncio.sleep(0.001)
+    gate.set()
+
+  # The gate opens only once four streams are live at the same time, so a
+  # sequential run would never open it (and fail on the timeout) instead
+  # of depending on wall-clock interleaving.
+  releaser = asyncio.create_task(release_when_all_streams_overlap())
+  try:
+    await asyncio.wait_for(run(env, runner_for(env, llm, limit=4)), 20)
+  finally:
+    releaser.cancel()
+  assert llm.peak == 4
 
   rows = {i.id: i for i in await stored(env)}
   started = {
@@ -243,10 +257,6 @@ async def test_streams_are_isolated_by_intervention_id(env: Env) -> None:
       rows[intervention_id].content == text
     )
     assert key(started[intervention_id]) in text
-  # The tokens interleaved: the streams really overlapped.
-  ids = [e.intervention_id for e in env.bus.of_type('intervention.token')]
-  first_four = list(dict.fromkeys(ids))[:4]
-  assert ids.index(first_four[3]) < len(ids) - ids[::-1].index(first_four[0])
 
 
 async def test_the_concurrency_limit_is_respected(env: Env) -> None:
