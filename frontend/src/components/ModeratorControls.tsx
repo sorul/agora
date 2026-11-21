@@ -38,6 +38,8 @@ interface ModeratorControlsProps {
   onSetBudget: (maxCostEur: number) => string | null
   // Directed questions still waiting for their answer.
   pendingQuestions?: number
+  // Paused by the automatic pause: «Reanudar» stands out.
+  autoPaused?: boolean
 }
 
 const TEXT_MAX_LENGTH = 2000
@@ -99,6 +101,7 @@ export function ModeratorControls({
   onChangeTopic,
   onSetBudget,
   pendingQuestions = 0,
+  autoPaused = false,
 }: ModeratorControlsProps) {
   return (
     <section className="moderator-controls" aria-label="Controles del moderador">
@@ -106,6 +109,7 @@ export function ModeratorControls({
       <Lifecycle
         availability={availability}
         busy={pending.lifecycle !== null}
+        autoPaused={autoPaused}
         onPause={onPause}
         onResume={onResume}
         onStop={onStop}
@@ -145,12 +149,14 @@ export function ModeratorControls({
 function Lifecycle({
   availability,
   busy,
+  autoPaused,
   onPause,
   onResume,
   onStop,
 }: {
   availability: ModeratorAvailability
   busy: boolean
+  autoPaused: boolean
   onPause: () => void
   onResume: () => void
   onStop: () => void
@@ -197,6 +203,9 @@ function Lifecycle({
       </button>
       <button
         type="button"
+        className={
+          autoPaused && availability.resume ? 'resume-highlight' : undefined
+        }
         disabled={!availability.resume || busy}
         onClick={onResume}
       >

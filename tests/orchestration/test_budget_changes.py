@@ -194,7 +194,7 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
 
 async def test_a_live_run_applies_a_lower_limit_at_once(env: Env) -> None:
   priced(env, '0.01')
-  await env.create(rounds=1, max_cost_eur=Decimal('5'))
+  await env.create(parallel_openings=False, rounds=1, max_cost_eur=Decimal('5'))
   bus = GatedBus('intervention.completed')
   env.bus = bus
   runner = env.runner(fake_llm())
@@ -227,7 +227,7 @@ async def test_live_committed_amount_is_exposed(env: Env) -> None:
   """Reservations in flight count: snapshot/detail `costs.committed_eur`
   and `cost.updated.committed_eur` give the `set_budget` lower bound."""
   priced(env, '0.01')
-  await env.create(rounds=1, max_cost_eur=Decimal('5'))
+  await env.create(parallel_openings=False, rounds=1, max_cost_eur=Decimal('5'))
   bus = GatedBus('intervention.completed')
   env.bus = bus
   runner = env.runner(fake_llm())

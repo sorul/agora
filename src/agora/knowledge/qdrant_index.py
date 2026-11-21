@@ -54,11 +54,17 @@ class QdrantVectorIndex:
     self._space_id = space_id
     self._dimension = dimension
     self._collection = collection_name_for(space_id)
+    # Writes so far (see `VersionedIndex`): invalidates retrieval caches.
+    self._version = 0
     self._ensure_collection()
 
   @property
   def space_id(self) -> str:
     return self._space_id
+
+  @property
+  def version(self) -> int:
+    return self._version
 
   def upsert(
     self,
@@ -80,9 +86,11 @@ class QdrantVectorIndex:
       )
       for chunk, vector in zip(chunks, vectors, strict=True)
     ]
+    self._version += 1
     self._client.upsert(self._collection, points=points, wait=True)
 
   def delete_document(self, document_id: str) -> None:
+    self._version += 1
     self._client.delete(
       self._collection,
       points_selector=models.FilterSelector(

@@ -218,7 +218,9 @@ async def test_invalid_recipients_and_references_are_rejected(
 async def test_message_mid_generation_cuts_the_turn_and_continues(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   done = 0
@@ -422,7 +424,9 @@ async def test_topic_change_steers_retrieval_and_prompts(env: Env) -> None:
 async def test_topic_change_while_streaming_applies_from_the_next_turn(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   done = 0

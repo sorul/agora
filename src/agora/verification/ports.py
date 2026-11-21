@@ -129,6 +129,22 @@ class VerificationRepository(Protocol):
     ...
 
 
+class ExtractionCache(Protocol):
+  """Raw claim-extraction replies keyed by a hash of the exact prompt.
+
+  Only replies that parsed are stored; the deterministic acceptance
+  rules always run again on a cached reply.
+  """
+
+  async def get_cached_extraction(self, cache_key: str) -> str | None: ...
+
+  async def put_cached_extraction(
+    self, cache_key: str, output: str, *, model: str
+  ) -> None:
+    """Insert or replace the entry with the same key."""
+    ...
+
+
 class DocumentLookup(Protocol):
   """Document metadata from SQLite: content hash and embedding space for
   cache keys, temporal metadata and source versions for verdicts."""

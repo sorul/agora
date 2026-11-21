@@ -29,7 +29,11 @@ type Catalog =
     }
 
 // Server messages shown next to their form field, not in the list.
-const FIELD_ERRORS = ['config.model', 'config.max_words_per_intervention']
+const FIELD_ERRORS = [
+  'config.model',
+  'config.max_words_per_intervention',
+  'config.grounding_mode',
+]
 
 const NO_MODELS = 'No hay modelos disponibles para crear un debate.'
 

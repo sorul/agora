@@ -34,7 +34,7 @@ describe('App', () => {
             ? parties
             : url === '/api/models'
               ? models
-              : debateDefaults,
+              : { ...debateDefaults, grounding_mode: 'simulation' },
         ),
       ),
     )

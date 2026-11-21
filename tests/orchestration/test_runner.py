@@ -108,8 +108,13 @@ def fake_llm(*, delay: float = 0.0) -> FakeLLM:
 
 
 async def test_full_debate_runs_to_completion(env: Env) -> None:
+  # Sequential openings: this checks that turns never interleave (the
+  # parallel variant is in test_parallel_openings).
   await env.create(
-    rounds=2, max_interventions_per_round=6, max_words_per_intervention=30
+    parallel_openings=False,
+    rounds=2,
+    max_interventions_per_round=6,
+    max_words_per_intervention=30,
   )
   llm = fake_llm()
   runner = env.runner(llm)
@@ -143,10 +148,19 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   assert env.bus.events[-1].type == 'debate.status'
   assert env.bus.events[-1].payload['status'] == 'finished'
 
-  costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
-  assert len(costs) == len(interventions) == len(llm.requests)
+  all_costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
+  assert len(env.bus.of_type('cost.updated')) == len(all_costs)
+  # The hybrid coordinator broke a real balance tie: its calls are
+  # metered under the `coordinator` system agent.
+  coordination = [c for c in all_costs if c.agent_id == 'coordinator']
+  assert coordination and all(
+    c.purpose == 'coordination' and c.intervention_id is None
+    for c in coordination
+  )
+  costs = [c for c in all_costs if c.purpose == 'intervention']
+  turns = [r for r in llm.requests if r.metadata['purpose'] == 'intervention']
+  assert len(costs) == len(interventions) == len(turns)
   assert {c.intervention_id for c in costs} == {i.id for i in interventions}
-  assert len(env.bus.of_type('cost.updated')) == len(costs)
 
   request = llm.requests[0]
   assert request.metadata['purpose'] == 'intervention'
@@ -177,7 +191,7 @@ def assert_no_interleaving(events: list[DebateEvent]) -> None:
 async def test_stop_mid_stream_discards_the_partial_intervention(
   env: Env,
 ) -> None:
-  await env.create(max_words_per_intervention=40)
+  await env.create(parallel_openings=False, max_words_per_intervention=40)
   runner = env.runner(fake_llm(delay=0.01))
 
   async with env.bus.subscribe('d1') as subscription:
@@ -279,7 +293,9 @@ class FailingLLM:
 
 
 async def test_llm_error_fails_the_debate(env: Env) -> None:
-  await env.create()
+  # Sequential openings: one failed call fails the debate (a parallel
+  # opening that fails is retried sequentially, see test_parallel_openings).
+  await env.create(parallel_openings=False)
   runner = env.runner(FailingLLM())
 
   await runner.start('d1')

@@ -186,6 +186,13 @@ def test_debate_config_accepts_documentary_mode() -> None:
   )
 
 
+def test_configs_stored_without_grounding_mode_stay_simulation() -> None:
+  # The documentary default belongs to the API creation layer only.
+  config = DebateConfig.model_validate_json('{"rounds": 2}')
+
+  assert config.grounding_mode == 'simulation'
+
+
 def test_configs_stored_before_fact_checking_enable_it() -> None:
   stored = '{"rounds": 2, "grounding_mode": "documentary"}'
 

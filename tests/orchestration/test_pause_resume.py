@@ -112,6 +112,11 @@ async def status_of(env: Env) -> tuple[DebateStatus, str | None]:
   return debate.status, debate.status_reason
 
 
+def turn_requests(llm: Any) -> list[Any]:
+  """The intervention requests (hybrid coordinator calls excluded)."""
+  return [r for r in llm.requests if r.metadata['purpose'] == 'intervention']
+
+
 def statuses(env: Env) -> list[str]:
   return [e.payload['status'] for e in env.bus.of_type('debate.status')]
 
@@ -131,7 +136,9 @@ def assert_turns_valid(
 async def test_pause_mid_stream_discards_the_partial_and_keeps_the_round(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   runner = env.runner(fake_llm(delay=0.005))
 
   await start_and_pause_mid_stream(env, runner)
@@ -165,7 +172,7 @@ async def test_resume_continues_the_round_without_repeating_turns(
   runner = env.runner(llm)
   await start_and_pause_mid_stream(env, runner, completed=2)
   before = await interventions(env)
-  requests = len(llm.requests)
+  requests = len(turn_requests(llm))
 
   await runner.resume('d1')
   await runner.wait('d1')
@@ -177,7 +184,7 @@ async def test_resume_continues_the_round_without_repeating_turns(
   # The resumed turn does not repeat the last speaker of the round.
   assert after[len(before)].speaker_id != before[-1].speaker_id
   # Only the cut turn and later ones were requested again.
-  assert len(llm.requests) - requests == len(after) - len(before)
+  assert len(turn_requests(llm)) - requests == len(after) - len(before)
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
   assert [(r.number, r.status) for r in rounds] == [
     (1, RoundStatus.COMPLETED),
@@ -253,7 +260,9 @@ async def test_pause_after_the_last_round_resumes_to_finished(
 async def test_repeated_pause_and_resume_never_duplicates_turns(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=6)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=6
+  )
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
 
@@ -445,7 +454,9 @@ async def _noop(*args: Any, **kwargs: Any) -> None:
 async def test_resume_after_a_restart_continues_the_cut_round(
   env: Env, pausing: bool
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   llm = fake_llm(delay=0.005)
   first = env.runner(llm)
   async with env.bus.subscribe('d1') as subscription:

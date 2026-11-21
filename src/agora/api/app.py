@@ -1,7 +1,6 @@
 """FastAPI application factory."""
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -18,6 +17,7 @@ from agora.api.routes import (
 from agora.config import Settings, get_settings
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.llm.factory import build_inner_llm
+from agora.observability import configure_logging, shutdown_logging
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.commands import ModeratorCommandService
 from agora.orchestration.directed_questions import settle_terminal_questions
@@ -47,7 +47,8 @@ from agora.personas.seed import seed_personas
 def create_app(settings: Settings | None = None) -> FastAPI:
   """Build the app; the lifespan owns every long-lived resource.
 
-  Startup opens and migrates the database, seeds the party catalog
+  Startup configures structured logging (`agora.observability`), opens
+  and migrates the database, seeds the party catalog
   (never deleting stored parties that left it),
   opens the LangGraph checkpointer and builds the event bus (with durable
   per-debate sequence numbers), reconciles debates an unexpected
@@ -58,15 +59,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   moderator commands settle (bounded, see
   `ModeratorCommandService.shutdown`), stops running
   debates (reason `server_shutdown`), closes the knowledge runtime (which
-  releases the Qdrant directory lock) and then the checkpointer and the
-  database.
+  releases the Qdrant directory lock), then the checkpointer and the
+  database, and finally drains and closes the logs.
   """
   resolved = settings or get_settings()
-  logging.basicConfig(level=resolved.log_level)
 
   @asynccontextmanager
   async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with AsyncExitStack() as stack:
+      # First in, last out: every other resource logs its shutdown before
+      # the log queue is drained and the files are closed.
+      configure_logging(resolved)
+      stack.callback(shutdown_logging)
       database = await open_database(resolved.database_path)
       stack.push_async_callback(database.close)
       await apply_migrations(database)

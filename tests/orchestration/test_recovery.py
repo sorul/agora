@@ -82,7 +82,10 @@ async def add_debate(
       id=debate_id,
       topic='Tema',
       party_ids=PARTY_IDS[:2],
-      config=DebateConfig(rounds=1, max_words_per_intervention=20),
+      # Sequential openings: these scenarios cut one streaming turn.
+      config=DebateConfig(
+        rounds=1, max_words_per_intervention=20, parallel_openings=False
+      ),
       # Seeded directly: a crash may leave any status behind.
       status=status,
       status_reason=None if status is DebateStatus.CREATED else 'razón',

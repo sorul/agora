@@ -14,16 +14,22 @@ from agora.api.dependencies import (
   get_runner,
   get_write_lock,
 )
-from agora.api.queries import load_debate_detail
+from agora.api.queries import (
+  load_challenges,
+  load_debate_detail,
+  load_diagnostics,
+)
 from agora.api.schemas import (
+  ChallengeOut,
   DebateCreateIn,
   DebateDefaultsOut,
   DebateDetailOut,
+  DebateDiagnosticsOut,
   DebateOut,
 )
 from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
-from agora.debate.models import Debate, DebateConfig
+from agora.debate.models import Debate, DebateConfig, GroundingMode
 from agora.knowledge.models import DocumentStatus
 from agora.llm.catalog import ModelProfile, default_profile, find_available
 from agora.orchestration.runner import DebateRunner
@@ -37,6 +43,13 @@ from agora.personas.seed import active_party_ids
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
 
+# New debates are grounded in documents unless the caller says otherwise.
+# Deliberately not the `DebateConfig` default: stored configs from before
+# Phase 2 lack the field and must keep loading as `simulation`.
+NEW_DEBATE_GROUNDING_MODE: GroundingMode = 'documentary'
+# Same pattern: new debates pause after each intervention so the moderator
+# can read; `DebateConfig` itself defaults to off for stored configs.
+NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION = True
 NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
 INACTIVE_PARTY = 'Partido no disponible: {}'
 UNAVAILABLE_MODEL = 'El modelo seleccionado no está disponible.'
@@ -61,7 +74,10 @@ async def debate_defaults(
   profile = default_profile(settings)
   return DebateDefaultsOut.of(
     DebateConfig(
-      model=profile.id, max_words_per_intervention=profile.default_words
+      model=profile.id,
+      max_words_per_intervention=profile.default_words,
+      grounding_mode=NEW_DEBATE_GROUNDING_MODE,
+      pause_after_each_intervention=NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION,
     ),
     max_budget_cap_eur=runner.max_budget_eur,
   )
@@ -116,6 +132,10 @@ async def create_debate(
       'La búsqueda web todavía no está disponible.',
     )
   overrides = _model_overrides(overrides, settings)
+  overrides.setdefault('grounding_mode', NEW_DEBATE_GROUNDING_MODE)
+  overrides.setdefault(
+    'pause_after_each_intervention', NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION
+  )
   try:
     config = DebateConfig(**overrides)
   except ValidationError as error:
@@ -183,3 +203,26 @@ async def get_debate(
   if detail is None:
     raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
   return detail
+
+
+@router.get('/{debate_id}/challenges')
+async def list_debate_challenges(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+) -> list[ChallengeOut]:
+  """The debate's direct challenges between parties, oldest first."""
+  if await SqliteDebateRepository(database).get(debate_id) is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+  return await load_challenges(database, debate_id)
+
+
+@router.get('/{debate_id}/diagnostics')
+async def get_debate_diagnostics(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+) -> DebateDiagnosticsOut:
+  """Moderator diagnostics: token usage and cost per agent and purpose,
+  cache counters and the latest coordinator decisions and warnings."""
+  if await SqliteDebateRepository(database).get(debate_id) is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+  return await load_diagnostics(database, debate_id)

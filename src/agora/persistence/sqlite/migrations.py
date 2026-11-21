@@ -481,4 +481,115 @@ MIGRATIONS: tuple[str, ...] = (
   )
   ORDER BY q.debate_id, q.sequence;
   """,
+  # 18: diagnostic event trace (operational, separate from the transcript).
+  # AUTOINCREMENT keeps ids strictly increasing, so they order a debate's
+  # events even across deletions. Older debates simply have no events.
+  """
+  CREATE TABLE debate_trace_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    round_number INTEGER,
+    intervention_id TEXT,
+    agent_id TEXT,
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX debate_trace_events_debate
+    ON debate_trace_events (debate_id, id);
+  """,
+  # 19: latency of each LLM call (ms), for the per-agent/per-purpose usage
+  # statistics. Nullable: pending rows and older rows have none.
+  """
+  ALTER TABLE cost_records ADD COLUMN latency_ms INTEGER;
+  """,
+  # 20: direct challenges between parties (see `agora.debate.challenges`),
+  # written with the turn they come from. Older debates simply have none:
+  # their mentions are not backfilled (the coordinator never needed them
+  # across rounds before).
+  """
+  CREATE TABLE challenges (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    source_intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    source_agent_id TEXT NOT NULL,
+    target_agent_id TEXT NOT NULL,
+    target_intervention_id TEXT REFERENCES interventions (id),
+    kind TEXT NOT NULL CHECK (
+      kind IN ('challenge', 'question', 'clarification', 'reply_request')
+    ),
+    status TEXT NOT NULL CHECK (
+      status IN ('pending', 'answered', 'expired', 'dropped')
+    ),
+    round_number INTEGER NOT NULL,
+    resolved_by_intervention_id TEXT REFERENCES interventions (id),
+    resolved_round INTEGER,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+  );
+  CREATE INDEX challenges_debate_status ON challenges (debate_id, status);
+  """,
+  # 21: versions of each debate's conversational memory summary (see
+  # `agora.debate.summaries`). Every attempt gets the next version; a
+  # rejected one keeps no content. Older debates simply have none: their
+  # turns fall back to transcript excerpts until a summary is made.
+  """
+  CREATE TABLE memory_summaries (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    covers_through_intervention_id TEXT,
+    covers_through_sequence INTEGER NOT NULL,
+    content TEXT,
+    chars INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('valid', 'rejected')),
+    reason TEXT,
+    model TEXT,
+    llm_call_id TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (debate_id, version)
+  );
+  """,
+  # 22: repetition flags of party turns (see `agora.debate.repetition`),
+  # written in a short transaction after the flagged turn. Older debates
+  # simply have none: their turns are never re-checked.
+  """
+  CREATE TABLE repetition_flags (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    speaker_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (
+      kind IN (
+        'exact', 'near_duplicate', 'circular_exchange', 'repeated_challenge'
+      )
+    ),
+    ngram_score REAL,
+    embedding_score REAL,
+    compared_intervention_id TEXT REFERENCES interventions (id),
+    counterpart_id TEXT,
+    challenge_id INTEGER,
+    after_topic_change INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX repetition_flags_debate
+    ON repetition_flags (debate_id, intervention_id);
+  """,
+  # 23: raw claim-extraction replies keyed by a hash of the exact prompt
+  # (see `agora.verification.ports.ExtractionCache`), so a retried or
+  # resumed verification over unchanged interventions does not call the
+  # extractor again. Only parsed replies are stored.
+  """
+  CREATE TABLE claim_extraction_cache (
+    cache_key TEXT PRIMARY KEY,
+    output TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  """,
 )

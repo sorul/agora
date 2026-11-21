@@ -300,6 +300,10 @@ button.danger {
   gap: 0.5rem 1.5rem;
 }
 
+.mode-options > div {
+  flex: 1 1 16rem;
+}
+
 .evidence {
   margin-left: auto;
   padding: 0 0.4rem;
@@ -795,6 +799,12 @@ input[type='date'] {
   margin: 0;
 }
 
+.lifecycle button.resume-highlight {
+  outline: 3px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+  font-weight: 600;
+}
+
 .lifecycle button.secondary {
   margin-top: 0;
 }
@@ -922,4 +932,123 @@ select {
   margin: 0.25rem 0 0.5rem;
   padding: 0;
   list-style: none;
+}
+
+/* Phase 5: direct challenges, repetition badges, diagnostics. */
+.challenge-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.5rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.challenge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.05rem 0.4rem 0.05rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.challenge-kind {
+  color: var(--muted);
+}
+
+.answers-ref {
+  margin: 0.25rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.answers-ref a {
+  color: inherit;
+  text-decoration-color: var(--party-color);
+  text-decoration-thickness: 2px;
+}
+
+.repetition-flag {
+  padding: 0 0.4rem;
+  border: 1px dashed var(--border);
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  cursor: help;
+}
+
+.selection-note {
+  font-size: 0.75rem;
+  font-style: italic;
+  color: var(--muted);
+}
+
+.pending-replies {
+  margin: 1rem 0;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.pending-replies h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.pending-replies ul {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pending-reply {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0;
+  font-size: 0.9rem;
+}
+
+.diagnostics {
+  margin: 1.5rem 0 1rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.diagnostics h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.diagnostics h4 {
+  margin: 1rem 0 0.25rem;
+  font-size: 0.9rem;
+}
+
+.diagnostics-body {
+  overflow-x: auto;
+}
+
+.diagnostics-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.diagnostics-table th,
+.diagnostics-table td {
+  padding: 0.2rem 0.4rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.diagnostics-caches {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.85rem;
 }

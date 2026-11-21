@@ -6,7 +6,7 @@ services call them through `asyncio.to_thread`.
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from agora.knowledge.models import (
   Chunk,
@@ -113,6 +113,19 @@ class VectorIndex(Protocol):
     ...
 
   def count(self, document_id: str | None = None) -> int: ...
+
+
+@runtime_checkable
+class VersionedIndex(Protocol):
+  """A vector index that counts its writes (optional capability).
+
+  `version` grows on every upsert or delete, so a retrieval cache keyed
+  by it is invalidated whenever the document set changes. An index
+  without it is treated as never changing.
+  """
+
+  @property
+  def version(self) -> int: ...
 
 
 class RetrievalLogRepository(Protocol):

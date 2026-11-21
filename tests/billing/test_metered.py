@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -142,6 +142,7 @@ def make_client(
   pricing: StaticPricing | None = None,
   costs: MemoryCosts | None = None,
   observer: object = None,
+  monotonic: Callable[[], float] = lambda: 0.0,
 ) -> MeteredLLMClient:
   return MeteredLLMClient(
     inner,
@@ -153,6 +154,7 @@ def make_client(
     token_counter=WordTokenCounter(Decimal('1')),
     clock=lambda: NOW,
     observer=observer,  # type: ignore[arg-type]
+    monotonic=monotonic,
   )
 
 
@@ -188,6 +190,7 @@ async def test_complete_records_cost_from_real_usage() -> None:
       estimated=False,
       pricing_source='settings',
       created_at=NOW,
+      latency_ms=0,
     )
   ]
   assert budget.spent == Decimal('0.0005')

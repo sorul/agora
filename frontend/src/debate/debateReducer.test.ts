@@ -21,6 +21,10 @@ import {
   cancelled,
   directedQuestion,
   questionUpdated,
+  challenge,
+  challengeEvent,
+  flagged,
+  repetitionFlag,
 } from '../test/fixtures.ts'
 import type { DirectedQuestion } from '../api/types.ts'
 import {
@@ -64,6 +68,39 @@ describe('debateReducer', () => {
     expect(state.currentRound).toBe(1)
     expect(state.live['i-1']?.text).toBe('Buenos')
     expect(state.live['i-1']?.acronym).toBe('PBE')
+  })
+
+  it('keeps concurrent live interventions apart by id', () => {
+    const loaded = apply([
+      snapshot(3, {
+        live_intervention: { ...startedPayload('i-1'), text: 'Uno' },
+        live_interventions: [
+          { ...startedPayload('i-1'), text: 'Uno' },
+          { ...startedPayload('i-2', 'p-beta'), sequence: 1, text: 'Dos' },
+        ],
+      }),
+    ])
+    expect(Object.keys(loaded.live).sort()).toEqual(['i-1', 'i-2'])
+
+    const state = apply(
+      [
+        started(4, 'i-3', 'p-alfa'),
+        token(5, 'i-2', ' más'),
+        token(6, 'i-1', ' y'),
+        token(7, 'i-3', 'Tres'),
+        completed(8, intervention('i-2', 'Dos más.')),
+        cancelled(9, 'i-3', 'execution_failed'),
+      ],
+      loaded,
+    )
+
+    expect(state.live['i-1']?.text).toBe('Uno y')
+    expect(state.live['i-2']).toBeUndefined()
+    expect(state.live['i-3']).toBeUndefined()
+    expect(state.interventions.map((i) => i.id)).toEqual(['i-2'])
+    const views = interventionViews(state)
+    const streaming = views.filter((v) => 'streaming' in v && v.streaming)
+    expect(streaming.map((v) => v.id)).toEqual(['i-1'])
   })
 
   it('streams tokens into a live intervention until it completes', () => {
@@ -1067,5 +1104,94 @@ describe('debateReducer corrections', () => {
       const state = apply([snapshot(1), questionUpdated(2, odd)])
       expect(state.directedQuestions).toEqual([odd])
     })
+  })
+})
+
+describe('debateReducer challenges and repetition flags', () => {
+  it('upserts challenges by id from live events', () => {
+    const pending = challenge(1)
+    const answered = challenge(1, {
+      status: 'answered',
+      resolved_by_intervention_id: 'i-2',
+      resolved_round: 1,
+    })
+    const state = apply([
+      snapshot(1),
+      challengeEvent(2, pending),
+      challengeEvent(3, challenge(2, { kind: 'question' })),
+      challengeEvent(4, answered),
+    ])
+    expect(state.challenges).toEqual([
+      answered,
+      challenge(2, { kind: 'question' }),
+    ])
+  })
+
+  it('merges loaded challenges without undoing a live resolution', () => {
+    const answered = challenge(1, {
+      status: 'answered',
+      resolved_by_intervention_id: 'i-2',
+    })
+    const live = apply([snapshot(1), challengeEvent(2, answered)])
+    const loaded = debateReducer(live, {
+      type: 'challengesLoaded',
+      debateId: 'debate-1',
+      challenges: [challenge(1), challenge(3)],
+    })
+    expect(loaded.challenges.map((c) => [c.id, c.status])).toEqual([
+      [1, 'answered'],
+      [3, 'pending'],
+    ])
+    const ignored = debateReducer(live, {
+      type: 'challengesLoaded',
+      debateId: 'other',
+      challenges: [challenge(9)],
+    })
+    expect(ignored).toBe(live)
+  })
+
+  it('keeps challenges across snapshots of the same debate', () => {
+    const state = apply([
+      snapshot(1),
+      challengeEvent(2, challenge(1)),
+      snapshot(5),
+    ])
+    expect(state.challenges).toHaveLength(1)
+  })
+
+  it('adds a repetition flag to its intervention once', () => {
+    const flag = repetitionFlag({ kind: 'circular_exchange' })
+    const state = apply([
+      snapshot(1, { interventions: [intervention('i-1', 'Hola.')] }),
+      flagged(2, 'i-1', flag),
+      flagged(3, 'i-1', flag),
+      flagged(4, 'missing', flag),
+    ])
+    expect(state.interventions[0].repetition_flags).toEqual([flag])
+    expect(state.interventions[0].content).toBe('Hola.')
+  })
+
+  it('keeps the selection note of a live intervention', () => {
+    const state = apply([
+      snapshot(1),
+      {
+        ...started(2, 'i-1'),
+        payload: {
+          ...startedPayload('i-1'),
+          selection_note: 'Réplica directa.',
+        },
+      } as ServerEvent,
+    ])
+    expect(state.live['i-1'].selection_note).toBe('Réplica directa.')
+  })
+
+  it('ignores unknown event types safely', () => {
+    const state = apply([snapshot(1)])
+    const next = debateReducer(state, {
+      type: 'event',
+      event: { type: 'something.new', seq: 2 } as unknown as ServerEvent,
+    })
+    // Only the cursor moves past the unknown event.
+    expect({ ...next, cursor: state.cursor }).toEqual(state)
   })
 })

@@ -34,6 +34,13 @@ attempt, and each attempt's history row holds its own share. Claims are
 only saved by a successful attempt, replacing the round's claims
 atomically, so retries never duplicate them.
 
+Each attempt ends with the structured log event `verification.round`
+and, with a `TraceRecorder`, a compact `verification` trace event:
+status, claims extracted / verifiable / verified, verdict counts by
+category, evidence chunk ids, latency, the failure code, cache hits
+(verification cache entries, claim-extraction cache), the attempt's
+call ids and its cost from the ledger. No claim or passage text.
+
 In the normal flow the stage is idempotent: a round already `completed`,
 `cancelled`, `not_applicable` or `skipped` is neither re-verified nor
 re-announced, and one already `failed` or `paused` raises the awaiting
@@ -42,6 +49,7 @@ signal again without any call.
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -49,8 +57,11 @@ from typing import Any
 from agora.billing.budget import BudgetExceededError
 from agora.billing.ports import CostRepository
 from agora.debate.models import Debate, Intervention
+from agora.knowledge.cache import RetrievalCache
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.llm.ports import LLMClient, ReasoningEffort
+from agora.observability.context import bind_log_context
+from agora.observability.trace import TraceRecorder
 from agora.orchestration.events import EventSink
 from agora.orchestration.grounding import RetrievalProvider
 from agora.personas.models import Participant
@@ -62,14 +73,18 @@ from agora.verification.models import (
   VerificationAttempt,
   VerifiedClaim,
 )
-from agora.verification.ports import DocumentLookup, VerificationRepository
+from agora.verification.ports import (
+  DocumentLookup,
+  ExtractionCache,
+  VerificationRepository,
+)
 from agora.verification.prompts import (
   EXTRACTION_PURPOSE,
   FACT_CHECKER_AGENT_ID,
   VERIFICATION_PURPOSE,
 )
 from agora.verification.report import round_report
-from agora.verification.service import FactChecker
+from agora.verification.service import FactChecker, RoundDiagnostics
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +148,10 @@ class RoundFactCheckStage:
     extraction_max_tokens: int = 1500,
     verification_max_tokens: int = 2000,
     reasoning_effort: ReasoningEffort | None = None,
+    extraction_model: str | None = None,
+    extraction_cache: ExtractionCache | None = None,
+    retrieval_cache: RetrievalCache | None = None,
+    trace: TraceRecorder | None = None,
   ) -> None:
     self._llm = llm
     self._repo = verifications
@@ -146,6 +165,10 @@ class RoundFactCheckStage:
     self._extraction_tokens = extraction_max_tokens
     self._verification_tokens = verification_max_tokens
     self._reasoning_effort = reasoning_effort
+    self._extraction_model = extraction_model
+    self._extraction_cache = extraction_cache
+    self._retrieval_cache = retrieval_cache
+    self._trace = trace
     self._pausing = False
 
   def cancel_as_pause(self) -> None:
@@ -299,6 +322,8 @@ class RoundFactCheckStage:
     # Stored before any call, so the settled row is always this attempt's.
     await self._repo.upsert_round(started)
     await self._repo.save_attempt(record)
+    checker: FactChecker | None = None
+    clock = time.perf_counter()
 
     async def settle(
       status: RoundVerificationStatus,
@@ -306,8 +331,13 @@ class RoundFactCheckStage:
       error: str | None = None,
       force: bool = False,
     ) -> dict[str, Any]:
-      await self._settle_stored(
+      settled = await self._settle_stored(
         started, record, status, cost_before, error=error, force=force
+      )
+      await self._diagnose(
+        settled,
+        RoundDiagnostics() if checker is None else checker.last_diagnostics,
+        latency_ms=(time.perf_counter() - clock) * 1000,
       )
       return await self._publish(debate.id, round_number)
 
@@ -322,6 +352,9 @@ class RoundFactCheckStage:
         extraction_max_tokens=self._extraction_tokens,
         verification_max_tokens=self._verification_tokens,
         reasoning_effort=self._reasoning_effort,
+        extraction_model=self._extraction_model,
+        extraction_cache=self._extraction_cache,
+        retrieval_cache=self._retrieval_cache,
       )
       await asyncio.wait_for(
         checker.verify_round(
@@ -388,11 +421,11 @@ class RoundFactCheckStage:
     *,
     error: str | None = None,
     force: bool = False,
-  ) -> None:
+  ) -> VerificationAttempt:
     """Store the final status (with the round's cost) over whatever the
-    service left, and the attempt's history row with its own cost.
-    Without `force`, the stored status is kept; with it, a row the service
-    left `pending` becomes `status`."""
+    service left, and the attempt's history row with its own cost (also
+    returned). Without `force`, the stored status is kept; with it, a row
+    the service left `pending` becomes `status`."""
     stored = await self._repo.get_round(started.debate_id, started.round_number)
     current = stored or started
     if force and current.status is RoundVerificationStatus.PENDING:
@@ -405,16 +438,55 @@ class RoundFactCheckStage:
       )
     cost = await self._round_cost(started.debate_id, started.round_number)
     await self._repo.upsert_round(current.model_copy(update={'cost_eur': cost}))
-    await self._repo.save_attempt(
-      record.model_copy(
-        update={
-          'status': current.status,
-          'error': current.error,
-          'cost_eur': cost - cost_before,
-          'completed_at': current.completed_at or utc_now(),
-        }
-      )
+    settled = record.model_copy(
+      update={
+        'status': current.status,
+        'error': current.error,
+        'cost_eur': cost - cost_before,
+        'completed_at': current.completed_at or utc_now(),
+      }
     )
+    await self._repo.save_attempt(settled)
+    return settled
+
+  async def _diagnose(
+    self,
+    attempt: VerificationAttempt,
+    diagnostics: RoundDiagnostics,
+    *,
+    latency_ms: float,
+  ) -> None:
+    """`verification.round` log and `verification` trace of an attempt;
+    diagnostics never fail the stage."""
+    try:
+      payload = verification_payload(
+        attempt, diagnostics, latency_ms=latency_ms
+      )
+    except Exception as error:
+      logger.warning(
+        'Round verification diagnostics unavailable (%s)',
+        type(error).__name__,
+      )
+      return
+    with bind_log_context(round_id=attempt.round_number):
+      logger.info(
+        'Round verification %s: %d claims',
+        payload['status'],
+        payload['claims_extracted'],
+        extra={
+          'event': 'verification.round',
+          'debate_id': attempt.debate_id,
+          **payload,
+        },
+      )
+    if self._trace is not None:
+      await self._trace.record(
+        attempt.debate_id,
+        'verification',
+        round_number=attempt.round_number,
+        agent_id=FACT_CHECKER_AGENT_ID,
+        payload=payload,
+      )
 
   async def _round_cost(self, debate_id: str, round_number: int) -> Decimal:
     """Sum of the ledger rows of this round's fact-checker calls."""
@@ -444,3 +516,32 @@ class RoundFactCheckStage:
     payload = round_report(verification, claims, attempts)
     await self._sink.publish('round.verified', debate_id, payload)
     return payload
+
+
+DIAGNOSTIC_EVIDENCE_IDS = 20
+
+
+def verification_payload(
+  attempt: VerificationAttempt,
+  diagnostics: RoundDiagnostics,
+  *,
+  latency_ms: float,
+) -> dict[str, Any]:
+  """Compact diagnostics of one attempt (its cost is the attempt's
+  share of the ledger): counts and ids, never text."""
+  return {
+    'attempt': attempt.attempt,
+    'status': attempt.status.value,
+    'error': attempt.error,
+    'claims_extracted': diagnostics.claims_extracted,
+    'claims_verifiable': diagnostics.claims_verifiable,
+    'claims_verified': diagnostics.claims_verified,
+    'verdicts': dict(sorted(diagnostics.verdicts.items())),
+    'evidence_ids': diagnostics.evidence_chunk_ids[:DIAGNOSTIC_EVIDENCE_IDS],
+    'verification_cache_hits': diagnostics.verification_cache_hits,
+    'extraction_cache_hit': diagnostics.extraction_cache_hit,
+    'llm_calls': len(diagnostics.llm_call_ids),
+    'llm_call_ids': list(diagnostics.llm_call_ids),
+    'latency_ms': round(latency_ms, 1),
+    'cost_eur': None if attempt.cost_eur is None else str(attempt.cost_eur),
+  }

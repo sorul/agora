@@ -33,7 +33,15 @@ def litellm_client(settings: Settings) -> Iterator[TestClient]:
 def create(client: TestClient, **config: Any) -> Any:
   return client.post(
     '/api/debates',
-    json={'question': 'Tema', 'party_ids': PARTY_IDS[:2], 'config': config},
+    json={
+      'question': 'Tema',
+      'party_ids': PARTY_IDS[:2],
+      'config': {
+        'grounding_mode': 'simulation',
+        'pause_after_each_intervention': False,
+        **config,
+      },
+    },
   )
 
 

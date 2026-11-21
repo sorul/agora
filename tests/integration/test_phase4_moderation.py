@@ -276,7 +276,7 @@ def test_documentary_debate_runs_every_round_with_verification(
 def test_pause_mid_turn_then_resume_finishes_without_regenerating(
   client: TestClient, llm: ScenarioLLM
 ) -> None:
-  debate_id = documentary(client, rounds=1)
+  debate_id = documentary(client, parallel_openings=False, rounds=1)
   llm.hold_turns.set()
 
   with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
@@ -436,7 +436,9 @@ def test_directed_question_makes_the_addressed_party_speak_next(
 def test_topic_change_moves_the_retrieval_query_to_the_new_topic(
   client: TestClient, llm: ScenarioLLM
 ) -> None:
-  debate_id = documentary(client, rounds=1, fact_check_enabled=False)
+  debate_id = documentary(
+    client, parallel_openings=False, rounds=1, fact_check_enabled=False
+  )
   llm.hold_turns.set()
 
   with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:

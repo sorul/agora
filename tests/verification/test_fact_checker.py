@@ -1,5 +1,6 @@
 """Behavior of the evidence-based fact checker with scripted LLM replies."""
 
+import logging
 from decimal import Decimal
 
 import pytest
@@ -19,6 +20,7 @@ from agora.debate.models import InterventionKind
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.llm.fake import FakeLLM
 from agora.llm.ports import LLMRequest
+from agora.observability.llm import LLM_LOGGER_NAME
 from agora.verification.errors import VerificationFailedError
 from agora.verification.models import (
   ClaimKind,
@@ -426,6 +428,41 @@ async def test_repeated_claims_share_one_entry_and_the_cache(env: Env) -> None:
   assert cached.cache_key == first.claims[0].verdict.cache_key
 
 
+async def test_verification_cache_hits_are_logged(
+  env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+  env.corpus.add('doc-a', PASSAGE, party_id=None)
+  llm = FakeLLM(
+    [
+      extraction(claim('i1', UNEMPLOYMENT)),
+      verdicts(verdict('A1', 'supported', ('E1', 'supports'))),
+      extraction(claim('i2', UNEMPLOYMENT)),
+    ]
+  )
+  await run(env, llm, intervention('i1', 'pfn', UNEMPLOYMENT, sequence=1))
+  [later] = await env.store(
+    intervention('i2', 'ufs', UNEMPLOYMENT, sequence=2, round_number=2)
+  )
+
+  with caplog.at_level(logging.INFO, logger=LLM_LOGGER_NAME):
+    await env.checker(llm).verify_round(
+      debate_id=DEBATE,
+      round_number=2,
+      question='¿Cómo crear empleo?',
+      interventions=[later],
+      participants=PARTICIPANTS,
+    )
+
+  [hit] = [
+    r for r in caplog.records if getattr(r, 'event', '') == 'llm.cache.hit'
+  ]
+  assert vars(hit)['cache'] == 'verification'
+  assert vars(hit)['purpose'] == 'fact_check'
+  assert vars(hit)['agent_id'] == 'fact_checker'
+  assert vars(hit)['debate_id'] == DEBATE
+  assert vars(hit)['cache_hit'] is True
+
+
 async def test_cache_key_depends_on_model_and_evidence(env: Env) -> None:
   env.corpus.add('doc-a', PASSAGE, party_id=None)
   script = [
@@ -694,14 +731,21 @@ async def test_requests_are_attributed_for_metering(env: Env) -> None:
   )
 
   assert result.llm_calls == 2
+  # Each call carries a fresh 32-hex `llm_call_id` (the ledger call id).
+  call_ids = [r.metadata['llm_call_id'] for r in llm.requests]
+  assert all(len(c) == 32 and int(c, 16) >= 0 for c in call_ids)
+  assert len(set(call_ids)) == 2
   assert [r.metadata for r in llm.requests] == [
     {
       'debate_id': DEBATE,
       'agent_id': 'fact_checker',
       'purpose': purpose,
       'round_number': '1',
+      'llm_call_id': call_id,
     }
-    for purpose in ('claim_extraction', 'fact_check')
+    for purpose, call_id in zip(
+      ('claim_extraction', 'fact_check'), call_ids, strict=True
+    )
   ]
   assert all(r.model == 'fake/fact-check' for r in llm.requests)
 

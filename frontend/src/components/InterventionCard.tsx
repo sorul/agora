@@ -13,9 +13,13 @@ import {
   MARKER_LABELS,
 } from '../debate/labels.ts'
 import {
+  type AnswerRefView,
+  type ChallengeChipView,
   type CorrectionView,
+  type FlagView,
   type PassageState,
   findingAnchor,
+  interventionAnchor,
 } from '../debate/views.ts'
 import { partyColorVars } from '../ui/partyColor.ts'
 import { type MentionTarget, tokenizeContent } from '../ui/richText.ts'
@@ -49,11 +53,22 @@ interface InterventionCardProps {
   findingRefs?: Map<string, string>
   // Natural-language corrections; the content is never altered.
   corrections?: CorrectionView[]
+  // Direct challenges the turn raised (target party + kind).
+  challenges?: ChallengeChipView[]
+  // Parties whose challenges the turn answered.
+  answers?: AnswerRefView[]
+  // Repetition badges; the content is never altered.
+  flags?: FlagView[]
+  // Live turns: the hybrid coordinator's note, shown muted.
+  selectionNote?: string | null
 }
 
 const NO_TARGETS = new Map<string, MentionTarget>()
 const NO_REFS = new Map<string, string>()
 const NO_CORRECTIONS: CorrectionView[] = []
+const NO_CHALLENGES: ChallengeChipView[] = []
+const NO_ANSWERS: AnswerRefView[] = []
+const NO_FLAGS: FlagView[] = []
 
 // Mentions keep their `@HANDLE` text; labels keep their own text too.
 // Resolution markers become chips; the raw marker stays in `title`. Bare
@@ -151,6 +166,10 @@ export function InterventionCard({
   mentionTargets = NO_TARGETS,
   findingRefs = NO_REFS,
   corrections = NO_CORRECTIONS,
+  challenges = NO_CHALLENGES,
+  answers = NO_ANSWERS,
+  flags = NO_FLAGS,
+  selectionNote = null,
 }: InterventionCardProps) {
   return (
     <article
@@ -181,7 +200,29 @@ export function InterventionCard({
             {EVIDENCE_STATUS_LABELS[evidenceStatus]}
           </span>
         )}
+        {flags.map((f) => (
+          <span key={f.key} className="repetition-flag" title={f.title}>
+            {f.label}
+          </span>
+        ))}
       </header>
+      {answers.length > 0 && (
+        <p className="answers-ref">
+          {'Responde a '}
+          {answers.map((a, index) => (
+            <span key={a.party.acronym}>
+              {index > 0 && ', '}
+              <a
+                href={`#${interventionAnchor(a.sourceInterventionId)}`}
+                style={partyColorVars(a.party.color)}
+                title={a.party.name}
+              >
+                {`@${a.party.acronym}`}
+              </a>
+            </span>
+          ))}
+        </p>
+      )}
       <p className="content">{renderContent(content, mentionTargets, findingRefs)}</p>
       {corrections.length > 0 && (
         <ul className="corrections" aria-label="Rectificaciones">
@@ -193,6 +234,25 @@ export function InterventionCard({
               >
                 {`${CORRECTION_LABELS[c.kind]} ${c.ref}`}
               </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {challenges.length > 0 && (
+        <ul className="challenge-chips" aria-label="Interpelaciones">
+          {challenges.map((c) => (
+            <li
+              key={c.id}
+              className={`challenge-chip challenge-${c.kind}`}
+              title={c.pending ? 'Pendiente de respuesta' : undefined}
+            >
+              <span className="challenge-kind">{c.label}</span>
+              <PartyBadge
+                name={c.target.name}
+                acronym={c.target.acronym}
+                color={c.target.color}
+                show="handle"
+              />
             </li>
           ))}
         </ul>
@@ -214,6 +274,11 @@ export function InterventionCard({
           <span className="mentions">{`Se dirige a: ${mentions.join(', ')}`}</span>
         )}
         {streaming && <span className="streaming">Hablando…</span>}
+        {selectionNote && (
+          <span className="selection-note" title="Nota del coordinador">
+            {selectionNote}
+          </span>
+        )}
         {truncated && (
           <span className="truncated">
             Intervención recortada al límite de palabras

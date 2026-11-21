@@ -13,8 +13,9 @@ Outcomes:
   (`paused`, `awaiting_verification`, `interrupted`, a leftover
   `pausing`): its still-open round is closed as `cancelled` and the
   status becomes `stopped` with reason `moderator_stop`; no task runs.
-- cancelled (`stop` or `shutdown`): the live intervention is announced as
-  `intervention.cancelled` and its partial text is discarded, the open
+- cancelled (`stop` or `shutdown`): every live intervention (several
+  during parallel openings) is announced as `intervention.cancelled`
+  and its partial text is discarded, the open
   round is closed as `cancelled`, and the status becomes `stopped` with
   reason `moderator_stop` or `server_shutdown`.
 - moderator `pause` of a running debate: `pausing` (reason
@@ -24,6 +25,13 @@ Outcomes:
   `incomplete`), the open round stays `running` and the status becomes
   `paused` with reason `moderator_pause` (no `error` event). A round
   verification it cuts off becomes `paused` with error `moderator_pause`.
+- `AutoPause` (config `pause_after_each_intervention`): raised by the
+  graph when the next party speaker is about to be selected after a
+  stored party turn (one pause after a whole parallel openings batch).
+  Status `paused` with reason `auto_pause`, no `error` event; the open
+  round stays `running` and `resume` continues as after a moderator
+  pause. A resumed run starts with no turn pending, so it never pauses
+  before its own first turn; a round or the debate ending pauses nothing.
 - `BudgetExceededError`: status `paused` with reason `budget_exhausted` or
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
   The open round stays `running` until the moderator resumes or stops.
@@ -158,6 +166,7 @@ from agora.billing.metered import CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.budget import BudgetChange, below_committed_message
+from agora.debate.challenges import DROPPED_REASON, Challenge
 from agora.debate.commands import CommandRecord
 from agora.debate.errors import (
   DebateNotFoundError,
@@ -178,7 +187,13 @@ from agora.debate.questions import (
   QUESTION_UNANSWERABLE,
   DirectedQuestion,
 )
-from agora.llm.catalog import ModelProfile, intervention_max_tokens, profile_for
+from agora.knowledge.cache import RetrievalCache
+from agora.llm.catalog import (
+  ModelProfile,
+  intervention_max_tokens,
+  profile_for,
+  resolve_role_model,
+)
 from agora.llm.errors import (
   LLMAuthenticationError,
   LLMError,
@@ -187,6 +202,11 @@ from agora.llm.errors import (
 )
 from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
+from agora.observability import TraceRecorder, TraceStore, bind_log_context
+from agora.orchestration.challenges import (
+  publish_challenges,
+  trace_payload,
+)
 from agora.orchestration.directed_questions import (
   publish_question,
   question_feasible,
@@ -197,6 +217,7 @@ from agora.orchestration.fact_check import (
   VerificationAwaitingDecision,
 )
 from agora.orchestration.graph import (
+  AutoPause,
   DebateContext,
   LiveIntervention,
   announce_intervention,
@@ -205,13 +226,27 @@ from agora.orchestration.graph import (
   recursion_limit,
 )
 from agora.orchestration.grounding import RetrievalProvider
+from agora.orchestration.hybrid_coordinator import HybridCoordination
+from agora.orchestration.memory_keeper import MemoryKeeper, SummaryConfig
+from agora.orchestration.repetition import (
+  EmbeddingCache,
+  RepetitionConfig,
+  RepetitionDetection,
+  local_embedder,
+)
 from agora.orchestration.state import initial_state
 from agora.persistence.sqlite.budget_repository import SqliteBudgetRepository
+from agora.persistence.sqlite.challenge_repository import (
+  SqliteChallengeRepository,
+)
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
+)
+from agora.persistence.sqlite.memory_summary_repository import (
+  SqliteMemorySummaryRepository,
 )
 from agora.persistence.sqlite.moderator_command_repository import (
   SqliteModeratorCommandRepository,
@@ -220,10 +255,14 @@ from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.persistence.sqlite.question_repository import (
   SqliteDirectedQuestionRepository,
 )
+from agora.persistence.sqlite.repetition_flag_repository import (
+  SqliteRepetitionFlagRepository,
+)
 from agora.persistence.sqlite.retrieval_log_repository import (
   SqliteRetrievalLogRepository,
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
+from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from agora.persistence.sqlite.transaction import SqliteUnitOfWork, transaction
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
@@ -239,6 +278,12 @@ Action = Literal[
 ]
 AWAITING_REASON = 'verification_failed'
 PAUSE_REASON: Literal['moderator_pause'] = 'moderator_pause'
+AUTO_PAUSE_REASON = 'auto_pause'
+# Pauses the moderator asked for or the debate chose: no `error` event.
+QUIET_REASONS = frozenset({PAUSE_REASON, AUTO_PAUSE_REASON})
+AUTO_PAUSE_MESSAGE = (
+  'Pausa automática tras la intervención. Pulsa Reanudar para continuar.'
+)
 MESSAGE_REASON: Literal['moderator_message'] = 'moderator_message'
 # Statuses that accept moderator messages and topic changes.
 MODERATABLE: frozenset[DebateStatus] = frozenset(
@@ -318,6 +363,7 @@ class DebateRunner:
     checkpointer: BaseCheckpointSaver[Any],
     connect: Connect | None = None,
     retrieval_provider: RetrievalProvider | None = None,
+    open_trace: Callable[[], Awaitable[TraceStore]] | None = None,
   ) -> None:
     self._settings = settings
     self._inner = inner_llm
@@ -325,6 +371,11 @@ class DebateRunner:
     self._checkpointer = checkpointer
     self._connect = connect or (lambda: open_database(settings.database_path))
     self._retrieval = retrieval_provider
+    # Each run's diagnostic trace writes on a connection of its own,
+    # opened on its first event (see `persistence.sqlite.trace_repository`).
+    self._open_trace = open_trace or (
+      lambda: SqliteTraceRepository.open(self._connect)
+    )
     self._runs: dict[str, _Run] = {}
 
   @property
@@ -344,11 +395,19 @@ class DebateRunner:
     return debate_id in self._runs
 
   def live(self, debate_id: str) -> LiveIntervention | None:
-    """The intervention being streamed right now, if any."""
+    """The intervention being streamed right now (the first by sequence
+    during parallel openings), if any."""
     run = self._runs.get(debate_id)
     if run is None or run.context is None:
       return None
     return run.context.live
+
+  def lives(self, debate_id: str) -> list[LiveIntervention]:
+    """Every intervention being streamed right now, by sequence."""
+    run = self._runs.get(debate_id)
+    if run is None or run.context is None:
+      return []
+    return sorted(run.context.lives.values(), key=lambda live: live.sequence)
 
   async def start(self, debate_id: str) -> None:
     """Start the debate in the background.
@@ -630,6 +689,7 @@ class DebateRunner:
       repo = SqliteDirectedQuestionRepository(conn)
       target = _directed_to(entry)
       question: DirectedQuestion | None = None
+      dropped: list[Challenge] = []
       async with transaction(conn):
         # Under the write lock: neither a terminal status (which settles
         # the pending questions), nor a turn, round end or other question
@@ -675,14 +735,42 @@ class DebateRunner:
               created_at=intervention.created_at,
             )
           )
+        if entry.kind is InterventionKind.TOPIC_CHANGE:
+          # Kept simple: every pending challenge belongs to the old topic.
+          dropped = await SqliteChallengeRepository(conn).drop_pending(
+            debate_id,
+            reason=DROPPED_REASON,
+            round_number=intervention.round_number or None,
+          )
         if command is not None:
           await SqliteModeratorCommandRepository(conn).save(_settled(command))
       await publish_intervention(self._sink, debates, intervention)
       if question is not None:
         await publish_question(self._sink, question)
+      if dropped:
+        await self._announce_dropped(intervention, dropped)
     finally:
       await conn.close()
     return intervention
+
+  async def _announce_dropped(
+    self, topic_change: Intervention, dropped: list[Challenge]
+  ) -> None:
+    """Publish and trace the challenges a topic change dropped."""
+    await publish_challenges(self._sink, 'challenge.resolved', dropped)
+    recorder = TraceRecorder(self._open_trace)
+    try:
+      for challenge in dropped:
+        await recorder.record(
+          topic_change.debate_id,
+          'challenge',
+          round_number=challenge.resolved_round,
+          intervention_id=topic_change.id,
+          agent_id=challenge.source_agent_id,
+          payload=trace_payload('dropped', challenge),
+        )
+    finally:
+      await recorder.close()
 
   async def _read(self, debate_id: str) -> Debate | None:
     conn = await self._connect()
@@ -880,7 +968,10 @@ class DebateRunner:
     participants = await SqlitePersonaRepository(conn).list_participants_for(
       debate.party_ids
     )
-    costs = SqliteCostRepository(conn)
+    # Ledger writes and a parallel openings batch's persistence share it
+    # (see `DebateContext.write_lock`).
+    write_lock = asyncio.Lock()
+    costs = SqliteCostRepository(conn, lock=write_lock)
     budget = BudgetGuard(
       debate.config.max_cost_eur,
       spent=await costs.total_for_debate(debate_id),
@@ -915,13 +1006,44 @@ class DebateRunner:
     )
     documents = SqliteDocumentRepository(conn)
     profile = self._debate_profile(debate)
-    checker = profile_for(self._settings.fact_check_model or profile.id)
+    checker = resolve_role_model('fact_check', profile.id, self._settings)
+    extractor = resolve_role_model(
+      'claim_extraction', profile.id, self._settings
+    )
+    trace = TraceRecorder(self._open_trace)
+    # Per run: repeated queries reuse one embedding and search; the
+    # corpus version invalidates it.
+    retrieval_cache = RetrievalCache()
+    coordinator_model = resolve_role_model(
+      'coordinator', profile.id, self._settings
+    )
+    summary_model = resolve_role_model('summary', profile.id, self._settings)
+    verifications = SqliteVerificationRepository(conn)
+    challenges = SqliteChallengeRepository(conn)
+    transactions = SqliteUnitOfWork(conn)
+    memory = MemoryKeeper(
+      debate_id=debate.id,
+      initial_topic=debate.topic,
+      acronyms={p.party.id: p.party.acronym for p in participants},
+      repo=SqliteMemorySummaryRepository(conn),
+      transactions=transactions,
+      # The same metered client: summaries count towards the budget.
+      llm=llm,
+      config=SummaryConfig(
+        model=summary_model.id,
+        batch=self._settings.memory_summary_batch,
+        max_chars=self._settings.memory_summary_max_chars,
+        timeout_seconds=self._settings.memory_summary_timeout_seconds,
+      ),
+      verifications=verifications,
+      challenges=challenges,
+    )
     return DebateContext(
       debate=debate,
       participants=participants,
       debates=debates,
       rounds=SqliteRoundRepository(conn),
-      transactions=SqliteUnitOfWork(conn),
+      transactions=transactions,
       llm=llm,
       sink=self._sink,
       default_model=profile.id,
@@ -930,25 +1052,67 @@ class DebateRunner:
       model_profile=profile,
       retrieval=self._retrieval,
       retrieval_logs=SqliteRetrievalLogRepository(conn),
+      retrieval_cache=retrieval_cache,
       documents=documents,
       # The same metered client: verification calls count towards the
       # budget and are recorded in the ledger like interventions.
       questions=SqliteDirectedQuestionRepository(conn),
+      challenges=challenges,
+      memory=memory,
+      challenge_expiry_rounds=self._settings.challenge_expiry_rounds,
+      max_pair_exchanges=self._settings.max_pair_exchanges,
+      hybrid=HybridCoordination(
+        model=coordinator_model.id,
+        timeout_seconds=self._settings.coordinator_timeout_seconds,
+        max_calls_per_round=self._settings.coordinator_max_calls_per_round,
+        enabled=self._settings.hybrid_coordination_enabled,
+      ),
       fact_check=RoundFactCheckStage(
         llm=llm,
-        verifications=SqliteVerificationRepository(conn),
+        verifications=verifications,
         documents=documents,
         costs=costs,
         sink=self._sink,
         retrieval=self._retrieval,
         model=checker.id,
         timeout_seconds=self._settings.fact_check_timeout_seconds,
-        extraction_max_tokens=checker.fact_check_extraction_tokens,
+        extraction_max_tokens=extractor.fact_check_extraction_tokens,
         verification_max_tokens=checker.fact_check_verification_tokens,
         reasoning_effort=checker.reasoning_effort,
+        extraction_model=extractor.id,
+        extraction_cache=verifications,
+        retrieval_cache=retrieval_cache,
+        trace=trace,
       ),
       status=debate.status,
       budget=budget,
+      trace=trace,
+      max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
+      write_lock=write_lock,
+      repetition=self._repetition(conn, debate),
+    )
+
+  def _repetition(
+    self, conn: aiosqlite.Connection, debate: Debate
+  ) -> RepetitionDetection | None:
+    """The run's repetition detection, or `None` when disabled. Only a
+    documentary debate embeds (its knowledge runtime is already in use);
+    a simulation debate keeps to the lexical signals, so a check never
+    loads an embedding model by itself."""
+    settings = self._settings
+    if not settings.repetition_detection_enabled:
+      return None
+    embed = None
+    documentary = debate.config.grounding_mode == 'documentary'
+    if documentary and self._retrieval is not None:
+      embed = local_embedder(self._retrieval)
+    return RepetitionDetection(
+      flags=SqliteRepetitionFlagRepository(conn),
+      config=RepetitionConfig(
+        similarity_threshold=settings.repetition_similarity_threshold,
+        ngram_threshold=settings.repetition_ngram_threshold,
+      ),
+      cache=EmbeddingCache(embed),
     )
 
   def _debate_profile(self, debate: Debate) -> ModelProfile:
@@ -987,6 +1151,17 @@ class DebateRunner:
       raise DebateBudgetExhaustedError(debate.id, remaining)
 
   async def _run(
+    self,
+    run: _Run,
+    ctx: DebateContext,
+    conn: aiosqlite.Connection,
+    action: Action,
+    round_number: int,
+  ) -> None:
+    with bind_log_context(debate_id=ctx.debate_id):
+      await self._run_bound(run, ctx, conn, action, round_number)
+
+  async def _run_bound(
     self,
     run: _Run,
     ctx: DebateContext,
@@ -1037,8 +1212,23 @@ class DebateRunner:
         close_round=False,
         details={'round_number': signal.round_number, 'error': signal.error},
       )
+    except AutoPause:
+      run.settled = True
+      await self._settle(
+        ctx,
+        conn,
+        status=DebateStatus.PAUSED,
+        reason=AUTO_PAUSE_REASON,
+        message=AUTO_PAUSE_MESSAGE,
+        close_round=False,
+      )
     except BudgetExceededError as error:
       run.settled = True
+      logger.warning(
+        'Debate paused by its budget',
+        extra={'event': 'debate.budget_paused', 'reason': error.reason},
+      )
+      await ctx.record_trace('budget_paused', payload={'reason': error.reason})
       await self._settle(
         ctx,
         conn,
@@ -1049,16 +1239,43 @@ class DebateRunner:
       )
     except LLMError as error:
       run.settled = True
+      reason = _llm_reason(error)
+      logger.warning(
+        'Debate failed: LLM error',
+        extra={
+          'event': 'debate.failed',
+          'reason': reason,
+          'error_type': type(error).__name__,
+        },
+      )
+      await ctx.record_trace(
+        'execution_failed',
+        payload={'reason': reason, 'error_type': type(error).__name__},
+      )
       await self._settle(
         ctx,
         conn,
         status=DebateStatus.FAILED,
-        reason=_llm_reason(error),
+        reason=reason,
         message='El proveedor del modelo de lenguaje ha fallado.',
       )
     except Exception as error:
       logger.error(
-        'Debate %s failed with %s', ctx.debate_id, type(error).__name__
+        'Debate %s failed with %s',
+        ctx.debate_id,
+        type(error).__name__,
+        extra={
+          'event': 'debate.failed',
+          'reason': 'internal_error',
+          'error_type': type(error).__name__,
+        },
+      )
+      await ctx.record_trace(
+        'execution_failed',
+        payload={
+          'reason': 'internal_error',
+          'error_type': type(error).__name__,
+        },
       )
       run.settled = True
       await self._settle(
@@ -1070,6 +1287,8 @@ class DebateRunner:
       )
     finally:
       self._runs.pop(ctx.debate_id, None)
+      if ctx.trace is not None:
+        await ctx.trace.close()
       await conn.close()
 
   async def _body(
@@ -1175,8 +1394,7 @@ class DebateRunner:
             'message': PAUSING_MESSAGE,
           },
         )
-      live, ctx.live = ctx.live, None
-      if live is not None:
+      for live in ctx.take_lives():
         await self._close_live(ctx, live, reason)
       if close_round and ctx.open_round is not None:
         await ctx.rounds.complete_round(
@@ -1193,7 +1411,7 @@ class DebateRunner:
         )
         ctx.open_round = None
       await ctx.set_status(status, reason=reason, message=message)
-      if status is not DebateStatus.STOPPED and reason != PAUSE_REASON:
+      if status is not DebateStatus.STOPPED and reason not in QUIET_REASONS:
         await self._sink.publish(
           'error',
           ctx.debate_id,
@@ -1213,8 +1431,7 @@ class DebateRunner:
     and the open round stay as they are. Never raises."""
     try:
       await conn.rollback()
-      live, ctx.live = ctx.live, None
-      if live is not None:
+      for live in ctx.take_lives():
         await self._close_live(ctx, live, MESSAGE_REASON)
     except Exception as error:
       logger.error(

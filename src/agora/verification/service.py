@@ -29,6 +29,16 @@ Pipeline (`FactChecker.verify_round`):
    `multiple_versions` (both: uncertainty at least `medium`). Dates alone
    never decide a verdict and an older version is never deemed false.
 
+The extraction reply is cached (`ExtractionCache`, keyed by a hash of
+the exact prompt, the extraction model and `PROMPT_VERSION`): a retried
+or resumed attempt over unchanged interventions parses the stored reply
+instead of calling the extractor again; any change of an intervention's
+id or text, the question, the parties, the limits, the model or the
+prompt version changes the key. Retrieval can go through the run's
+`RetrievalCache` (identical passages). Each run's counters (claims,
+verdict categories, cache hits, call ids, failures) are kept in
+`FactChecker.last_diagnostics` for the `verification.round` log.
+
 A claim the verifier left out keeps no verdict; when the verifier
 returned none of the requested verdicts the round fails. Invalid JSON,
 schema violations and LLM errors record the round as `failed` and raise
@@ -54,13 +64,15 @@ import hashlib
 import json
 import logging
 import re
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel
 
 from agora.billing.budget import BudgetExceededError
 from agora.debate.models import Intervention
+from agora.knowledge.cache import RetrievalCache
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.knowledge.metadata import source_context
 from agora.knowledge.models import (
@@ -77,6 +89,7 @@ from agora.llm.ports import (
   LLMResponse,
   ReasoningEffort,
 )
+from agora.observability.llm import log_llm_cache_hit
 from agora.personas.models import Participant
 from agora.shared.types import utc_now
 from agora.verification.errors import VerificationFailedError
@@ -95,7 +108,11 @@ from agora.verification.models import (
   VerificationStatus,
   VerifiedClaim,
 )
-from agora.verification.ports import DocumentLookup, VerificationRepository
+from agora.verification.ports import (
+  DocumentLookup,
+  ExtractionCache,
+  VerificationRepository,
+)
 from agora.verification.prompts import (
   EXTRACTION_PURPOSE,
   FACT_CHECKER_AGENT_ID,
@@ -161,6 +178,32 @@ class RoundFactCheck:
   llm_calls: int = 0
 
 
+@dataclass
+class RoundDiagnostics:
+  """Counters of one `verify_round` run (no claim or passage text)."""
+
+  claims_extracted: int = 0
+  claims_verifiable: int = 0
+  claims_verified: int = 0
+  verdicts: dict[str, int] = field(default_factory=dict)
+  verification_cache_hits: int = 0
+  extraction_cache_hit: bool = False
+  evidence_chunk_ids: list[str] = field(default_factory=list)
+  llm_call_ids: list[str] = field(default_factory=list)
+  failure: str | None = None
+
+  def count(self, verdicts: Sequence[ClaimVerdict]) -> None:
+    self.claims_verified = len(verdicts)
+    self.verdicts = {}
+    chunks: dict[str, None] = {}
+    for verdict in verdicts:
+      status = verdict.status.value
+      self.verdicts[status] = self.verdicts.get(status, 0) + 1
+      for evidence in verdict.evidence:
+        chunks[evidence.chunk_id] = None
+    self.evidence_chunk_ids = list(chunks)
+
+
 @dataclass(frozen=True)
 class _Pending:
   """A verifiable claim with its evidence and cache key."""
@@ -206,6 +249,9 @@ class FactChecker:
     extraction_max_tokens: int = 1500,
     verification_max_tokens: int = 2000,
     reasoning_effort: ReasoningEffort | None = None,
+    extraction_model: str | None = None,
+    extraction_cache: ExtractionCache | None = None,
+    retrieval_cache: RetrievalCache | None = None,
   ) -> None:
     if web_search_enabled:
       raise ExternalSourceDisabledError(
@@ -227,10 +273,19 @@ class FactChecker:
     self._extraction_tokens = extraction_max_tokens
     self._verification_tokens = verification_max_tokens
     self._reasoning_effort = reasoning_effort
+    # `AGORA_CLAIM_EXTRACTION_MODEL`; the verifier model when unset.
+    self._extraction_model = extraction_model or model
+    self._extraction_cache = extraction_cache
+    self._retrieval_cache = retrieval_cache
+    self.last_diagnostics = RoundDiagnostics()
 
   @property
   def model(self) -> str:
     return self._model
+
+  @property
+  def extraction_model(self) -> str:
+    return self._extraction_model
 
   async def verify_round(
     self,
@@ -265,14 +320,18 @@ class FactChecker:
     )
     await self._repo.upsert_round(started)
     run = _Run(self, debate_id, round_number, question, participants)
+    self.last_diagnostics = run.diagnostics
     try:
       claims, verdicts = await run.execute(interventions)
     except BudgetExceededError:
+      run.diagnostics.failure = 'budget'
       await self._finish(started, RoundVerificationStatus.PAUSED, 'budget')
       raise
     except VerificationFailedError as error:
+      run.diagnostics.failure = str(error)
       await self._finish(started, RoundVerificationStatus.FAILED, str(error))
       raise
+    run.diagnostics.count(verdicts)
     verification = started.model_copy(
       update={
         'status': RoundVerificationStatus.COMPLETED,
@@ -325,6 +384,7 @@ class _Run:
     self._documents: dict[str, Document | None] = {}
     self._corpus: list[Document] | None = None
     self.llm_calls = 0
+    self.diagnostics = RoundDiagnostics()
 
   async def execute(
     self, interventions: Sequence[Intervention]
@@ -334,6 +394,7 @@ class _Run:
     if not spoken:
       return [], []
     claims = await self._extract(spoken)
+    self.diagnostics.claims_extracted = len(claims)
     verdicts: list[ClaimVerdict] = []
     pending: list[_Pending] = []
     for claim in claims:
@@ -342,6 +403,7 @@ class _Run:
           _deterministic(claim, VerificationStatus.NOT_VERIFIABLE)
         )
         continue
+      self.diagnostics.claims_verifiable += 1
       item = await self._prepare(claim)
       early = await self._early_verdict(item)
       if early is not None:
@@ -391,9 +453,12 @@ class _Run:
   async def _complete(
     self, messages: tuple[ChatMessage, ChatMessage], purpose: str, tokens: int
   ) -> LLMResponse:
+    # A fresh id the metered client adopts as the ledger `call_id`, so
+    # the round's diagnostics can name its calls.
+    call_id = uuid.uuid4().hex
     request = LLMRequest(
       messages=messages,
-      model=self._c._model,
+      model=self._model_for(purpose),
       max_tokens=tokens,
       temperature=0.0,
       reasoning_effort=self._c._reasoning_effort,
@@ -402,9 +467,11 @@ class _Run:
         'agent_id': FACT_CHECKER_AGENT_ID,
         'purpose': purpose,
         'round_number': str(self._round),
+        'llm_call_id': call_id,
       },
     )
     self.llm_calls += 1
+    self.diagnostics.llm_call_ids.append(call_id)
     try:
       response = await self._c._llm.complete(request)
     except BudgetExceededError:
@@ -432,13 +499,50 @@ class _Run:
       parties=list(self._acronyms.items()),
       max_claims_per_intervention=self._c._max_per_intervention,
     )
+    output = await self._extraction(messages)
+    return self._accept(output.claims, {i.id: i for i in spoken})
+
+  def _model_for(self, purpose: str) -> str:
+    if purpose == EXTRACTION_PURPOSE:
+      return self._c._extraction_model
+    return self._c._model
+
+  async def _extraction(
+    self, messages: tuple[ChatMessage, ChatMessage]
+  ) -> ExtractionOutput:
+    """The extractor's parsed reply, from the cache when this exact
+    prompt was already answered (same model and prompt version)."""
+    cache = self._c._extraction_cache
+    model = self._c._extraction_model
+    key = extraction_cache_key(messages, model)
+    if cache is not None:
+      stored = await cache.get_cached_extraction(key)
+      if stored is not None:
+        try:
+          output = ExtractionOutput.model_validate_json(stored)
+        except ValueError:
+          output = None  # unreadable entry: extract again
+        if output is not None:
+          self.diagnostics.extraction_cache_hit = True
+          log_llm_cache_hit(
+            'claim_extraction',
+            purpose=EXTRACTION_PURPOSE,
+            agent_id=FACT_CHECKER_AGENT_ID,
+            model=model,
+            debate_id=self._debate_id,
+          )
+          return output
     output = await self._complete_parsed(
       messages,
       EXTRACTION_PURPOSE,
       self._c._extraction_tokens,
       ExtractionOutput,
     )
-    return self._accept(output.claims, {i.id: i for i in spoken})
+    if cache is not None:
+      await cache.put_cached_extraction(
+        key, output.model_dump_json(), model=model
+      )
+    return output
 
   def _accept(
     self,
@@ -582,10 +686,16 @@ class _Run:
     query: str,
     filters: RetrievalFilters | None,
   ) -> list[RetrievedPassage]:
+    cache = self._c._retrieval_cache
     try:
-      report = await service.search(
-        query, filters=filters, limit=self._c._max_passages
-      )
+      if cache is None:
+        report = await service.search(
+          query, filters=filters, limit=self._c._max_passages
+        )
+      else:
+        report = await cache.search(
+          service, query, filters=filters, limit=self._c._max_passages
+        )
     except Exception as error:
       logger.warning(
         'Debate %s: fact-check search failed (%s); no evidence',
@@ -643,6 +753,16 @@ class _Run:
     cached = await self._c._repo.get_cached(item.cache_key)
     if cached is None:
       return None
+    # A cache hit bypasses the metered client: log it so cache
+    # statistics exist next to the `llm.call.*` events.
+    self.diagnostics.verification_cache_hits += 1
+    log_llm_cache_hit(
+      'verification',
+      purpose=VERIFICATION_PURPOSE,
+      agent_id=FACT_CHECKER_AGENT_ID,
+      model=cached.model,
+      debate_id=self._debate_id,
+    )
     markers = {p.passage.chunk.chunk_id: p.marker for p in item.passages}
     evidence = tuple(
       e.model_copy(update={'marker': markers[e.chunk_id]})
@@ -724,6 +844,21 @@ class _Run:
             )
           )
     return verdicts
+
+
+def extraction_cache_key(messages: Sequence[ChatMessage], model: str) -> str:
+  """Hash of the exact extraction prompt (intervention ids and texts,
+  question, parties, limits), the model and `PROMPT_VERSION`."""
+  payload = json.dumps(
+    [
+      'claim-extraction',
+      PROMPT_VERSION,
+      model,
+      [[m.role, m.content] for m in messages],
+    ],
+    ensure_ascii=False,
+  )
+  return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _truncated(response: LLMResponse) -> bool:

@@ -22,6 +22,7 @@ from agora.billing.models import (
   format_eur,
 )
 from agora.debate.budget import BudgetChange
+from agora.debate.challenges import Challenge
 from agora.debate.models import (
   GROUNDING_MODES,
   Debate,
@@ -30,6 +31,7 @@ from agora.debate.models import (
   Round,
 )
 from agora.debate.questions import DirectedQuestion
+from agora.debate.repetition import RepetitionFlag
 from agora.knowledge.ingestion import IngestionAction
 from agora.knowledge.metadata import source_versions
 from agora.knowledge.models import (
@@ -38,6 +40,7 @@ from agora.knowledge.models import (
   Document,
   DocumentStatus,
 )
+from agora.observability.trace import TraceEvent
 from agora.personas.models import Participant
 from agora.verification.models import (
   InterventionCorrection,
@@ -108,6 +111,10 @@ class DebateConfigOut(_Out):
   memory_recent_interventions: int
   fact_check_enabled: bool = True
   model: str | None = None
+  # Phase 5 (additive): round-1 openings stream at once.
+  parallel_openings: bool = True
+  # Additive: pause after every party intervention.
+  pause_after_each_intervention: bool = False
 
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
@@ -121,6 +128,8 @@ class DebateConfigOut(_Out):
       grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
       model=config.model,
+      parallel_openings=config.parallel_openings,
+      pause_after_each_intervention=config.pause_after_each_intervention,
     )
 
 
@@ -161,6 +170,8 @@ class DebateConfigIn(BaseModel):
   memory_recent_interventions: int | None = None
   fact_check_enabled: bool | None = None
   model: str | None = None
+  parallel_openings: bool | None = None
+  pause_after_each_intervention: bool | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -321,18 +332,47 @@ class InterventionOut(_Out):
   message_kind: str | None = None
   refers_to_intervention_id: str | None = None
   corrections: list[InterventionCorrectionOut] = Field(default_factory=list)
+  repetition_flags: list['RepetitionFlagOut'] = Field(default_factory=list)
 
   @classmethod
   def of(
     cls,
     intervention: Intervention,
     corrections: Iterable[InterventionCorrection] = (),
+    flags: Iterable[RepetitionFlag] = (),
   ) -> 'InterventionOut':
     return cls.model_validate(
       {
         **intervention.model_dump(mode='json'),
         'corrections': [InterventionCorrectionOut.of(c) for c in corrections],
+        'repetition_flags': [RepetitionFlagOut.of(f) for f in flags],
       }
+    )
+
+
+class RepetitionFlagOut(_Out):
+  """A repetition flag of a party turn (see `agora.debate.repetition`):
+  same fields as the `intervention.flagged` event payload. Diagnostic
+  only: the turn's text never changes."""
+
+  id: int | None
+  kind: Literal[
+    'exact', 'near_duplicate', 'circular_exchange', 'repeated_challenge'
+  ]
+  speaker_id: str
+  compared_intervention_id: str | None
+  counterpart_id: str | None
+  challenge_id: int | None
+  after_topic_change: bool
+  ngram_score: float | None
+  embedding_score: float | None
+  reason: str
+  created_at: datetime
+
+  @classmethod
+  def of(cls, flag: RepetitionFlag) -> 'RepetitionFlagOut':
+    return cls.model_validate(
+      flag.model_dump(exclude={'debate_id', 'intervention_id'})
     )
 
 
@@ -557,6 +597,48 @@ class DirectedQuestionOut(_Out):
     )
 
 
+class ChallengeOut(_Out):
+  """One direct challenge between parties (see
+  `agora.debate.challenges`). Same fields as the `challenge.created` /
+  `challenge.resolved` event payloads."""
+
+  id: int
+  debate_id: str
+  source_intervention_id: str
+  source_agent_id: str
+  target_agent_id: str
+  target_intervention_id: str | None
+  kind: Literal['challenge', 'question', 'clarification', 'reply_request']
+  status: Literal['pending', 'answered', 'expired', 'dropped']
+  round_number: int
+  resolved_by_intervention_id: str | None
+  resolved_round: int | None
+  reason: str | None
+  created_at: datetime
+  resolved_at: datetime | None
+
+  @classmethod
+  def of(cls, challenge: Challenge) -> 'ChallengeOut':
+    if challenge.id is None:
+      raise ValueError('a stored challenge has an id')
+    return cls(
+      id=challenge.id,
+      debate_id=challenge.debate_id,
+      source_intervention_id=challenge.source_intervention_id,
+      source_agent_id=challenge.source_agent_id,
+      target_agent_id=challenge.target_agent_id,
+      target_intervention_id=challenge.target_intervention_id,
+      kind=challenge.kind,
+      status=challenge.status.value,
+      round_number=challenge.round_number,
+      resolved_by_intervention_id=challenge.resolved_by_intervention_id,
+      resolved_round=challenge.resolved_round,
+      reason=challenge.reason,
+      created_at=challenge.created_at,
+      resolved_at=challenge.resolved_at,
+    )
+
+
 class DebateDetailOut(_Out):
   """`verifications` lists one entry per fact-checked round (empty for
   debates from before Phase 3 or not started yet). `interventions` holds
@@ -711,3 +793,195 @@ class ChunkOut(_Out):
       section=chunk.section,
       text=chunk.text,
     )
+
+
+# Longest `reason` / `detail` / `note` a diagnostics entry carries.
+_DIAGNOSTIC_TEXT_CHARS = 200
+
+
+def _text(payload: Any, key: str) -> str | None:
+  value = payload.get(key)
+  if not isinstance(value, str) or not value:
+    return None
+  return value[:_DIAGNOSTIC_TEXT_CHARS]
+
+
+def _strings(value: Any) -> list[str]:
+  if not isinstance(value, list):
+    return []
+  return [v for v in value if isinstance(v, str)]
+
+
+class AgentUsageOut(_Out):
+  """LLM usage of one agent and purpose (see `UsageStats`); `cost_eur`
+  is a decimal string, as in `costs`."""
+
+  agent_id: str
+  purpose: str
+  system_agent: bool
+  calls: int
+  incomplete_calls: int
+  prompt_tokens: int
+  completion_tokens: int
+  cost_eur: str
+  avg_latency_ms: float | None
+
+
+class PurposeUsageOut(_Out):
+  """LLM usage of one purpose over every agent (`total`: every purpose)."""
+
+  purpose: str
+  calls: int
+  prompt_tokens: int
+  completion_tokens: int
+  cost_eur: str
+
+
+class CacheCountersOut(_Out):
+  retrieval_searches: int
+  retrieval_cache_hits: int
+  verification_attempts: int
+  verification_cache_hits: int
+  extraction_cache_hits: int
+
+
+class CoordinatorDecisionOut(_Out):
+  """One coordinator turn decision from the trace: the selected party,
+  the reason and rule, eligible and deferred candidates, ambiguity
+  signals, whether the coordinator model was called / used and why its
+  choice was not used (`fallback_reason`), and the published
+  `selection_note`. Never prompts or model output."""
+
+  id: int
+  ts: datetime
+  round_number: int | None
+  sequence: int | None
+  selected: str | None
+  reason: str | None
+  rule: str | None
+  eligible: list[str]
+  deferred: list[str]
+  ambiguity_signals: list[str]
+  llm_called: bool
+  llm_used: bool
+  fallback_reason: str | None
+  note: str | None
+
+  @classmethod
+  def of(cls, event: TraceEvent) -> 'CoordinatorDecisionOut':
+    payload = event.payload
+    ambiguity = payload.get('ambiguity')
+    sequence = payload.get('sequence')
+    return cls(
+      id=event.id or 0,
+      ts=event.ts,
+      round_number=event.round_number,
+      sequence=sequence if type(sequence) is int else None,
+      selected=event.agent_id,
+      reason=_text(payload, 'reason'),
+      rule=_text(payload, 'rule'),
+      eligible=_strings(payload.get('eligible')),
+      deferred=_strings(payload.get('deferred')),
+      ambiguity_signals=_strings(ambiguity.get('signals'))
+      if isinstance(ambiguity, dict)
+      else [],
+      llm_called=payload.get('llm_called') is True,
+      llm_used=payload.get('llm_used') is True,
+      fallback_reason=_text(payload, 'fallback_reason'),
+      note=_text(payload, 'note'),
+    )
+
+
+DiagnosticWarningKind = Literal[
+  'repetition',
+  'challenge_expired',
+  'challenge_dropped',
+  'challenge_invalid_target',
+  'coordinator_fallback',
+  'budget_paused',
+  'execution_failed',
+  'openings_fallback',
+  'memory_rejected',
+  'verification_failed',
+  'other',
+]
+
+
+class DiagnosticWarningOut(_Out):
+  """One trace event worth the moderator's attention (see
+  `SqliteTraceRepository.list_warnings`). `reason` is a machine reason
+  or a short deterministic explanation; `detail` a sub-kind (repetition
+  or challenge kind, error type). Never transcript or prompt text."""
+
+  id: int
+  ts: datetime
+  kind: DiagnosticWarningKind
+  round_number: int | None
+  intervention_id: str | None
+  agent_id: str | None
+  reason: str | None
+  detail: str | None
+
+  @classmethod
+  def of(cls, event: TraceEvent) -> 'DiagnosticWarningOut':
+    payload = event.payload
+    kind, reason, detail = _warning(event.kind, payload)
+    return cls(
+      id=event.id or 0,
+      ts=event.ts,
+      kind=kind,
+      round_number=event.round_number,
+      intervention_id=event.intervention_id,
+      agent_id=event.agent_id,
+      reason=reason,
+      detail=detail,
+    )
+
+
+def _warning(
+  kind: str, payload: Any
+) -> tuple[DiagnosticWarningKind, str | None, str | None]:
+  reason = _text(payload, 'reason')
+  if kind == 'repetition':
+    return 'repetition', reason, _text(payload, 'kind')
+  if kind == 'challenge':
+    event = payload.get('event')
+    detail = _text(payload, 'kind') or _text(payload, 'acronym')
+    if event == 'expired':
+      return 'challenge_expired', reason, detail
+    if event == 'dropped':
+      return 'challenge_dropped', reason, detail
+    return 'challenge_invalid_target', reason, detail
+  if kind == 'speaker_selected':
+    return 'coordinator_fallback', _text(payload, 'fallback_reason'), None
+  if kind == 'budget_paused':
+    return 'budget_paused', reason, None
+  if kind == 'execution_failed':
+    return (
+      'execution_failed',
+      reason or _text(payload, 'stage'),
+      _text(payload, 'error_type'),
+    )
+  if kind == 'openings_batch':
+    return 'openings_fallback', reason, None
+  if kind == 'memory_updated':
+    return 'memory_rejected', reason, None
+  if kind == 'verification':
+    return 'verification_failed', _text(payload, 'error'), None
+  return 'other', reason, None
+
+
+class DebateDiagnosticsOut(_Out):
+  """Moderator diagnostics of one debate (`GET …/diagnostics`): LLM
+  usage per agent and purpose, totals per purpose and overall, cache
+  counters, and the latest `limit` coordinator decisions and warnings
+  (oldest first)."""
+
+  debate_id: str
+  usage: list[AgentUsageOut]
+  by_purpose: list[PurposeUsageOut]
+  total: PurposeUsageOut
+  caches: CacheCountersOut
+  decisions: list[CoordinatorDecisionOut]
+  warnings: list[DiagnosticWarningOut]
+  limit: int

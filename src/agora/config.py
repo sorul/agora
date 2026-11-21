@@ -26,6 +26,17 @@ class Settings(BaseSettings):
 
   data_dir: Path = Path('data')
   log_level: LogLevel = 'INFO'
+  # Structured logs (see `agora.observability`). `None` uses
+  # `<data_dir>/logs`. The file rotates at `log_max_bytes`, keeping
+  # `log_backup_count` backups (at least one, or it would grow forever).
+  log_dir: Path | None = None
+  log_max_bytes: Annotated[int, Field(ge=1024)] = 10 * 1024 * 1024
+  log_backup_count: Annotated[int, Field(ge=1, le=100)] = 5
+  log_json_console: bool = False
+  # Off: prompts, passages and interventions are logged as length + hash.
+  log_content: bool = False
+  # Records waiting for the writer thread; a full queue drops new ones.
+  log_queue_size: Annotated[int, Field(ge=1)] = 10_000
 
   # LLM. `fake` needs no keys or network; `litellm` reads provider keys
   # (e.g. OPENAI_API_KEY) from the environment itself.
@@ -36,6 +47,44 @@ class Settings(BaseSettings):
   fake_stream_delay_seconds: Annotated[float, Field(ge=0)] = 0.0
   # Model of the independent fact-checker; `None` uses `default_model`.
   fact_check_model: str | None = None
+  # Models of the system roles (Phase 5); `None` uses the debate's model.
+  # Resolved with `agora.llm.catalog.resolve_role_model`.
+  coordinator_model: str | None = None
+  summary_model: str | None = None
+  # Claim extractor of the fact-checker; `None` uses the fact-check model.
+  claim_extraction_model: str | None = None
+  # Direct challenges (Phase 5): a pending challenge expires when this
+  # many rounds started after the one it was made in; the coordinator
+  # stops prioritizing challenge answers between the same two parties
+  # after this many consecutive ones (anti-loop).
+  challenge_expiry_rounds: Annotated[int, Field(ge=1, le=50)] = 2
+  max_pair_exchanges: Annotated[int, Field(ge=1, le=50)] = 2
+  # Hybrid coordinator (Phase 5): on a real balance tie only, the
+  # coordinator model may pick the next speaker (see
+  # `orchestration.hybrid_coordinator`); any failure keeps the
+  # deterministic choice. At most this many calls per round.
+  hybrid_coordination_enabled: bool = True
+  coordinator_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 8.0
+  coordinator_max_calls_per_round: Annotated[int, Field(ge=0, le=50)] = 2
+  # Hybrid memory (Phase 5): the summarizer runs once this many party
+  # turns left a debate's recent window since its last summary version;
+  # a summary's rendered prompt section is at most `max_chars` (also the
+  # budget of the transcript excerpts used as fallback).
+  memory_summary_batch: Annotated[int, Field(ge=1, le=50)] = 4
+  memory_summary_max_chars: Annotated[int, Field(ge=200, le=20000)] = 2000
+  memory_summary_timeout_seconds: Annotated[float, Field(gt=0, le=300)] = 20.0
+  # Parallel openings (Phase 5): at most this many opening statements
+  # stream at once when a debate's `parallel_openings` is on.
+  max_parallel_llm_calls: Annotated[int, Field(ge=1, le=16)] = 3
+  # Repetition detection (Phase 5, `orchestration.repetition`): flags a
+  # turn whose word 3-gram Jaccard or local embedding cosine with an
+  # earlier one reaches these thresholds. e5 cosines are compressed:
+  # measured offline with multilingual-e5-small on Spanish pairs,
+  # paraphrases scored 0.967-0.977 and different arguments on the same
+  # topic 0.876-0.908, hence 0.94.
+  repetition_detection_enabled: bool = True
+  repetition_similarity_threshold: Annotated[float, Field(ge=0, le=1)] = 0.94
+  repetition_ngram_threshold: Annotated[float, Field(gt=0, le=1)] = 0.5
   # Wall-clock limit of one round verification (every call included); a
   # verification that exceeds it fails with error `timeout`.
   fact_check_timeout_seconds: Annotated[float, Field(gt=0)] = 120.0
@@ -101,6 +150,11 @@ class Settings(BaseSettings):
   def resolved_fact_check_model(self) -> str:
     """The fact-checker model, falling back to `default_model`."""
     return self.fact_check_model or self.default_model
+
+  @property
+  def resolved_log_dir(self) -> Path:
+    """Directory of the rotated JSON-lines log file."""
+    return self.log_dir if self.log_dir is not None else self.data_dir / 'logs'
 
   @property
   def database_path(self) -> Path:

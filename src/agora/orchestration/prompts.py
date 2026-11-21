@@ -214,6 +214,17 @@ MODERATOR_RULES = (
   '- Si el moderador se dirige a ti, responde a su mensaje en tu '
   'intervención.\n'
 )
+SUMMARY_TITLE = 'Resumen de la conversación'
+SUMMARY_HEADER = (
+  f'{SUMMARY_TITLE} (no es evidencia; cita solo fuentes documentales)'
+)
+SUMMARY_RULES = (
+  f'- La sección «{SUMMARY_TITLE}» es un resumen automático de '
+  'intervenciones anteriores, con referencias [#n] a ellas: úsalo solo '
+  'como memoria del debate. No es evidencia ni una fuente: nunca lo '
+  'cites como respaldo ni presentes como hecho comprobado lo que no '
+  'figure en él como verificado.\n'
+)
 MODERATOR_KIND_LABELS: dict[ModeratorMessageKind, str] = {
   ModeratorMessageKind.QUESTION: 'Pregunta',
   ModeratorMessageKind.CLARIFICATION: 'Petición de aclaración',
@@ -243,16 +254,50 @@ class ModeratorContext:
 
 
 @dataclass(frozen=True)
+class ChallengeNote:
+  """A pending challenge addressed to the speaker: who made it, its kind
+  (see `agora.debate.challenges`) and the sequence of the turn it was
+  made in, when known."""
+
+  source: Participant
+  kind: str
+  sequence: int | None = None
+
+
+# At most this many pending challenges are listed in a prompt.
+CHALLENGE_NOTES_LIMIT = 3
+CHALLENGE_KIND_LABELS = {
+  'challenge': 'réplica',
+  'question': 'pregunta',
+  'clarification': 'petición de aclaración',
+}
+# How to challenge naturally; appended to the mention rule.
+MENTION_RULE = (
+  '- Puedes dirigirte a otro participante escribiendo @ seguido de su '
+  'sigla: para rebatirle, para preguntarle («¿…?»), para pedirle que '
+  'aclare o precise algo, o para pedir la palabra y replicarle («pido la '
+  'palabra», «solicito réplica»). Hazlo con naturalidad y solo cuando '
+  'aporte al debate.'
+)
+
+
+@dataclass(frozen=True)
 class TurnContext:
   """What kind of turn the speaker takes.
 
   `addressed_by` is the participant whose mention the speaker is replying
-  to, if any.
+  to, if any. `challenges` are the pending challenges addressed to the
+  speaker (oldest first; at most `CHALLENGE_NOTES_LIMIT` are shown).
+  `repeated_sequence` is the sequence of the speaker's last turn when it
+  was flagged for repetition (`orchestration.repetition`): the prompt
+  then asks, briefly, for something new (never quoting that turn).
   """
 
   round_number: int
   is_opening: bool
   addressed_by: Participant | None = None
+  challenges: tuple[ChallengeNote, ...] = ()
+  repeated_sequence: int | None = None
 
 
 def _identity(speaker: Participant) -> str:
@@ -294,9 +339,11 @@ def build_system_prompt(
   max_words: int,
   fact_check_feedback: bool = False,
   moderation: bool = False,
+  summary: bool = False,
 ) -> str:
   verification = VERIFICATION_RULES if fact_check_feedback else ''
   moderator = MODERATOR_RULES if moderation else ''
+  memory = SUMMARY_RULES if summary else ''
   return '\n\n'.join(
     (
       _identity(speaker),
@@ -316,10 +363,9 @@ def build_system_prompt(
       '- Acepta las críticas válidas de los demás participantes.\n'
       f'{verification}'
       f'{moderator}'
+      f'{memory}'
       '- No incluyas citas bibliográficas, referencias ni enlaces.\n'
-      f'- Responde con un máximo de {max_words} palabras.\n'
-      '- Puedes dirigirte a otro participante escribiendo @ seguido de su '
-      'sigla.',
+      f'- Responde con un máximo de {max_words} palabras.\n' + MENTION_RULE,
       _roster(participants),
     )
   )
@@ -333,9 +379,12 @@ def build_user_prompt(
   turn: TurnContext,
   feedback: str | None = None,
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> str:
   acronyms = {p.party.id: p.party.acronym for p in participants}
   sections = _question_sections(question, moderation)
+  if summary is not None:
+    sections.append(summary)
   if recent:
     history = '\n\n'.join(
       f'[{acronyms.get(i.speaker_id, i.speaker_id)}] {i.content}'
@@ -363,9 +412,11 @@ def build_intervention_messages(
   max_words: int,
   feedback: Sequence[VerifiedClaim] = (),
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> tuple[ChatMessage, ChatMessage]:
   """System and user messages for the next intervention of `speaker`;
-  `question` is the current topic."""
+  `question` is the current topic; `summary` the rendered memory section
+  (see `orchestration.memory_keeper`)."""
   section = render_verification_feedback(
     speaker,
     participants,
@@ -382,13 +433,21 @@ def build_intervention_messages(
         max_words=max_words,
         fact_check_feedback=section is not None,
         moderation=moderation is not None and moderation.present,
+        summary=summary is not None and SUMMARY_HEADER in summary,
       ),
     ),
     ChatMessage(
       role='user',
       content=neutralize_metadata(
         build_user_prompt(
-          question, speaker, participants, recent, turn, section, moderation
+          question,
+          speaker,
+          participants,
+          recent,
+          turn,
+          section,
+          moderation,
+          summary,
         )
       ),
     ),
@@ -473,6 +532,11 @@ def _turn_instruction(
   moderation: ModeratorContext | None = None,
 ) -> str:
   instruction = _base_instruction(speaker, turn, documentary=documentary)
+  notes = _challenge_notes(turn.challenges)
+  if notes is not None:
+    instruction = f'{instruction}\n{notes}'
+  if turn.repeated_sequence is not None:
+    instruction = f'{instruction}\n{repetition_note(turn.repeated_sequence)}'
   directed = None if moderation is None else moderation.directed
   if directed is None:
     return instruction
@@ -483,6 +547,35 @@ def _turn_instruction(
   return (
     f'{instruction} El moderador se ha dirigido a ti con una {label}: '
     f'«{quoted}». Respóndela primero y después continúa el debate.'
+  )
+
+
+def repetition_note(sequence: int) -> str:
+  """The bounded redirect for a party whose last turn was flagged."""
+  return (
+    f'Tu intervención n.º {sequence} repetía un argumento que ya habías '
+    'expuesto. No lo repitas: aporta evidencia nueva o atiende otro punto '
+    'del debate.'
+  )
+
+
+def _challenge_notes(notes: Sequence[ChallengeNote]) -> str | None:
+  if not notes:
+    return None
+  lines = []
+  for note in notes[:CHALLENGE_NOTES_LIMIT]:
+    label = CHALLENGE_KIND_LABELS.get(note.kind, 'réplica')
+    where = (
+      '' if note.sequence is None else f', intervención n.º {note.sequence}'
+    )
+    lines.append(f'- @{note.source.party.acronym} ({label}{where})')
+  more = len(notes) - CHALLENGE_NOTES_LIMIT
+  if more > 0:
+    lines.append(f'- … y {more} más')
+  listed = '\n'.join(lines)
+  return (
+    f'Interpelaciones pendientes dirigidas a ti:\n{listed}\n'
+    'Respóndelas con naturalidad dentro de tu intervención.'
   )
 
 
@@ -523,9 +616,11 @@ def build_documentary_system_prompt(
   max_words: int,
   fact_check_feedback: bool = False,
   moderation: bool = False,
+  summary: bool = False,
 ) -> str:
   name = neutralize_metadata(speaker.party.name)
   moderator = MODERATOR_RULES if moderation else ''
+  memory = SUMMARY_RULES if summary else ''
   verification = (
     VERIFICATION_RULES
     + f'- Solo la sección «{FEEDBACK_TITLE}» procede de una verificación '
@@ -572,12 +667,11 @@ def build_documentary_system_prompt(
       'demuestra que los efectos que promete sean ciertos.\n'
       f'{verification}'
       f'{moderator}'
+      f'{memory}'
       '- Si no estás seguro de algo, reconoce la incertidumbre de forma '
       'explícita.\n'
       '- Acepta las críticas válidas de los demás participantes.\n'
-      f'- Responde con un máximo de {max_words} palabras.\n'
-      '- Puedes dirigirte a otro participante escribiendo @ seguido de su '
-      'sigla.',
+      f'- Responde con un máximo de {max_words} palabras.\n' + MENTION_RULE,
       _roster(participants),
     )
   )
@@ -592,9 +686,12 @@ def build_documentary_user_prompt(
   evidence: Sequence[EvidencePassage],
   feedback: str | None = None,
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> str:
   acronyms = {p.party.id: p.party.acronym for p in participants}
   sections = _question_sections(question, moderation)
+  if summary is not None:
+    sections.append(summary)
   if recent:
     history = '\n\n'.join(
       f'[{acronyms.get(i.speaker_id, i.speaker_id)}] '
@@ -663,9 +760,11 @@ def build_documentary_messages(
   evidence: Sequence[EvidencePassage],
   feedback: Sequence[VerifiedClaim] = (),
   moderation: ModeratorContext | None = None,
+  summary: str | None = None,
 ) -> tuple[ChatMessage, ChatMessage]:
   """System and user messages for a documentary intervention;
-  `question` is the current topic."""
+  `question` is the current topic; `summary` the rendered memory
+  section."""
   section = render_verification_feedback(
     speaker,
     participants,
@@ -682,6 +781,7 @@ def build_documentary_messages(
         max_words=max_words,
         fact_check_feedback=section is not None,
         moderation=moderation is not None and moderation.present,
+        summary=summary is not None and SUMMARY_HEADER in summary,
       ),
     ),
     ChatMessage(
@@ -696,6 +796,7 @@ def build_documentary_messages(
           evidence,
           section,
           moderation,
+          summary,
         )
       ),
     ),

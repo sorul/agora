@@ -62,7 +62,15 @@ def test_debate_needs_two_catalog_parties(
 ) -> None:
   def create(party_ids: list[str]) -> tuple[int, str]:
     response = client.post(
-      '/api/debates', json={'question': '¿Vivienda?', 'party_ids': party_ids}
+      '/api/debates',
+      json={
+        'question': '¿Vivienda?',
+        'party_ids': party_ids,
+        'config': {
+          'grounding_mode': 'simulation',
+          'pause_after_each_intervention': False,
+        },
+      },
     )
     return response.status_code, response.text
 
@@ -147,7 +155,14 @@ def test_historical_debates_with_legacy_parties_survive(
     detail = client.get('/api/debates/legacy')
     stored_but_inactive = client.post(
       '/api/debates',
-      json={'question': '¿Otra vez?', 'party_ids': ['pfn', 'psoe']},
+      json={
+        'question': '¿Otra vez?',
+        'party_ids': ['pfn', 'psoe'],
+        'config': {
+          'grounding_mode': 'simulation',
+          'pause_after_each_intervention': False,
+        },
+      },
     )
     upload = client.post(
       '/api/documents',

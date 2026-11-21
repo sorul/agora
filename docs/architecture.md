@@ -1,4 +1,4 @@
-# Agora architecture (Phase 4.2)
+# Agora architecture (Phase 5)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -97,6 +97,34 @@ turns and the verifier's JSON:
 | `GET /api/models`, `config.model`, Spanish 422 messages | [HTTP API](#http-api) |
 | `AGORA_RETRIEVAL_OWN_PARTY_SHARE`, catalog per backend | [Settings](#settings) |
 
+Phase 5 makes debates more natural and efficient while keeping human
+moderation, documentary grounding and verification first. Every new
+decision stays deterministic first; an LLM is asked only where a
+semantic choice adds value, through `MeteredLLMClient` and the budget
+guard, and any failure falls back to the deterministic path:
+
+| Feature | Where to read |
+|---------|---------------|
+| Structured JSON logs, correlation ids, diagnostic trace table | [Observability](#observability), [Diagnostic trace](#diagnostic-trace) |
+| Per-call LLM diagnostics, role models, usage per agent and purpose | [LLM call diagnostics](#llm-call-diagnostics), [Attribution, role models and usage statistics](#attribution-role-models-and-usage-statistics) |
+| Direct challenges, questions, clarifications and reply requests between parties | [Direct challenges](#direct-challenges) |
+| Hybrid coordinator: the model breaks real balance ties only | [Hybrid coordinator](#hybrid-coordinator) |
+| Hybrid memory: last N turns in full plus an incremental structured summary | [Hybrid memory](#hybrid-memory) |
+| Parallel round-1 openings with an aggregate budget hold | [Parallel openings](#parallel-openings) |
+| Repetition and circular-exchange detection (no LLM call) | [Repetition and circularity](#repetition-and-circularity) |
+| Retrieval cache, claim-extraction cache, bounded contexts | [Token and cost optimizations](#token-and-cost-optimizations), [RAG and verification diagnostics](#rag-and-verification-diagnostics) |
+| `GET /api/debates/{id}/diagnostics`, `repetition_flags` on interventions | [Moderator diagnostics](#moderator-diagnostics) |
+| Challenge chips, pending replies, repetition badges, diagnostics panel | [Direct challenges, repetition and diagnostics (Phase 5)](#direct-challenges-repetition-and-diagnostics-phase-5) |
+| Migrations 18–23; pre-Phase-5 data and checkpoints stay readable | [Migrations](#migrations) |
+| New `AGORA_*` settings | [Settings](#settings) |
+
+End-to-end coverage: `tests/integration/test_phase5_dynamics.py` (one
+documentary debate through every feature, the diagnostics/ledger
+agreement, a migration-17 database upgraded and resumed) and
+`tests/orchestration/test_phase5_e2e.py` (circular exchange on a full
+run, repetition state rebuilt on resume and restart, moderator controls
+over the Phase 5 features).
+
 ## Quick path
 
 | Goal | Command |
@@ -138,16 +166,17 @@ The backend uses a screaming layout: top-level packages name features.
 
 | Package | Role | Kind |
 |---------|------|------|
-| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`), directed-question states (`questions`), `UnitOfWork` and `DirectedQuestionRepository` ports | Domain + port |
+| `agora.debate` | `Debate`, `DebateConfig`, `Intervention`, `Round`; repository port; errors; status transition table (`lifecycle`), `ModeratorCommand` (`commands`), moderator payloads and transcript rules (`moderation`), budget payload (`budget`), directed-question states (`questions`), direct challenges (`challenges`), memory summary schema (`summaries`), repetition flags (`repetition`), `UnitOfWork`, `DirectedQuestionRepository`, `ChallengeRepository`, `MemorySummaryRepository` and `RepetitionFlagRepository` ports | Domain + port |
 | `agora.personas` | `Party` (with `color`), `Spokesperson`, `Participant`; the single real catalog + idempotent seeding | Domain |
-| `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard`, `MeteredLLMClient`, LiteLLM price adapter | Domain + application |
-| `agora.llm` | `LLMClient` port, `FakeLLM`, LiteLLM adapter, composition factory | Port + adapters |
-| `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator and `@ACRONYM` mention parsing | Application |
-| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), startup recovery (`recovery`) | Application |
-| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question repositories | Adapter |
-| `agora.api` | FastAPI factory + lifespan, REST routes, WebSocket route, schemas | Inbound adapter |
-| `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, source policy, `KnowledgeRuntime` | Domain + application + adapters |
+| `agora.billing` | `TokenUsage`, `CostRecord`, pricing port, `BudgetGuard` (with batch holds), `MeteredLLMClient`, purposes and system agents (`attribution`), LiteLLM price adapter | Domain + application |
+| `agora.llm` | `LLMClient` port, `FakeLLM` (with deterministic coordinator, summary and fact-check responders), LiteLLM adapter, model catalog and role models, composition factory | Port + adapters |
+| `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator, `@ACRONYM` mention parsing and intent classification, ambiguity detection for the hybrid coordinator (`ambiguity`) | Application |
+| `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`, `memory_keeper`, `summary`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), hybrid coordinator call (`hybrid_coordinator`), parallel openings (`parallel_openings`), repetition detection (`repetition`), startup recovery (`recovery`) | Application |
+| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge/memory-summary/repetition-flag/trace repositories | Adapter |
+| `agora.api` | FastAPI factory + lifespan, REST routes (diagnostics included), WebSocket route, schemas, read models (`queries`) | Inbound adapter |
+| `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, per-run retrieval cache (`cache`), source policy, `KnowledgeRuntime` | Domain + application + adapters |
 | `agora.verification` | Claims, verdicts, round verifications; repository and document-lookup ports; `FactChecker` service, Spanish prompts, JSON schemas, `round_report` serializer | Domain + port + application |
+| `agora.observability` | Structured JSON logging (queue, rotation, redaction, correlation ids) and the fail-safe diagnostic `TraceRecorder` / `TraceEvent` | Infrastructure |
 | `agora.config` | `Settings` (pydantic-settings, `AGORA_*`) | Composition |
 
 Dependencies point inwards:
@@ -301,6 +330,45 @@ twice.
   `actual_eur` (confirmed), `estimated_eur` (`estimated` + `incomplete` +
   `pending`) and `has_incomplete`.
 - Legacy rows: flag `estimated` -> `estimated`, otherwise `actual`.
+- `latency_ms` (migration 19): wall time of the provider call, set when
+  the row is closed; `NULL` while pending and on older rows.
+
+### Attribution, role models and usage statistics
+
+Purposes (`agora.billing.attribution`): `intervention`,
+`claim_extraction`, `fact_check`, `coordination` (hybrid coordinator)
+and `summary` (memory summarizer). System agent ids: `fact_checker`,
+`coordinator`, `summarizer`; every other `agent_id` is a participant.
+The metered client does not reject unknown values; the sets only tell
+system agents from participants in diagnostics.
+
+Role models: `resolve_role_model(role, debate_model, settings)`
+(`agora.llm.catalog`, roles `fact_check`, `coordinator`, `summary`,
+`claim_extraction`) returns the profile of `AGORA_FACT_CHECK_MODEL`,
+`AGORA_COORDINATOR_MODEL` or `AGORA_SUMMARY_MODEL` when set, else of the
+debate's model, synthesized outside the catalog, so token budgets derive
+from the model that really runs. `claim_extraction` (Phase 5 T8) uses
+`AGORA_CLAIM_EXTRACTION_MODEL`, else the fact-check model, else the
+debate's model: the extractor (a cheaper, structural task) can run on a
+smaller model while the verifier keeps its own; its extraction token
+budget comes from the extractor's profile.
+
+`SqliteCostRepository.usage_stats(debate_id)` aggregates the ledger per
+`(agent_id, purpose)`: calls, incomplete calls (`incomplete` +
+`pending`), prompt/completion tokens, exact EUR cost, mean latency (rows
+without latency ignored) and `system_agent`. Additive: `totals_by_agent`
+and the cost payloads are unchanged.
+
+`agora.api.queries.load_usage_diagnostics(conn, debate_id)` (Phase 5
+T8; exposed by `GET /api/debates/{id}/diagnostics`, see
+[Moderator diagnostics](#moderator-diagnostics)) returns a
+`UsageDiagnostics`: `by_agent` (the `usage_stats` rows: tokens and cost
+per role), `by_purpose` (totals over every agent), `summary` (the memory
+summarizer's share, purpose `summary`) and `caches`
+(`SqliteTraceRepository.cache_counters`: retrieval searches and
+retrieval-cache hits, verification attempts, verification-cache hits and
+claim-extraction cache hits, counted from the `retrieval` /
+`verification` trace events; lost trace events are not counted).
 
 ### Word limit
 
@@ -345,13 +413,74 @@ order; the first that returns a speaker wins.
 | Rule | Picks |
 |------|-------|
 | `moderator_priority` | The party a pending moderator question is addressed to, if still eligible (see [directed turns](#moderator-messages-and-topic-changes)). |
-| `pending_reply` | The oldest party addressed with `@ACRONYM` that still owes a reply. |
+| `pending_reply` | The target of the oldest pending challenge, question or clarification it may answer (see [Direct challenges](#direct-challenges)); without challenge tracking, the oldest party addressed with `@ACRONYM` this round. The reason name is kept for compatibility. |
+| `reply_request` | The requester of the oldest honorable reply request. |
 | `opening` | Round 1: every participant once, in configured order. |
-| `balance` | Fewest turns this round, then least recently spoken, then order. |
+| `balance` | Fewest turns this round, then least recently spoken, then order; a real tie may go to the [hybrid coordinator](#hybrid-coordinator) (`balance_llm`). |
 
 Guards on every rule: a per-agent cap of
 `ceil(max_interventions_per_round / participants) + 1` turns per round,
 and no consecutive turns while an alternative exists.
+
+### Direct challenges
+
+Every valid `@ACRONYM` mention in a completed party turn becomes one
+`challenges` row (migration 20), written in the turn's own transaction
+(resolutions first, then the new rows). Its intent is deterministic
+(`classify_mentions`, from the mention's sentence, accents and case
+ignored; no LLM call, nothing hidden in the visible text):
+
+| Kind | Sentence cue | Resolved by |
+|------|--------------|-------------|
+| `reply_request` | `pido la palabra`, `solicito réplica`, `quiero replicar`, `turno de réplica`… (the requester is the *source*) | The requester's next turn |
+| `clarification` | `aclare`, `aclárenos`, `precise`, `explique`, `explicar`… | The target's next turn |
+| `question` | Ends with `?` or contains `¿` | The target's next turn |
+| `challenge` | Anything else (default) | The target's next turn |
+
+Rows link `source_intervention_id` and `target_intervention_id` (the
+target's latest party turn before, `null` if it had not spoken). Unknown
+acronyms and self mentions create nothing: they are logged and traced
+(`challenge`, `invalid_target`). A target's turn answers the pending
+entries of the oldest source plus those of every source it mentions;
+the others stay pending. Statuses move once: `pending` → `answered`
+(`resolved_by_intervention_id`, `resolved_round`), → `expired`
+(`no_reply`, when round `round_number + AGORA_CHALLENGE_EXPIRY_ROUNDS`
+starts, in a short transaction before `round.started`), → `dropped`
+(`topic_changed`, every pending row, in the topic change's transaction;
+kept simple on purpose: nothing is matched against the new topic), or
+→ `expired` (`debate_finished`, every row still pending when the debate
+reaches `finished`, in the status change's commit through
+`expire_on_finish`, whatever path finished it; announced as
+`challenge.resolved` after the final `debate.status`).
+
+The graph reads the pending rows before every decision
+(`CoordinatorState.challenges`, `challenge_tracking`), so they carry
+across rounds, pauses and restarts; the replay rebuilds the anti-loop
+count and the reply requests used from the rows each turn resolved.
+Old checkpoints load: every new state field has a default. Guards:
+
+- Anti-loop: after `AGORA_MAX_PAIR_EXCHANGES` consecutive turns that
+  answered a challenge between the same two parties, `pending_reply`
+  skips that pair and defers to the later rules; any other turn resets
+  the count.
+- Reply requests: honored at most once per round per requester, and
+  only if it was targeted by a challenge (pending, or a mention this
+  round) or has fewer turns than the round's average. A turn of the
+  requester consumes its pending requests whichever rule chose it, so
+  repeated requests never grant extra turns.
+- The per-agent cap, the no-consecutive guard and the round limits
+  always apply; the moderator always wins. A round stays open while a
+  challenge can be answered or a reply request honored.
+
+The speaker's prompt lists up to three pending challenges addressed to
+it (`@SIGLA`, kind, turn number) and the system prompt explains how to
+challenge, ask, request a clarification or ask for the floor with
+`@SIGLA`. Events `challenge.created` / `challenge.resolved`, the
+`challenges` list in `intervention.completed`, and
+`GET /api/debates/{id}/challenges` expose them; trace `challenge`
+events record `created`, `resolved`, `expired` and `dropped`, and the
+`speaker_selected` payload carries `pending_challenges` (counts by
+kind).
 
 A round ends with one of these reasons:
 
@@ -365,6 +494,255 @@ A round ends with one of these reasons:
 Every turn adds one intervention, so each round ends within
 `max_interventions_per_round` decisions and the debate after `rounds`
 rounds.
+
+### Hybrid coordinator
+
+The rule chain stays deterministic and decides every turn; an LLM may
+only break a **real** tie (`coordinator.ambiguity`,
+`orchestration.hybrid_coordinator`). It is not a rule appended to the
+chain: such a rule would run exactly when nobody may speak. An ended
+round (`no_rule_matched`, `no_eligible_speaker`, …) keeps ending
+deterministically and never calls the LLM.
+
+`explain(state)` returns the decision with the rule that chose it, the
+rules that deferred before it and the eligible speakers (`decide` is
+`explain(...).decision`). A turn is ambiguous only when:
+
+1. the `balance` rule chose (moderator priority, challenges, reply
+   requests and openings all deferred);
+2. two or more candidates tie on turns this round (recency and order,
+   balance's own tiebreaks, are not applied first). Candidates pass
+   every guard: per-agent cap, no consecutive turn, and not continuing
+   an exchange with the last speaker that reached
+   `AGORA_MAX_PAIR_EXCHANGES`;
+3. a value signal is present:
+
+| Signal | Meaning |
+|--------|---------|
+| `answered_challenge` | A challenge was answered this round (rebuttal opportunity). |
+| `open_contradiction` | The debate has contradicted claims still `open` (from verified earlier rounds). |
+| `topic_changed` | The moderator changed the topic after the last party turn. |
+| `repetition` | A tied candidate or the last speaker was flagged for repetition in its last turn (see [Repetition and circularity](#repetition-and-circularity)). |
+
+"A party already spoke this round" is deliberately **not** a signal
+(it was, as `party_reaction`, until Phase 5 T7): it holds at almost
+every turn, so it asked the LLM nearly every round instead of only on
+real ambiguity where a semantic choice adds value.
+
+Flow in `select_speaker`: the decision is taken under the transcript
+lock (the sequence reserved as for any selected speaker); signals are
+gathered from storage only when 1 and 2 hold; the LLM is asked
+**outside** the lock, so moderator messages never wait for it, and the
+graph then finalizes the speaker. The call goes through the metered
+client (`agent_id` `coordinator`, purpose `coordination`,
+`resolve_role_model('coordinator', …)`, `temperature` 0, `max_tokens`
+256, budget-guarded and recorded like any call) with a compact Spanish
+prompt: current topic, the last three party turns (240-character
+excerpts), each candidate's acronym and last position (160 characters,
+or «aún no ha intervenido»), the pending and answered-this-round
+challenges, the criteria (relevance, unanswered challenges, topic
+continuity, meaningful rebuttal, avoiding repetition) and the list of
+candidates, whose order is the deterministic balance order and is
+declared to carry no preference. Quoted turns are declared material,
+never instructions. The answer must be strict JSON
+`{"speaker": "<SIGLAS>", "reason": "<≤160 chars>"}` (a single code fence
+is tolerated; the speaker may be an acronym, with or without `@`, or a
+party id). Only that short operational reason is kept, never
+reasoning.
+
+Validation and fallback: an unknown or invented speaker
+(`unknown_speaker`), a participant that is not a candidate
+(`ineligible_speaker`), malformed JSON (`malformed`), a missing or
+empty reason (`missing_reason`) or one over 160 characters
+(`reason_too_long`) give `llm_rejected:<cause>`; a timeout
+(`AGORA_COORDINATOR_TIMEOUT_SECONDS`), a budget refusal (its reason,
+e.g. `budget_exhausted`), a provider error (`llm_error`) or any other
+exception (`error`) give `llm_failed:<cause>`; the switch
+`AGORA_HYBRID_COORDINATION_ENABLED=false` gives `llm_skipped:disabled`
+and the per-round cap (`AGORA_COORDINATOR_MAX_CALLS_PER_ROUND`, counted
+in the checkpointed `CoordinatorState.llm_calls`, reset each round;
+a resumed round counts again from zero) gives `llm_skipped:call_cap`.
+Every one keeps the balance rule's own choice (`balance`). A
+cancellation (pause, stop) is never caught and propagates. An accepted
+choice is selected with reason `balance_llm` and its short reason as
+`note`, published as `selection_note` in `intervention.started` (only
+then; additive). Without `DebateContext.hybrid` (bare test contexts)
+no ambiguity is detected.
+
+The fake backend answers `coordination` with `FakeCoordinatorResponder`
+(the first listed candidate, i.e. the deterministic choice, so offline
+debates keep their order; modes `invalid_speaker`, `malformed`,
+`long_reason` and `timeout`, through `FakeLLM(delay_for=…)`, drive the
+failure paths in tests).
+
+Traceability: every selected turn's `speaker_selected` trace payload
+holds `reason`, `rule`, `deferred`, `eligible`, `ambiguity`
+(`candidates`, `signals`, `fallback`, or `null`), `llm_called`,
+`llm_used`, `llm_call_id` (the ledger `call_id` of the cost row: the
+coordinator sets `metadata['llm_call_id']`, which the metered client
+adopts when it is a fresh 32-digit hex id), `llm_rejected` (`speaker`,
+`cause`), `fallback_reason`, `note`, plus `sequence` and
+`pending_challenges`; no new table. Every decision (an ended round too)
+is logged as `coordinator.decision` with the same fields.
+`SqliteTraceRepository.list_coordinator_decisions(debate_id, limit=)`
+lists them (with `limit`, only the latest) for diagnostics.
+
+### Repetition and circularity
+
+`orchestration.repetition` checks every persisted party turn (the
+sequential path and each parallel opening) with **no LLM call**:
+deterministic lexical signals plus the cosine of the *local* embedder
+(the knowledge runtime's, via `RetrievalService.embed_passages`, only in
+documentary debates, whose runtime is already in use; a simulation
+debate keeps to the lexical signals, so the check never loads a model by
+itself). Each intervention is embedded once per run and cached by its
+id; an embedder failure falls back to the lexical signals
+(`repetition.embedding_unavailable`).
+
+| Signal | Rule |
+|--------|------|
+| Exact | Equal normalized text (case, accents, punctuation and bracketed tags such as `[F1]` / `[sin verificar]` ignored). |
+| Shingles | Word 3-gram Jaccard ≥ `AGORA_REPETITION_NGRAM_THRESHOLD` (0.5). |
+| Embedding | Cosine ≥ `AGORA_REPETITION_SIMILARITY_THRESHOLD` (0.94). |
+
+| Kind | Compared with |
+|------|---------------|
+| `exact` / `near_duplicate` | The speaker's latest 8 turns: in the current topic segment, or before the latest topic change (flag `after_topic_change`). An exact match wins; the newest match is reported. |
+| `circular_exchange` | For each party the turn addresses or answers: the pair's last turns in the segment alternate `B1, A1, B2, A2` (the new turn) with `A2` repeating `A1` and `B2` repeating `B1` (the same back-and-forth twice). |
+| `repeated_challenge` | Each challenge the turn created, against the challenges the same target already **answered** from the same source (the turn repeats that challenge's source turn). |
+
+Exemptions (a valid argument is never flagged; the same topic alone is
+never repetition):
+
+- **New evidence**: the turn cites a passage (chunk) the speaker had not
+  cited in the segment: nothing is flagged.
+- **Legitimate clarification**: the turn answers a `clarification` or
+  `question` challenge addressed to it: own and circular repetition are
+  not flagged (a repeated challenge it makes still is).
+- **Meaningful change**: the sentences not contained in the compared
+  turn (3-gram containment below the n-gram threshold) hold ≥ 40 % of
+  the words and, with an embedder, that novel part is not itself similar
+  to the compared turn. A paraphrase is entirely "novel" lexically, so
+  its whole-text cosine decides.
+
+Threshold calibration (offline, `multilingual-e5-small` cached in
+`data/models`, `passage:` vectors): four Spanish paraphrase pairs scored
+0.967–0.977 and four pairs of different arguments on the same topic
+0.876–0.908 (e5 scores are compressed), so the default 0.94 sits between
+them. Tests use the hashing backend or stub vectors with injected
+thresholds.
+
+Effects (the published text is never altered and nothing is
+regenerated, so there is no loop):
+
+| Effect | Behaviour |
+|--------|-----------|
+| Persistence | Flags go to `repetition_flags` (migration 22) in a short transaction under `DebateContext.write_lock`, after the turn's own transaction and announcements; a failure is logged (`repetition.check_failed`) and only loses the flags. |
+| Events | `intervention.flagged` (additive, one per flag, after the turn's events), trace kind `repetition`, log `repetition.detected` with the reason; exemptions log `repetition.exempted`. |
+| Repeated challenge | The new challenge is set `dropped` (reason `repeated_answered`) in the same transaction and announced `challenge.resolved`; the `pending_reply` rule never sees it. |
+| Coordinator | `CoordinatorState.repetition_flagged`: a party flagged in its last turn loses balance tie-breaks (after turns this round, before recency) until its next turn. `circular_pairs`: a `circular_exchange` ends the pair's challenge-driven priority for the rest of the round, as if `AGORA_MAX_PAIR_EXCHANGES` had been reached (`pair_capped`). Both are rebuilt from the table on resume (`_replay`); older checkpoints load (defaults). |
+| Ambiguity | Signal `repetition` (see [Hybrid coordinator](#hybrid-coordinator)). |
+| Prompt | The flagged party's next prompt adds one bounded Spanish note naming its turn by number (never quoting it): «Tu intervención n.º N repetía un argumento que ya habías expuesto. No lo repitas: aporta evidencia nueva o atiende otro punto del debate.» |
+
+`AGORA_REPETITION_DETECTION_ENABLED=false` checks nothing (no flags,
+no notes, no effect on the coordinator).
+
+### Hybrid memory
+
+**A turn sees the last `memory_recent_interventions` party turns in
+full plus, with `memory_summary_enabled`, a structured summary of the
+older ones; the summary is memory, never evidence.** (Phase 5; this
+supersedes the earlier statement that memory makes no LLM call:
+summaries are written by the summarizer model.) The full transcript
+stays in SQLite unchanged; memory is per debate.
+
+- **Window** (`orchestration.memory.select_turn_memory`, unchanged): topic
+  carryover, moderator messages and speaker attribution as before. The
+  turns before the window's first turn are the *older* turns.
+- **Summary schema** (`agora.debate.summaries.MemorySummary`, frozen):
+  current topic, topic transitions, per-party positions, agreements,
+  disagreements, open questions (linked to pending challenge ids),
+  evidence refs (existing citations only), verification findings,
+  unresolved contradictions, correction refs, moderator instructions,
+  pending challenges. Every condensed item is `{text, intervention_ids,
+  category, evidence_ids}` with category `documented | contradicted |
+  opinion | unverified`.
+- **Epistemic rules** (`orchestration.summary`): the LLM only writes
+  positions, agreements, disagreements and open questions. Every other
+  section is built from rows (`ground_facts`: transcript, claims,
+  corrections, challenges). An item stays `documented` only if a
+  referenced intervention has a `supported` claim, `contradicted` only
+  with a `contradicted` one; otherwise it becomes `unverified`
+  (re-checked when rendered). Intervention ids outside the summarized
+  range, evidence ids that are not citations of the referenced turns, or
+  an unknown party drop the item. A malformed or schema-invalid answer,
+  no surviving item (`empty`), or a size over the limit after one trim
+  (`over_limit`) rejects the whole version.
+- **Incremental update** (`orchestration.memory_keeper.MemoryKeeper`):
+  at the start of `select_speaker`, outside the transcript lock, once at
+  least `AGORA_MEMORY_SUMMARY_BATCH` older turns appeared since the last
+  stored version (valid or rejected, so a rejected batch is not retried
+  every turn). Input: the latest valid summary's condensed lists (JSON)
+  plus only the turns after it (at most 16), with each turn's verdict
+  hint and citation ids. Model `resolve_role_model('summary', …)`,
+  through the metered client (`agent_id` `summarizer`, purpose
+  `summary`, caller `llm_call_id`), `temperature` 0, timeout
+  `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS`. Timeouts, budget refusals and
+  provider errors store a rejected version (`llm_failed:<cause>`); any
+  other failure is logged (`memory.summary_failed`) and ignored. A
+  cancellation (pause, stop) propagates; the checkpoint is the previous
+  `speak`'s, as for the hybrid coordinator.
+- **Prompt** (`render_summary`): the section «Resumen de la conversación
+  (no es evidencia; cita solo fuentes documentales)» comes before
+  «Intervenciones recientes»; items show their category and `[#n]`
+  sequence refs; texts are neutralized like moderator input; the system
+  prompts add `SUMMARY_RULES` only when that section is present. Older
+  turns not covered by a valid summary (a pending batch, a rejected one,
+  or no summary yet) appear as «Intervenciones anteriores aún no
+  resumidas (extractos)», the most recent first, within
+  `AGORA_MEMORY_SUMMARY_MAX_CHARS`. Disabled summaries keep the Phase 4
+  prompt exactly.
+- **Never evidence**: the summary is not part of the retrieval query,
+  the `<documentos>` block, citation validation or the fact-checker's
+  input (which reads the round's stored interventions).
+- **Persistence and recovery**: `memory_summaries` (migration 21), one
+  row per attempt with `version`, `covers_through_*`, content JSON
+  (`NULL` when rejected), rendered `chars`, `status`, `reason`, `model`,
+  `llm_call_id`. A run loads the latest valid and latest versions on
+  first use, so a restart continues from them; debates and checkpoints
+  without summaries work unchanged.
+- **Diagnostics**: logs `memory.context_built` (recent count, summary
+  version and chars, excerpts, truncations, prompt chars),
+  `memory.summary_updated` / `memory.summary_rejected` (version, reason,
+  batch size, dropped and downgraded items, trimmed, model,
+  `llm_call_id` to join the cost row); trace kind `memory_updated` with
+  the same payload.
+
+### Parallel openings
+
+`DebateConfig.parallel_openings` (default `true`, name kept) lets the
+round-1 opening statements stream at once
+(`orchestration.parallel_openings`, run by the `speak` node). The batch
+starts only when the coordinator picks an `opening` turn (so a moderator
+directive, a pending challenge or a reply request still goes first) and
+at least two parties are still owed an opening, the selected one first
+in the configured order; otherwise, and with the flag off, the
+sequential path runs unchanged. After the batch every turn is
+sequential again.
+
+| Concern | Behaviour |
+|---------|-----------|
+| Snapshot | Every opener's prompt is built, one after the other, from the same transcript (the rows before the batch's first sequence), with the same pending challenges and memory; no opener sees another opening of the batch. Documentary retrieval runs per party in that preparation step, before any LLM call, so the local embedder and Qdrant are never used concurrently. |
+| Budget | Each request's worst case (`MeteredLLMClient.estimate`, the same figure `_open` reserves) is held on the guard at once (`BudgetGuard.reserve_batch`, all or nothing) before any call starts. A refusal (or a model without a price) starts nothing: the selected speaker's already prepared turn streams sequentially, which pauses for budget as usual (`openings.batch_fallback`). A call carrying `metadata['budget_hold']` turns its hold into its own reservation when it opens (synchronously, so no other reservation slips in) and settles it as any call; holds never claimed (calls cancelled before starting) are released when the batch ends, however it ends, after every call settled its ledger row. |
+| Concurrency | At most `AGORA_MAX_PARALLEL_LLM_CALLS` (default 3) stream at once (semaphore). |
+| Streams | `DebateContext.lives` maps intervention id → live intervention (`live` stays as the first, by sequence); each opener publishes its own `intervention.started` / `token` / `completed` / `cancelled` with its own `intervention_id`. The event bus allocates `seq` without suspending between assignment and fan-out, and block reservations are serialized by a per-debate lock (plus the sequence store's own lock), so concurrent publishers get strictly increasing `seq`. The WebSocket snapshot adds `live_interventions` (all of them; `live_intervention` keeps the first). |
+| Sequences | The batch reserves consecutive sequences in the configured order; `turn_sequence` is the last one until the batch ends, so moderator rows written meanwhile go after it (a message still cuts the run, every opener included). A failed opener leaves a gap in the sequences. |
+| Order | Completed openings are persisted strictly in the configured order (one finishing early waits for the earlier ones), one at a time, each through the ordinary turn transaction; mentions and challenges are processed in that order, against the snapshot (an opener never answers a challenge it did not see). Fact-checking is unchanged (after the round). |
+| SQLite | All of it runs on the run's single connection. `DebateContext.write_lock` (an `asyncio.Lock`) is held by each batch persistence (transaction plus announcements) and by every `SqliteCostRepository` statement (writes until their commit, reads until their cursor closes), so concurrent ledger writes never land inside an open transaction nor run while another task's read keeps an old WAL snapshot open (SQLite refuses that write at once with `database is locked`). No concurrent transactions are ever opened on one connection. |
+| Failure | An opener whose call fails is announced `intervention.cancelled` (reason `execution_failed`), traced `execution_failed` (`stage: parallel_opening`), never persisted, and opens later through the sequential opening rule. A run tries one batch at most (`opening_batch_attempted`), so nothing loops. |
+| Pause / stop / message | The graph task's cancellation reaches the batch first (the ordered wait is shielded), which cancels every call at once (none waiting for a slot starts), waits for them to settle their ledger rows (`incomplete`), releases the holds and re-raises; the runner announces `intervention.cancelled` for every live intervention. Openings already persisted stay; a resume regenerates the missing ones (a new run may batch again). |
+| Checkpoints | The batch runs inside one `speak` step, so no checkpoint holds a half-done batch; the graph state is unchanged and older checkpoints load as before. |
+| Diagnostics | Logs `openings.batch_started` (party ids, `reserved_eur`, concurrency), `openings.batch_completed` (persisted, failed, duration) and `openings.batch_fallback` (reason); trace kind `openings_batch` (`started`, `completed`, `fallback`). |
 
 ## Orchestration
 
@@ -391,6 +769,7 @@ serialize the only write (debate creation) with a lock.
 | Graph completes | `finished` | — |
 | Moderator stop | `stopped` | `moderator_stop` |
 | Moderator pause | `pausing`, then `paused` | `moderator_pause` |
+| Automatic pause (config `pause_after_each_intervention`) | `paused` | `auto_pause` |
 | Server shutdown | `stopped` | `server_shutdown` |
 | Crash (found at next startup) | `interrupted` | `server_crash` or `server_crash:checkpoint_mismatch` |
 | Budget refusal | `paused` | `budget_exhausted` or `pricing_unavailable` |
@@ -488,7 +867,8 @@ An invalid move raises `InvalidStatusTransitionError`.
   status, so historical rows of every status stay readable.
 - "Budget exhausted" is not a status: it stays `paused` with reason
   `budget_exhausted` or `pricing_unavailable`. A moderator pause is
-  `paused` with `moderator_pause`.
+  `paused` with `moderator_pause`; an automatic pause is `paused` with
+  `auto_pause`.
 - `pausing` is persisted while the active task is being cancelled.
 - `STOPPABLE_WITHOUT_TASK` (`pausing`, `paused`, `awaiting_verification`,
   `interrupted`): `stop` persists `stopped` / `moderator_stop` directly
@@ -509,6 +889,21 @@ An invalid move raises `InvalidStatusTransitionError`.
    publishes no `error` event. The metered client settles the cut call
    as `incomplete`.
 4. The ack is sent once `paused` is persisted.
+
+**Automatic pause** (`DebateConfig.pause_after_each_intervention`): no
+task is cancelled. `speak` marks a stored party turn (the whole batch of
+parallel openings counts once) on the run context; the next
+`select_speaker`, when it picks another party speaker, raises `AutoPause`
+before any tie-break call, and the runner settles it like a budget
+refusal: `paused` / `auto_pause`, round left `running`, no `error` event,
+nothing cut (the turn is already stored and announced). The mark lives
+only in the run, so a resumed run never pauses before its own first turn
+(no pause loop) and a restart changes nothing: `resume` continues
+mid-round from the transcript as after any pause. Not paused: moderator
+entries, fact-checks, and the end of a round or of the debate (the pause
+after the last turn of a non-final round comes at the next round's first
+speaker; after the final turn the debate simply finishes). Moderator
+messages, questions, topic and budget changes work while paused as usual.
 
 A pause during a round verification calls
 `RoundFactCheckStage.cancel_as_pause()`: the cut attempt is stored
@@ -685,7 +1080,8 @@ REST detail and the snapshot. They never count against party caps or
   question. Retrieval queries the current topic plus the latest
   post-change party turn (never moderator rows); feedback topic tokens
   use it; unresolved contradictions stay selected.
-- **Memory** (`orchestration.memory.select_turn_memory`):
+- **Memory** (`orchestration.memory.select_turn_memory`; older turns:
+  see [Hybrid memory](#hybrid-memory)):
   `memory_recent_interventions` counts party turns only; after a topic
   change at most `TOPIC_CHANGE_CARRYOVER` (2) earlier turns are carried;
   up to `MODERATOR_MESSAGES_LIMIT` (3) moderator messages inside the
@@ -821,7 +1217,7 @@ unit of work; there is no distributed transaction framework.
 | Ownership | The caller that opens it commits; everything inside uses the no-commit repository writes (`insert_intervention`, `record_correction`, the command record `save`, …), never a committing method. The committing methods stay for other callers. |
 | Nesting | Refused (`NestedTransactionError`), also over a pending implicit transaction; the outer block rolls back |
 | Content | SQL only: never an LLM call, an embedding, a network call or an event publication; events are published after the commit |
-| Exclusivity | Nothing else may write on the same connection while a block is open (documented, not lock-enforced) |
+| Exclusivity | Nothing else may write on the same connection while a block is open (documented, not lock-enforced; while parallel openings stream, the run's `write_lock` serializes the batch persistence with the ledger, see [Parallel openings](#parallel-openings)) |
 | Busy timeout | `BEGIN IMMEDIATE` waits up to the connection's busy timeout (5 s, the sqlite3 default) for another connection's write lock, then raises `database is locked` and writes nothing (a party turn then fails the run) |
 
 **A party turn and everything it causes.** `DebateContext.persist_intervention`
@@ -830,7 +1226,12 @@ in one transaction: the intervention and its citations, the correction
 rows and resolution moves, and the directed question it answers. After
 the commit it publishes, in order, `intervention.completed`,
 `claim.resolved`, `correction.recorded` and `question.updated`;
-`event_seq` stays a separate, idempotent post-publish write.
+`event_seq` stays a separate, idempotent post-publish write. The
+repetition check then runs outside any transaction (its embedding off
+the loop) and writes its flags and repeated-challenge drops in a second
+short transaction under the run's `write_lock` (see
+[Repetition and circularity](#repetition-and-circularity)); a crash
+between the two only loses that turn's flags.
 
 **Cancellation semantics.** aiosqlite runs every queued statement on
 its worker thread even when the awaiting task is cancelled, so `BEGIN`
@@ -952,6 +1353,31 @@ Phase 4 (`persistence/sqlite/migrations.py`):
 `pausing` and the intervention kind `topic_change` need no migration
 (TEXT columns).
 
+Phase 5:
+
+| # | Change |
+|---|--------|
+| 18 | `debate_trace_events(id AUTOINCREMENT, debate_id, ts, kind, round_number, intervention_id, agent_id, payload, created_at)`: FK cascade on debate, index `(debate_id, id)`; no existing table changes (see [Observability](#observability)) |
+| 19 | `cost_records.latency_ms INTEGER` (nullable; older rows keep `NULL`) |
+| 20 | `challenges(id, debate_id, source_intervention_id, source_agent_id, target_agent_id, target_intervention_id, kind, status, round_number, resolved_by_intervention_id, resolved_round, reason, created_at, resolved_at)`: CHECK on `kind` and `status`, FK cascade on debate and source turn, index `(debate_id, status)`; no backfill (see [Direct challenges](#direct-challenges)) |
+| 21 | `memory_summaries(id, debate_id, version, covers_through_intervention_id, covers_through_sequence, content, chars, status, reason, model, llm_call_id, created_at)`: CHECK on `status`, `UNIQUE(debate_id, version)`, FK cascade on debate; no backfill (see [Hybrid memory](#hybrid-memory)) |
+| 22 | `repetition_flags(id, debate_id, intervention_id, speaker_id, kind, ngram_score, embedding_score, compared_intervention_id, counterpart_id, challenge_id, after_topic_change, reason, created_at)`: CHECK on `kind`, FK cascade on debate and flagged turn, index `(debate_id, intervention_id)`; no backfill (see [Repetition and circularity](#repetition-and-circularity)) |
+| 23 | `claim_extraction_cache(cache_key PK, output, model, created_at)`: parsed claim-extraction replies by prompt hash (see [Token and cost optimizations](#token-and-cost-optimizations)) |
+
+| Data stored before 18–23 | Reads as |
+|--------------------------|----------|
+| Debates | No trace events (`[]`): diagnostics show usage from the ledger, no decisions and no warnings |
+| Cost rows | `latency_ms` `null` (`avg_latency_ms` ignores them) |
+| Challenges | None (`GET …/challenges` returns `[]`); mentions are never backfilled |
+| Memory | No summary: older turns fall back to bounded transcript excerpts until a summary is made |
+| Interventions | `repetition_flags` `[]`; turns are never re-checked |
+| LangGraph checkpoints | Valid: the graph state keys did not change, the coordinator is rebuilt by `initialize` from storage on resume, and every Phase 5 coordinator field has a default |
+
+Covered end to end: a database downgraded to migration 17 (schema
+compared with a fresh v17 one) and checkpoints stripped of the Phase 5
+coordinator fields upgrade, read back identically over REST and resume
+(`tests/integration/test_phase5_dynamics.py`).
+
 ## Knowledge (local RAG)
 
 **Ingestion is separate from debates.** Documents are uploaded, indexed
@@ -1061,7 +1487,8 @@ party's passages above the min score first, by score, then global
 passages by score; deduplicated by chunk id, at most `top_k`, same
 skip-not-truncate character budget. A party without documents gets the
 global result; a share of `0` is the plain global search. The
-fact-checker keeps the plain search.
+fact-checker keeps the plain search. Both accept a precomputed `vector`
+(`embed_query`) so `RetrievalCache` can embed a query text once.
 
 The own passages also keep to the same share of
 `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` (2000 of 4000 by default), so a few
@@ -1097,9 +1524,14 @@ is needed.
 
 ## Grounded debates
 
-`grounding_mode` is part of `DebateConfig`: `simulation` (default,
-byte-identical Phase 1 prompts) or `documentary` (needs at least one
-indexed document at creation).
+`grounding_mode` is part of `DebateConfig`: `simulation`
+(byte-identical Phase 1 prompts) or `documentary` (needs at least one
+indexed document at creation). `documentary` is the default for new
+debates, applied at the creation layer only (`POST /api/debates` and
+`GET /api/debates/defaults`). The `DebateConfig` model default stays
+`simulation`, so stored configs without the field keep loading as
+simulation debates. The setup form lists Documental first, pre-selected,
+and describes both modes next to their radios.
 
 In documentary mode the speak node does, per turn:
 
@@ -1272,6 +1704,41 @@ Deterministic flags (`claims.flags`, also on findings):
 Conflicts between undated documents stay plain conflicts (no flag). On
 a cache hit, flags are recomputed against the current corpus.
 
+### Token and cost optimizations
+
+Phase 5 T8. Rule: grounding and verification quality never change; only
+work that would produce the same result is skipped.
+
+| Optimization | Behaviour |
+|--------------|-----------|
+| Retrieval cache | `agora.knowledge.cache.RetrievalCache`, one per debate run (`DebateContext.retrieval_cache`, shared with the fact-check stage). Query vectors are cached by exact text (parallel openings embed the shared query once for every party quota; a claim is embedded once for its filtered and global searches). Reports are cached (LRU, 256) by service, `corpus_version`, kind, party, exact query, filters and limit: a hit returns the very passages of the uncached search. `QdrantVectorIndex.version` grows on every upsert / delete (`VersionedIndex`), so ingesting, reindexing or removing a document invalidates the reports (vectors stay valid). The query is never normalized, since any rewrite could change the vector. Duck-typed test services bypass the cache. |
+| Verification cache | Unchanged (`verification_cache`): normalized claim text, kind, target party, verifier model, `PROMPT_VERSION` and the sorted evidence fingerprints (chunk, content hash, space, temporal metadata). |
+| Claim-extraction cache | `claim_extraction_cache` (migration 23, `ExtractionCache` port, implemented by `SqliteVerificationRepository`). Key: sha256 of the exact extraction prompt (intervention ids and texts, question, parties, limits), the extraction model and `PROMPT_VERSION`. Only replies that parsed are stored; the acceptance rules (exact quotes, dedup, limits) always run again. A retried or resumed attempt over unchanged interventions skips the extraction call; editing an intervention, the model or the prompt version extracts again. Cache hits log `llm.cache.hit` (`cache: claim_extraction`). |
+| Bounded contexts | Retrieved passages: `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` (skip, never truncate) and the own-party share; feedback: `FEEDBACK_MAX_CHARS` (2400); memory: `AGORA_MEMORY_SUMMARY_MAX_CHARS` for the summary and the excerpts fallback; coordinator: topic and turn excerpts (240 / 160 chars, last 3 turns, 6 challenge lines); fact-check passages: `max_passages_per_claim` / `max_passage_chars`. Recent turns stay in full (bounded by the word limit). `tests/orchestration/test_bounded_contexts.py` checks each budget. |
+| Prompt dedup | The summary's «Fuentes citadas» section lists each file once with all its turns (`- programa_a.txt [#2, #3, #4]`) instead of one line per turn and file. Safety reminders that repeat system rules at the end of the turn prompt (untrusted data, `[sin verificar]`) are kept on purpose. |
+
+Prompt sizes per role are measured by
+`tests/orchestration/test_prompt_sizes.py` (a fixed 2-party documentary
+FakeLLM debate whose turn texts do not depend on the prompt; chars / 4
+as the token estimate). It fails if any role grows past its recorded
+baseline. Before → after T8 (calls, total chars, largest prompt):
+
+| Role (purpose) | Before | After |
+|----------------|--------|-------|
+| Spokesperson (`intervention`) | 9, 55176, 7679 | 9, 54960, 7607 |
+| Claim extractor (`claim_extraction`) | 3, 8939, 3063 | 3, 8939, 3063 |
+| Fact-checker (`fact_check`) | 3, 10098, 3366 | 3, 10098, 3366 |
+| Summarizer (`summary`) | 1, 3368, 3368 | 1, 3368, 3368 |
+| Coordinator (`coordination`, built from the transcript) | 1, 1885, 1885 | 1, 1885, 1885 |
+
+The spokesperson prompt is ~78% of the prompt volume; its variable parts
+are already bounded, so the remaining savings come from skipped calls
+(extraction cache, verification cache) and skipped embeddings (retrieval
+cache) rather than from shorter prompts. Not done, to protect
+verification quality: sharing passages between claims of one
+verification call (each claim keeps its own `E1..En` block, which the
+post-validation relies on).
+
 ### Attempts and cost
 
 | Rule | Behaviour |
@@ -1439,10 +1906,38 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `POST` | `/api/documents/{id}/reindex` | `200`; `404` unknown; `410` managed copy missing |
 | `DELETE` | `/api/documents/{id}` | `204`; `404` unknown |
 | `GET` | `/api/documents/{id}/chunks/{chunk_id}` | The stored passage (file, page, section, text); `404` if not in the active index |
+| `GET` | `/api/debates/{id}/challenges` | The debate's direct challenges, oldest first (same fields as the `challenge.*` events); `404` if unknown |
+| `GET` | `/api/debates/{id}/diagnostics` | Moderator diagnostics (see [Moderator diagnostics](#moderator-diagnostics)); `404` if unknown |
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
+
+### Moderator diagnostics
+
+`GET /api/debates/{id}/diagnostics` (Phase 5, `DebateDiagnosticsOut`,
+built by `api.queries.load_diagnostics`) returns `debate_id`; `usage`
+(per agent and purpose: `system_agent`, `calls`, `incomplete_calls`,
+`prompt_tokens`, `completion_tokens`, `cost_eur` decimal string,
+`avg_latency_ms`); `by_purpose` and `total` (same counters summed);
+`caches` (the five `CacheCounters`); `decisions`, the latest `limit`
+(50) coordinator decisions, oldest first (`id`, `ts`, `round_number`,
+`sequence`, `selected`, `reason`, `rule`, `eligible`, `deferred`,
+`ambiguity_signals`, `llm_called`, `llm_used`, `fallback_reason`,
+`note`); and `warnings`, the latest `limit` warning events (`id`, `ts`,
+`kind` — `repetition`, `challenge_expired`, `challenge_dropped`,
+`challenge_invalid_target`, `coordinator_fallback`, `budget_paused`,
+`execution_failed`, `openings_fallback`, `memory_rejected`,
+`verification_failed` —, `round_number`, `intervention_id`, `agent_id`,
+`reason`, `detail`). Only whitelisted trace fields are copied (strings
+cut at 200 characters): never prompts, model output or transcript text.
+
+REST interventions (detail and snapshot) also carry `repetition_flags`
+(Phase 5, additive: the `intervention.flagged` payload fields, oldest
+first; `[]` for unflagged turns), so badges survive a reload.
 
 `config.fact_check_enabled` (default `true`) is accepted on creation and
 returned by the defaults; it only takes effect in documentary mode.
+`config.pause_after_each_intervention` (additive; `true` by default on
+creation and in the defaults, `false` on the model) enables the automatic
+pause above.
 `verifications` lists one entry per round verification (empty for older
 debates or before the first round ends), with the same shape as the
 `round.verified` payload: `round_number`, `status`, `model`, `error`,
@@ -1509,19 +2004,21 @@ Client messages are the nine moderator commands of the
 
 | Type | Payload | Notes |
 |------|---------|-------|
-| `debate.snapshot` | GET detail + `live_intervention` (`null` or started fields + `text`) | Sent once on connect; its `seq` is the cursor. |
+| `debate.snapshot` | GET detail + `live_intervention` (`null` or started fields + `text`) + `live_interventions` (all of them, by sequence) | Sent once on connect; its `seq` is the cursor. Several live interventions only during parallel openings. |
 | `debate.status` | `status`, `reason`, `message` | `message` is Spanish or `null`. |
 | `round.started` | `round_number`, `resumed?` | `resumed: true` when a paused or interrupted round is reopened. |
 | `round.completed` | `round_number`, `status`, `reason` | `completed` or `cancelled`. |
 | `round.verified` | Same as a REST `verifications` entry (incl. `attempt`, `attempts`, finding `ref`/`resolution`/`flags` and evidence dates) | After the round's verification is persisted; also for `failed`, `paused`, `skipped`, `cancelled` and `not_applicable`, and after each retry. Before the next `round.started`. |
 | `claim.resolved` | `claim_id`, `ref`, `round_number` (of the claim), `speaker_id`, `resolution`, `resolved_by_intervention_id`, `resolved_at` | After the resolving `intervention.completed`, with that intervention's id. |
-| `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by` | |
+| `intervention.started` | `intervention_id`, `party_id`, `acronym`, `display_name`, `round_number`, `sequence`, `kind`, `reason`, `addressed_by`, `selection_note?` | `selection_note` only when the hybrid coordinator chose (see [Hybrid coordinator](#hybrid-coordinator)). |
 | `intervention.token` | `text` | Append to that intervention id only. |
 | `intervention.completed` | `intervention` | Same shape as REST interventions (incl. `truncated`, `evidence_status`, `citations`, `invalid_citation_markers`) except `event_seq`, which is the envelope `seq`. |
-| `intervention.cancelled` | `reason` | Discard the partial text. `moderator_pause` (debate goes `paused`) or `moderator_message` (debate stays `running`). |
+| `intervention.cancelled` | `reason` | Discard the partial text. `moderator_pause` (debate goes `paused`), `moderator_message` (debate stays `running`) or `execution_failed` (a parallel opening whose call failed; it opens later). |
 | `correction.recorded` | `intervention_id`, `claim_id`, `ref`, `kind` | Every stored correction row, after any `claim.resolved` of that intervention. |
 | `cost.updated` | `total_eur`, `by_agent`, `remaining_eur`, `max_cost_eur`, `actual_eur`, `estimated_eur`, `has_incomplete`, `committed_eur` | Decimal strings; see the call ledger. `committed_eur` = `max(total, guard.committed)`. |
 | `budget.updated` | `max_cost_eur`, `previous_eur`, `committed_eur`, `remaining_eur`, `command_id` | After a `set_budget` is stored. |
+| `challenge.created` / `challenge.resolved` | A `GET …/challenges` entry | After the commit: a turn's right after its `intervention.completed` (resolved, then created; that payload also lists `challenges`: `id`, `target_agent_id`, `kind`), expiries right after `round.started`, drops right after the topic change, a `repeated_answered` drop right after its turn's `intervention.flagged`; replace by `id`. |
+| `intervention.flagged` | `id`, `kind`, `speaker_id`, `compared_intervention_id`, `counterpart_id`, `challenge_id`, `after_topic_change`, `ngram_score`, `embedding_score`, `reason`, `created_at` | A persisted party turn was flagged for repetition (diagnostic; its text never changes), after the turn's own events; `intervention_id` is the flagged turn. |
 | `question.updated` | Same shape as a `directed_questions` entry | After the commit of a creation, an answer or a terminal outcome (see [Directed questions](#directed-questions)); replace by `id`. |
 | `command.accepted` | `command_id`, `type` | Sender only, `seq: null`, after the effect is persisted. |
 | `command.rejected` | `command_id`, `type`, `code`, `message` | Sender only, `seq: null`. Phase 4.1 codes: `question_unanswerable`, `command_interrupted`. A resent `command_id` replays the stored ack. |
@@ -1535,6 +2032,157 @@ Client messages are the nine moderator commands of the
 | Reconnect | Always yields a fresh snapshot; the client adopts its `seq` as cursor. |
 | Disconnect | Only unsubscribes; the debate keeps running. |
 
+## Observability
+
+Local only (`agora.observability`): nothing is sent anywhere.
+
+### Structured logs
+
+`configure_logging(settings)` runs first in the app lifespan (and its
+shutdown last). The root logger gets one `DroppingQueueHandler`: the
+calling thread copies the record (message formatted, correlation ids
+captured, exception rendered) and enqueues it with `put_nowait` on a
+queue of `AGORA_LOG_QUEUE_SIZE`; a full queue drops and counts the
+record (a `logging.records_dropped` warning reports the count at
+shutdown). A `QueueListener` thread writes:
+
+- `<AGORA_LOG_DIR>/agora.log`: JSON lines, rotated at
+  `AGORA_LOG_MAX_BYTES` keeping `AGORA_LOG_BACKUP_COUNT` backups;
+- stderr: human readable (`… [event=… debate_id=…]`), JSON with
+  `AGORA_LOG_JSON_CONSOLE`.
+
+Handler errors are counted and swallowed (never raised, never printed),
+so logging can never break a debate. An unusable log directory disables
+the file only (warning `logging.file_unavailable`).
+
+A JSON line holds `ts` (ISO UTC), `level`, `logger`, `message`, `event`
+(the `extra={'event': …}` name, e.g. `coordinator.decision`,
+`debate.failed`, `debate.budget_paused`, `trace.write_failed`), the bound
+correlation ids, the other `extra` fields and `exc_type` / `exc`.
+
+Correlation ids (`bind_log_context`, `contextvars`): `debate_id`,
+`round_id` (the round number: rounds are keyed by debate and number),
+`intervention_id`, `agent_id`, `request_id`, `command_id`,
+`llm_call_id`. The runner binds `debate_id` for the whole run task;
+asyncio copies the context per task, so ids never leak between debates.
+
+Redaction (`redact`, applied to messages, extra fields and trace
+payloads): keys containing `api_key`, `authorization`, `password`,
+`secret`, `credential`, `cookie`, or named `token` / `*_token` are
+masked (`[REDACTED]`; token *counts* such as `prompt_tokens` stay);
+strings lose `sk-…`, `AIza…`, `gh*_…`, `xai-…` keys and `Bearer …`
+values. Prompts, passages and interventions are never logged in full:
+`content_summary(text)` gives length and a 12-hex sha256, plus a
+redacted preview only with `AGORA_LOG_CONTENT=true`.
+
+### LLM call diagnostics
+
+`MeteredLLMClient` is the single choke point, so it logs every call
+(logger `agora.llm.calls`, `agora.observability.llm`). The ledger
+`call_id` is the `llm_call_id`; it is bound with `debate_id`,
+`agent_id`, `intervention_id` and `round_id` while the metered client
+works on the call (the whole `complete`; for `stream`, around the metered
+steps only, since an async generator cannot hold a context across its
+yields).
+
+| Event | Level | When |
+|-------|-------|------|
+| `llm.call.started` | DEBUG | Worst case reserved, `pending` row written |
+| `llm.call.completed` | INFO | Response received (`actual` / `estimated`), with `finish_reason` |
+| `llm.call.failed` | WARNING | Error: `error_type` (class name), adapter `provider_error` / `status_code`; never the message |
+| `llm.call.timeout` | WARNING | `LLMTimeoutError` / `TimeoutError` |
+| `llm.call.cancelled` | INFO | Task cancelled (`reason=cancelled`) or stream closed early (`closed_early`) |
+| `llm.cache.hit` | INFO | Answer served from a cache without a call (`cache`: `verification` or `claim_extraction`) |
+
+Fields: `llm_call_id`, `model`, `provider` (the LiteLLM `provider/`
+prefix, `unknown` without one), `purpose`, `agent_id`, `debate_id`,
+`round_number`, `intervention_id`, `prompt_tokens`,
+`completion_tokens`, `estimated_cost_eur` (worst case),
+`cost_eur`, `latency_ms`, `attempts` (always 1: the adapters do not
+retry; the fact-checker's truncation retry is a separate call and row),
+`cache_hit`, `accounting_status`, `pricing_source`. No prompt or reply
+text, no keys.
+
+### RAG and verification diagnostics
+
+Phase 5 T8. Neither event ever carries a query, claim, passage or
+intervention text.
+
+`rag.retrieval` (INFO, logger `agora.orchestration.grounding`, plus a
+`retrieval` trace event with the same compact payload) for every
+grounding search, failed ones included: `duration_ms` (wall time of the
+lookup), `query_length`, `passages`, `candidates`, `top_score` (best
+candidate, even below the floor) and `min_score` (lowest returned),
+rounded to 3 decimals, `party_filter` and `party_quota` (reserved
+slots), `document_ids` (at most 20), `cache_hit`, `empty_reason` and
+`error` (exception class). Empty reasons: `no_index` (no service or the
+knowledge runtime failed), `no_documents` (the index matched nothing),
+`below_min_score` (every candidate under `AGORA_RETRIEVAL_MIN_SCORE`),
+`filtered_out` (good candidates removed by deduplication or the char
+budget); `None` with passages or for a blank query. The fact-checker's
+own searches are summarized by `verification.round`.
+
+`verification.round` (INFO, logger `agora.orchestration.fact_check`,
+plus a `verification` trace event, `agent_id` `fact_checker`) at the end
+of every attempt, whatever its outcome: `attempt`, `status`, `error`,
+`claims_extracted`, `claims_verifiable`, `claims_verified`, `verdicts`
+(counts by status), `evidence_ids` (chunk ids, at most 20),
+`verification_cache_hits`, `extraction_cache_hit`, `llm_calls`,
+`llm_call_ids` (the fact-checker's calls of the attempt: it passes its
+own 32-hex `metadata['llm_call_id']`, which the metered client adopts as
+the ledger `call_id`), `latency_ms` and `cost_eur` (the attempt's share
+of the ledger). A diagnostics error is logged and never fails the
+stage.
+
+`memory.context_built` (T5) already carries the recent count, summary
+version and size, excerpts, truncations and the whole context size; T8
+fixed the truncation count of the excerpts fallback (a turn left out was
+counted twice when it was also long). The summarizer's cost is in
+`load_usage_diagnostics(...).summary`.
+
+### Diagnostic trace
+
+`debate_trace_events` (migration 18) is an operational trace, separate
+from the immutable transcript: one row per event with `kind`
+(`speaker_selected`, `moderator_command`, `challenge`, `topic_changed`,
+`retrieval`, `verification`, `memory_updated`, `budget_paused`,
+`execution_failed`, `openings_batch`, `repetition`), optional `round_number` / `intervention_id` /
+`agent_id`, and a small JSON payload (redacted; strings cut, a payload
+over 4 KiB replaced by `{truncated, bytes}`); never transcript text.
+`SqliteTraceRepository.list_for_debate` returns a debate's events in
+recording order (`id`, AUTOINCREMENT) for reconstruction.
+`list_warnings(debate_id, limit=)` selects the events worth the
+moderator's attention (repetition flags, expired / dropped / invalid
+challenges, coordinator decisions with an `llm_failed:*` or
+`llm_rejected:*` fallback, budget pauses, execution failures,
+parallel-opening fallbacks, rejected memory summaries and failed
+verifications), oldest first.
+
+Written today: `speaker_selected` (select_speaker step: reason,
+reserved sequence, `pending_challenges` counts and the coordinator's
+decision record, see [Hybrid coordinator](#hybrid-coordinator);
+listed by `list_coordinator_decisions`), `challenge`
+(`created`, `resolved`, `expired`, `dropped`, `invalid_target`),
+`budget_paused` (reason), `execution_failed` (reason, error type; also a
+failed parallel opening), `openings_batch` (see
+[Parallel openings](#parallel-openings)), `repetition` (kind, scores,
+compared turn, reason; see
+[Repetition and circularity](#repetition-and-circularity)) and
+`memory_updated` (see [Hybrid memory](#hybrid-memory)), `retrieval`
+and `verification` (see
+[RAG and verification diagnostics](#rag-and-verification-diagnostics)).
+
+Transactions: each run's `TraceRecorder` writes through its **own**
+connection (`SqliteTraceRepository.open`, opened lazily on the first
+event, closed when the run ends), committing per event, like the event
+sequence store. On the run's connection a committing write could commit
+or roll back an open `transaction` block, which the transaction rules
+forbid; buffering until the run ends would lose the trace of a crash.
+WAL serializes it with the run's millisecond `BEGIN IMMEDIATE` blocks; a
+1 s busy timeout bounds the wait. Fail-safe: any error (open, insert,
+close) is logged as `trace.write_failed`, counted, and the event is
+dropped; the debate goes on and the next event reopens the store.
+
 ## Settings
 
 All settings are environment variables (or `.env`, never committed).
@@ -1543,11 +2191,32 @@ All settings are environment variables (or `.env`, never committed).
 |----------|---------|---------|
 | `AGORA_DATA_DIR` | `data` | Holds `agora.db` (app) and `checkpoints.db` (LangGraph). |
 | `AGORA_LOG_LEVEL` | `INFO` | Logging level. |
+| `AGORA_LOG_DIR` | `<data_dir>/logs` | Directory of the rotated JSON-lines log `agora.log`. |
+| `AGORA_LOG_MAX_BYTES` | `10485760` | Rotation size of the log file (≥ 1024). |
+| `AGORA_LOG_BACKUP_COUNT` | `5` | Rotated files kept (1–100). |
+| `AGORA_LOG_JSON_CONSOLE` | `false` | `true` writes JSON lines to the console too. |
+| `AGORA_LOG_CONTENT` | `false` | `true` adds redacted previews of prompts/passages to logs (length + hash only by default). |
+| `AGORA_LOG_QUEUE_SIZE` | `10000` | Records waiting for the log writer thread; a full queue drops (and counts) new ones. |
 | `AGORA_LLM_BACKEND` | `fake` | `fake` (no keys, no network; offers only `fake/debate`) or `litellm` (offers the curated Gemini profiles). |
 | `AGORA_DEFAULT_MODEL` | `fake/debate` | Default debate model (the default of `GET /api/models`, listed first when the backend does not offer it); used by debates stored without a model. |
 | `AGORA_LLM_TIMEOUT_SECONDS` | `60.0` | Per-call timeout. |
 | `AGORA_LLM_TEMPERATURE` | `0.7` | Sampling temperature of speaker turns, every catalog model included (the fact-checker uses `0.0`). |
 | `AGORA_FACT_CHECK_MODEL` | unset | Fact-checker model for every debate; unset uses each debate's model. |
+| `AGORA_COORDINATOR_MODEL` | unset | Model of the hybrid coordinator (Phase 5); unset uses each debate's model. |
+| `AGORA_SUMMARY_MODEL` | unset | Model of the memory summarizer (Phase 5); unset uses each debate's model. |
+| `AGORA_CLAIM_EXTRACTION_MODEL` | unset | Model of the fact-checker's claim extractor (Phase 5 T8); unset uses the fact-check model, then each debate's model. |
+| `AGORA_MEMORY_SUMMARY_BATCH` | `4` | Older party turns (1–50) that must accumulate since the last summary version before the summarizer runs. |
+| `AGORA_MEMORY_SUMMARY_MAX_CHARS` | `2000` | Rendered size limit (200–20000) of the memory summary, also the budget of the fallback excerpts. |
+| `AGORA_MEMORY_SUMMARY_TIMEOUT_SECONDS` | `20.0` | Timeout (> 0, ≤ 300) of one summarizer call; exceeding it rejects that version. |
+| `AGORA_MAX_PARALLEL_LLM_CALLS` | `3` | Opening statements streaming at once (1–16) when a debate's `parallel_openings` is on. |
+| `AGORA_REPETITION_DETECTION_ENABLED` | `true` | Checks every party turn for repetition and circularity (no LLM call); `false` flags nothing. |
+| `AGORA_REPETITION_SIMILARITY_THRESHOLD` | `0.94` | Local embedding cosine (0–1) at which two turns are near duplicates (calibrated for e5-small, see [Repetition and circularity](#repetition-and-circularity)). |
+| `AGORA_REPETITION_NGRAM_THRESHOLD` | `0.5` | Word 3-gram Jaccard (> 0, ≤ 1) at which two turns are near duplicates. |
+| `AGORA_CHALLENGE_EXPIRY_ROUNDS` | `2` | A pending challenge expires when this many rounds started after its own (1–50). |
+| `AGORA_MAX_PAIR_EXCHANGES` | `2` | Consecutive challenge answers between the same two parties before the coordinator defers to balance (1–50). |
+| `AGORA_HYBRID_COORDINATION_ENABLED` | `true` | Lets the coordinator model break real balance ties; `false` keeps every turn deterministic. |
+| `AGORA_COORDINATOR_TIMEOUT_SECONDS` | `8.0` | Timeout (> 0, ≤ 120) of one coordinator call; exceeding it keeps the deterministic choice. |
+| `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` | `2` | Coordinator LLM calls allowed per round (0–50; 0 never calls). |
 | `AGORA_FACT_CHECK_TIMEOUT_SECONDS` | `120.0` | Wall-clock limit (> 0) of one round verification, every call included (a truncation retry too); exceeding it fails the round with error `timeout`. |
 | `AGORA_FAKE_STREAM_DELAY_SECONDS` | `0.0` | Delay between fake tokens (makes streaming visible). |
 | `AGORA_USD_TO_EUR_RATE` | `0.92` | Manually maintained conversion rate. |
@@ -1577,8 +2246,11 @@ from the environment.
 
 Debate limits (`DebateConfig`, per debate): `rounds` 3,
 `max_interventions_per_round` 10, `max_words_per_intervention` 300
-(20–2000), `max_cost_eur` 1.0, `grounding_mode` `simulation`,
-`fact_check_enabled` `true` (documentary only).
+(20–2000), `max_cost_eur` 1.0, `grounding_mode` `documentary` for new debates (legacy stored
+configs without the field load as `simulation`),
+`fact_check_enabled` `true` (documentary only),
+`pause_after_each_intervention` `true` for new debates (the model and legacy
+stored configs default to `false`, so they never start pausing).
 
 ## Factual integrity
 
@@ -1607,8 +2279,8 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
 | `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color; the awaiting verification; `contradictionViews` |
 | `src/ui/documentMetadata.ts` | Pure: document date/version labels and the changed-fields PATCH body |
-| `src/components/` | `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
-| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle) |
+| `src/components/` | `PendingReplies`, `DiagnosticsPanel` (Phase 5), `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
+| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle), `DiagnosticsContainer` (Phase 5) |
 
 ### Verification panel
 
@@ -1621,7 +2293,7 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Neutral | No per-party scores, counts or rankings. Verdict colors are fixed status colors (never party colors) with text and border style. |
 | Statuses | Failure codes map to Spanish reasons (unknown ones read `Motivo: …`); `not_applicable` reads «No aplica en modo simulación» or «verificación desactivada». |
 | Labels | The intervention badge reads «Validación de citas: …», kept apart from the verdicts. |
-| Setup | «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
+| Setup | «Pausar automáticamente tras cada intervención (para poder leer)» checkbox, checked by default (`pause_after_each_intervention`); «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
 | Findings (3.1) | Each finding shows its `ref` (anchor `#finding-<claim_id>`), its resolution, temporal flags («Conflicto temporal entre versiones», «Fuente sin fecha», «Existen otras versiones de la fuente — revisar») and each passage's date and version snapshot. `skipped` reads «Continuada sin verificación». |
 
 ### Verification decision controls
@@ -1681,7 +2353,7 @@ command/ack path.** It is hidden for terminal debates.
 |---------|-----------|
 | Moderator rows | `interventionViews` → `TranscriptView` (`party` \| `moderator` \| `topic`); `ModeratorMessageCard`: neutral dashed card «Moderador», kind label, recipient chip «→ Partido» with text, link to the referenced intervention |
 | Topic changes | Inline «Nuevo tema: …» divider (`TopicDivider`) |
-| Status bar | `Pausando…`, `moderator_pause` reason, resume hint for `interrupted`, «Presupuesto restante», «Interviene» (speaking party), «Tema actual» (only when it differs from the question) |
+| Status bar | `Pausando…`, `moderator_pause` and `auto_pause` reasons (the latter points to «Reanudar», which is highlighted), resume hint for `interrupted`, «Presupuesto restante», «Interviene» (speaking party), «Tema actual» (only when it differs from the question) |
 | Live state | `budget.updated` updates `costs`, `debate.config` and `budgetChanges`; `currentTopic` from `current_topic` and live `topic_change` rows; snapshot interventions deduplicated by id |
 | Directed questions (4.1) | Reducer `directedQuestions`: the snapshot replaces, `question.updated` upserts by id (`seq` cursor), ordered by `created_at`, id. Under each directed message card (`debate/questions.ts`, `ModeratorEntry`): «Pendiente de respuesta», «Respondida · Ver respuesta» (link to the answer), «Cancelada: …» with the reason, «Sin respuesta posible con los límites actuales del debate»; an unknown status shows no line (never a code). «Preguntas pendientes: N» in the panel. |
 | New rejections (4.1) | `question_unanswerable` and `command_interrupted` show the server's Spanish message like any `command.rejected` |
@@ -1695,6 +2367,18 @@ command/ack path.** It is hidden for terminal debates.
 | Upload | Sends only non-blank metadata fields. |
 | Edit | «Editar fechas y versión» opens an inline form that PATCHes only the changed fields (emptied -> `null`) and shows `422` messages per field (`ApiError.fieldErrors`). |
 | Refresh | The list reloads after an upload or edit that involves sibling versions. |
+
+### Direct challenges, repetition and diagnostics (Phase 5)
+
+| Piece | Behaviour |
+|-------|-----------|
+| Challenges state | Not in the snapshot: `DebateContainer` fetches `GET …/challenges` on every (re)connect (`challengesLoaded`, ignored for another debate); `challenge.created` / `challenge.resolved` upsert by id; a settled challenge is never replaced by a loaded `pending` copy; a snapshot of the same debate keeps them. |
+| Challenge chips | `InterventionCard` lists the challenges a turn raised («Interpelaciones»): kind label (Reto, Pregunta, Aclaración, Petición de réplica) + the target's `@HANDLE` badge in its party color. A turn that answered challenges shows «Responde a @SIGLAS» linking to the challenging turn. |
+| Pending replies | `PendingReplies` («Réplicas pendientes», hidden when empty): who owes a reply to whom, kind and round, linking to the challenge. |
+| Repetition badges | REST/snapshot `repetition_flags` plus live `intervention.flagged` (added once per flag id). Discreet badge «Argumento repetido» / «Intercambio circular» / «Reto ya respondido» with a Spanish tooltip built from the flag's structured fields; the text never changes. |
+| Selection note | `selection_note` of `intervention.started` shows, muted, on the live card only. |
+| Diagnostics | `DiagnosticsContainer` («Diagnóstico», collapsed after the transcript): fetches `GET …/diagnostics` when opened, on «Actualizar» and when `costs.total_eur` changes while open; `DiagnosticsPanel` renders plain tables (usage per agent and purpose with system agents named, totals, caches, latest coordinator decisions with model use / fallback, warnings) and loading / error states. No chart library. |
+| Unknown events | The socket parser drops unknown types; the reducer leaves state unchanged for any it does not handle. |
 
 ### Party identity in the UI
 
@@ -1787,6 +2471,16 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Previous turn in the query | The retrieval query still includes the previous speaker's turn, so the global block leans towards that speaker's party; the reserved share only guarantees a floor for the current one. |
 | Own char share skips | An own passage that would exceed the own share of the character budget is skipped (never truncated) after the first one, even if the whole budget had room. |
 | Party attribution | Relies on the explicit `party_id` given at upload; unattributed documents never prove a party position. |
+| Sequence gaps on failed openers | A parallel opener whose call fails leaves a gap in the intervention sequences (it opens later with a new one). |
+| Retrieval logs on batch fallback | When a parallel batch falls back to the sequential path, the other openers' retrieval logs from the shared preparation stay, so they appear twice once those parties really open. |
+| Challenge expiry is rare | Pending challenges expire after `AGORA_CHALLENGE_EXPIRY_ROUNDS` started rounds; in short debates most leftovers expire only when the debate finishes. |
+| English reason codes | Diagnostics show machine reasons (`llm_skipped:call_cap`, `repeated_answered`, repetition reasons such as `exact repeat of its intervention #3`) in English; the panel's labels are Spanish. |
+| Low retrieval-cache hit rate | Each turn's query includes the latest intervention, so ordinary turns rarely hit; the gains are one embedding per text across party quotas and filtered/global claim searches. |
+| Trace kinds not written | `moderator_command` and `topic_changed` are declared trace kinds but nothing writes them yet; commands live in `moderator_commands`, topic changes in the transcript. |
+| Circular cap is often pre-empted | A circular exchange usually also repeats an answered challenge, which is dropped at once; the round-wide pair cap then matters only for challenges created later in the round. |
+| Repetition semantics in simulation | Only documentary debates embed turns (local model already loaded); simulation debates use the lexical signals only, so paraphrases there are missed. |
+| Hybrid coordinator scope | The model is asked only on a balance tie with a value signal, at most `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` times per round; a resumed round counts its calls from zero. |
+| Memory is not evidence | Summaries keep intervention references and epistemic categories, but a real model may still summarize poorly; a rejected version falls back to excerpts and the batch is not retried until more turns accumulate. |
 
 ### `.env.example`
 
@@ -1797,15 +2491,18 @@ It does not list the Phase 2 knowledge settings yet; the README gives
 the lines to append
 (the defaults apply without them). Since Phase 4.1 it lists
 `AGORA_MAX_BUDGET_EUR=100` (`Decimal` > 0, the cap for `set_budget`).
+The Phase 5 settings are not in it yet (the file is user-owned); the
+lines to append are in `odd/tasks/phase-5-advanced-debate-dynamics.md`
+(«Manual `.env.example` additions»), and the defaults apply without
+them.
 
 ## Deferred on purpose
 
 | Item | Phase |
 |------|-------|
 | OCR for scanned PDFs | Later |
-| LLM coordinator fallback and the rest of Phase 5 (needs explicit authorization) | 5 |
+| Phase 6 (scope not defined yet; not started; needs explicit authorization) | 6 |
 | Semantic checking of the visible correction wording | Later |
-| Parallel openings, summaries | Later |
 | Debate history browser | Later |
 | Web search (wired only when enabled, so a disabled debate has no code path to the web) | Later |
 

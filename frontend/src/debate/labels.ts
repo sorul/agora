@@ -1,6 +1,7 @@
 // Spanish labels for codes sent by the backend.
 
 import type {
+  ChallengeKind,
   ClaimKind,
   ClaimResolution,
   DebateStatus,
@@ -13,7 +14,9 @@ import type {
   GroundingMode,
   IngestAction,
   InterventionKind,
+  DiagnosticWarningKind,
   ModeratorMessageKind,
+  RepetitionKind,
   RoundVerificationStatus,
   SourceType,
   Uncertainty,
@@ -48,6 +51,8 @@ const AWAITING_EXPLANATION =
 const REASON_LABELS: Record<string, string> = {
   moderator_stop: 'El moderador ha detenido el debate.',
   moderator_pause: 'Debate en pausa por el moderador.',
+  auto_pause:
+    'Pausa automática tras la intervención. Pulsa Reanudar para continuar.',
   server_shutdown: 'El servidor se ha detenido y el debate se interrumpió.',
   budget_exhausted: 'Debate en pausa: se ha alcanzado el presupuesto máximo.',
   pricing_unavailable:
@@ -116,6 +121,18 @@ export const INGEST_ACTION_LABELS: Record<IngestAction, string> = {
 export const GROUNDING_MODE_LABELS: Record<GroundingMode, string> = {
   simulation: 'Simulación',
   documentary: 'Documental',
+}
+
+// What each mode means, shown next to its radio in the setup form.
+export const GROUNDING_MODE_DESCRIPTIONS: Record<GroundingMode, string> = {
+  documentary:
+    'Los portavoces se basan en los documentos subidos (programas, etc.), ' +
+    'citan sus fuentes y cada ronda se verifica con un verificador ' +
+    'independiente. Requiere al menos un documento indexado.',
+  simulation:
+    'Sin documentos: el modelo improvisa las posturas de cada partido, ' +
+    'marcadas como [hipotético]. No hay citas ni verificación. Útil solo ' +
+    'para probar la mecánica del debate.',
 }
 
 export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
@@ -347,3 +364,59 @@ export const QUESTION_REASON_LABELS: Record<string, string> = {
 
 export const QUESTION_REASON_UNKNOWN = 'sin motivo indicado'
 
+
+// Kind of a direct challenge between parties.
+export const CHALLENGE_KIND_LABELS: Record<ChallengeKind, string> = {
+  challenge: 'Reto',
+  question: 'Pregunta',
+  clarification: 'Aclaración',
+  reply_request: 'Petición de réplica',
+}
+
+// Badge of a repetition flag (diagnostic; the text never changes).
+export const REPETITION_LABELS: Record<RepetitionKind, string> = {
+  exact: 'Argumento repetido',
+  near_duplicate: 'Argumento repetido',
+  circular_exchange: 'Intercambio circular',
+  repeated_challenge: 'Reto ya respondido',
+}
+
+// Agora's own agents in the diagnostics view.
+export const SYSTEM_AGENT_LABELS: Record<string, string> = {
+  coordinator: 'Coordinador',
+  summarizer: 'Resumidor de memoria',
+  fact_checker: 'Verificador',
+}
+
+// LLM call purposes in the diagnostics view; unknown ones show verbatim.
+export const PURPOSE_LABELS: Record<string, string> = {
+  intervention: 'Intervención',
+  claim_extraction: 'Extracción de afirmaciones',
+  fact_check: 'Verificación',
+  coordination: 'Coordinación',
+  summary: 'Resumen de memoria',
+}
+
+// Why the coordinator gave the turn; unknown reasons show verbatim.
+export const DECISION_REASON_LABELS: Record<string, string> = {
+  moderator_priority: 'Prioridad del moderador',
+  pending_reply: 'Réplica pendiente',
+  reply_request: 'Petición de réplica',
+  opening: 'Apertura',
+  balance: 'Equilibrio de turnos',
+  balance_llm: 'Desempate del coordinador',
+}
+
+export const WARNING_KIND_LABELS: Record<DiagnosticWarningKind, string> = {
+  repetition: 'Repetición',
+  challenge_expired: 'Reto caducado',
+  challenge_dropped: 'Reto descartado',
+  challenge_invalid_target: 'Mención no válida',
+  coordinator_fallback: 'Fallo del coordinador (se mantuvo la regla)',
+  budget_paused: 'Pausa por presupuesto',
+  execution_failed: 'Fallo de ejecución',
+  openings_fallback: 'Aperturas en serie',
+  memory_rejected: 'Resumen de memoria descartado',
+  verification_failed: 'Verificación fallida',
+  other: 'Aviso',
+}

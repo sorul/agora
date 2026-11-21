@@ -20,6 +20,13 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from agora.billing.attribution import (
+  FACT_CHECKER_AGENT_ID as FACT_CHECKER_AGENT_ID,
+)
+from agora.billing.attribution import (
+  PURPOSE_CLAIM_EXTRACTION,
+  PURPOSE_FACT_CHECK,
+)
 from agora.knowledge.metadata import format_source_metadata
 from agora.knowledge.models import RetrievedPassage
 from agora.knowledge.untrusted import neutralize_passage
@@ -28,9 +35,8 @@ from agora.verification.models import Claim, SourceContext
 
 PROMPT_VERSION = 'fact-check-v2'
 
-EXTRACTION_PURPOSE = 'claim_extraction'
-VERIFICATION_PURPOSE = 'fact_check'
-FACT_CHECKER_AGENT_ID = 'fact_checker'
+EXTRACTION_PURPOSE = PURPOSE_CLAIM_EXTRACTION
+VERIFICATION_PURPOSE = PURPOSE_FACT_CHECK
 
 INTERVENTIONS_OPEN = '<intervenciones>'
 INTERVENTIONS_CLOSE = '</intervenciones>'

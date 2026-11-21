@@ -16,6 +16,7 @@ from agora.llm.ports import (
 )
 
 Responder = Callable[[LLMRequest], str]
+Delay = Callable[[LLMRequest], float]
 
 # Split points where whitespace ends and a word begins; joining the parts
 # restores the original text exactly.
@@ -46,7 +47,8 @@ class FakeLLM:
   `chunk_chars`-character slices that may split words, as real providers
   do. Scripted responses and responders are not held to any word limit.
   Replies finish with `finish_reason` (`'stop'` by default); a scripted
-  `FakeReply` carries its own.
+  `FakeReply` carries its own. `delay_for` (seconds per request) makes
+  `complete` wait before answering, e.g. to simulate a timeout.
   """
 
   def __init__(
@@ -59,6 +61,7 @@ class FakeLLM:
     report_usage: bool = True,
     chunk_chars: int | None = None,
     finish_reason: str | None = 'stop',
+    delay_for: Delay | None = None,
   ) -> None:
     if chunk_chars is not None and chunk_chars < 1:
       raise ValueError('chunk_chars must be at least 1')
@@ -69,10 +72,14 @@ class FakeLLM:
     self._model = model
     self._chunk_delay = chunk_delay_seconds
     self._report_usage = report_usage
+    self._delay_for = delay_for
     self.requests: list[LLMRequest] = []
 
   async def complete(self, request: LLMRequest) -> LLMResponse:
     self.requests.append(request)
+    delay = 0.0 if self._delay_for is None else self._delay_for(request)
+    if delay > 0:
+      await asyncio.sleep(delay)
     return self._respond(request)
 
   async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:

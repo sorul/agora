@@ -34,10 +34,12 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'max_words_per_intervention': 300,
     'max_cost_eur': '1',
     'web_search_enabled': False,
-    'grounding_mode': 'simulation',
+    'grounding_mode': 'documentary',
     'memory_recent_interventions': 10,
     'fact_check_enabled': True,
     'model': 'fake/debate',
+    'parallel_openings': True,
+    'pause_after_each_intervention': True,
     'grounding_modes': ['simulation', 'documentary'],
     'max_budget_cap_eur': '100',
   }
@@ -49,7 +51,11 @@ def test_create_debate_returns_it_with_its_config(client: TestClient) -> None:
     json={
       'question': '  ¿Qué hacemos con la vivienda?  ',
       'party_ids': PARTY_IDS[:2],
-      'config': {'rounds': 2, 'max_cost_eur': '0.5'},
+      'config': {
+        'rounds': 2,
+        'max_cost_eur': '0.5',
+        'grounding_mode': 'simulation',
+      },
     },
   )
 
@@ -130,3 +136,54 @@ def test_debate_detail_after_a_run(client: TestClient) -> None:
   assert costs['actual_eur'] == '0'
   assert costs['estimated_eur'] == '0'
   assert costs['has_incomplete'] is False
+
+
+def test_new_debates_default_to_documentary_without_documents(
+  client: TestClient,
+) -> None:
+  response = client.post(
+    '/api/debates',
+    json={'question': '¿Vivienda?', 'party_ids': PARTY_IDS[:2]},
+  )
+
+  assert response.status_code == 422
+  assert response.json()['detail'][0]['loc'] == [
+    'body',
+    'config',
+    'grounding_mode',
+  ]
+
+
+def test_simulation_is_still_selectable_explicitly(
+  client: TestClient,
+) -> None:
+  response = client.post(
+    '/api/debates',
+    json={
+      'question': '¿Vivienda?',
+      'party_ids': PARTY_IDS[:2],
+      'config': {'grounding_mode': 'simulation'},
+    },
+  )
+
+  assert response.status_code == 201
+  assert response.json()['config']['grounding_mode'] == 'simulation'
+
+
+def test_new_debates_pause_after_each_intervention_by_default(
+  client: TestClient,
+) -> None:
+  def create(config: dict[str, object]) -> bool:
+    response = client.post(
+      '/api/debates',
+      json={
+        'question': '¿Vivienda?',
+        'party_ids': PARTY_IDS[:2],
+        'config': {'grounding_mode': 'simulation', **config},
+      },
+    )
+    assert response.status_code == 201
+    return bool(response.json()['config']['pause_after_each_intervention'])
+
+  assert create({}) is True
+  assert create({'pause_after_each_intervention': False}) is False

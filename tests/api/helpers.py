@@ -15,7 +15,13 @@ def create_debate(client: TestClient, **config: Any) -> str:
     json={
       'question': '¿Cómo mejorar el transporte público?',
       'party_ids': party_ids,
-      'config': {'rounds': 1, 'max_words_per_intervention': 20, **config},
+      'config': {
+        'rounds': 1,
+        'max_words_per_intervention': 20,
+        'grounding_mode': 'simulation',
+        'pause_after_each_intervention': False,
+        **config,
+      },
     },
   )
   assert response.status_code == 201, response.text

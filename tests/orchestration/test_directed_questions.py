@@ -349,7 +349,9 @@ async def test_a_question_created_during_a_turn_is_not_resolved_by_it(
   env: Env,
 ) -> None:
   env.bus = GatedBus('intervention.token')
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create(
+    parallel_openings=False, rounds=1, max_interventions_per_round=4
+  )
   runner = env.runner(fake_llm())
   await runner.start('d1')
   await asyncio.wait_for(env.bus.reached.wait(), 30)

@@ -5,6 +5,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
 
+from agora.debate.challenges import Challenge
 from agora.debate.commands import CommandRecord, PendingCommand
 from agora.debate.models import (
   Debate,
@@ -14,6 +15,8 @@ from agora.debate.models import (
   RoundStatus,
 )
 from agora.debate.questions import DirectedQuestion
+from agora.debate.repetition import RepetitionFlag
+from agora.debate.summaries import MemorySummaryRecord
 
 
 class DebateRepository(Protocol):
@@ -104,6 +107,59 @@ class DirectedQuestionRepository(Protocol):
     ...
 
 
+class ChallengeRepository(Protocol):
+  """Direct challenges between parties (see `agora.debate.challenges`).
+
+  Every write is no-commit: it runs inside a caller-owned
+  `UnitOfWork.transaction` (the turn's, or the topic change's).
+  """
+
+  async def insert(self, challenge: Challenge) -> Challenge:
+    """Store a new challenge; returns it with its `id`."""
+    ...
+
+  async def resolve(
+    self,
+    ids: Sequence[int],
+    intervention_id: str,
+    *,
+    debate_id: str,
+    round_number: int,
+  ) -> list[Challenge]:
+    """Mark the pending ones of `ids` answered by `intervention_id`; the
+    updated challenges (only those that were still pending)."""
+    ...
+
+  async def expire(
+    self, debate_id: str, *, created_before_round: int, round_number: int
+  ) -> list[Challenge]:
+    """Expire the pending challenges created before the given round."""
+    ...
+
+  async def drop_pending(
+    self, debate_id: str, *, reason: str, round_number: int | None
+  ) -> list[Challenge]:
+    """Drop every pending challenge of the debate with `reason`."""
+    ...
+
+  async def drop(
+    self,
+    ids: Sequence[int],
+    *,
+    debate_id: str,
+    reason: str,
+    round_number: int,
+  ) -> list[Challenge]:
+    """Drop the pending ones of `ids` with `reason`; the updated ones."""
+    ...
+
+  async def list_for_debate(self, debate_id: str) -> list[Challenge]: ...
+
+  async def pending(self, debate_id: str) -> list[Challenge]:
+    """Pending challenges, oldest first."""
+    ...
+
+
 class UnitOfWork(Protocol):
   """Groups no-commit repository writes into one short transaction.
 
@@ -174,4 +230,46 @@ class ModeratorCommandRepository(Protocol):
 
   async def save(self, record: CommandRecord) -> None:
     """`add` without committing, inside a caller-owned transaction."""
+    ...
+
+
+class MemorySummaryRepository(Protocol):
+  """Versions of a debate's memory summary (`agora.debate.summaries`).
+
+  `add` is no-commit: it runs inside a caller-owned
+  `UnitOfWork.transaction`.
+  """
+
+  async def add(self, record: MemorySummaryRecord) -> None: ...
+
+  async def latest(self, debate_id: str) -> MemorySummaryRecord | None:
+    """The highest version, whatever its status."""
+    ...
+
+  async def latest_valid(self, debate_id: str) -> MemorySummaryRecord | None:
+    """The highest `valid` version."""
+    ...
+
+  async def list_for_debate(self, debate_id: str) -> list[MemorySummaryRecord]:
+    """Every version, oldest first."""
+    ...
+
+
+class RepetitionFlagRepository(Protocol):
+  """Repetition flags of party turns (`agora.debate.repetition`).
+
+  `add` is no-commit: it runs inside the short transaction written after
+  the flagged turn was persisted.
+  """
+
+  async def add(self, flag: RepetitionFlag) -> RepetitionFlag:
+    """Store a flag; returns it with its `id`."""
+    ...
+
+  async def for_intervention(
+    self, debate_id: str, intervention_id: str
+  ) -> list[RepetitionFlag]: ...
+
+  async def list_for_debate(self, debate_id: str) -> list[RepetitionFlag]:
+    """Every flag of the debate, oldest first."""
     ...

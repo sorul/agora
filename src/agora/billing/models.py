@@ -42,7 +42,9 @@ class CostRecord(BaseModel):
   """Cost attributed to one agent call within a debate round.
 
   Each LLM call owns one row, identified by `call_id` and updated in place
-  as the call progresses (see `AccountingStatus`). `estimated` is the
+  as the call progresses (see `AccountingStatus`). `latency_ms` is the
+  wall time of the provider call (`None` while pending and for rows
+  written before migration 19). `estimated` is the
   legacy flag, always `accounting_status != 'actual'`; when only
   `estimated` is given, the status is derived from it. `pricing_source`
   names where the unit price came from (for example `litellm`).
@@ -62,6 +64,7 @@ class CostRecord(BaseModel):
   call_id: NonEmptyStr = Field(default_factory=lambda: uuid4().hex)
   accounting_status: AccountingStatus = 'actual'
   estimated: bool = False
+  latency_ms: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)
 
   @model_validator(mode='before')
@@ -102,6 +105,29 @@ class CostBreakdown(BaseModel):
       ),
       has_incomplete=any(k in ('incomplete', 'pending') for k in by_status),
     )
+
+
+class UsageStats(BaseModel):
+  """LLM usage of one agent and purpose within a debate.
+
+  Aggregates every ledger row (pending and incomplete rows included, as
+  in the cost totals). `incomplete_calls` counts `incomplete` and
+  `pending` rows; `avg_latency_ms` ignores rows without a latency and is
+  `None` when none has one. `system_agent` marks Agora's own agents
+  (fact-checker, coordinator, summarizer) as opposed to participants.
+  """
+
+  model_config = ConfigDict(frozen=True)
+
+  agent_id: str
+  purpose: str
+  system_agent: bool
+  calls: NonNegativeInt
+  incomplete_calls: NonNegativeInt
+  prompt_tokens: NonNegativeInt
+  completion_tokens: NonNegativeInt
+  cost_eur: Decimal
+  avg_latency_ms: float | None = None
 
 
 def format_eur(value: Decimal) -> str:
