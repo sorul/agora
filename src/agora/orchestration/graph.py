@@ -339,6 +339,10 @@ class DebateContext:
   # Set (under `transcript_lock`) once the coordinator decided to end the
   # open round; cleared when the next round starts or one is reopened.
   round_ending: bool = False
+  # Set by a moderator `end_round` that cut this run: the next speaker
+  # selection of the open round ends it (reason `moderator_ended`) and
+  # clears it. Never persisted; a new round clears it.
+  end_round_requested: bool = False
   # Diagnostic trace (fail-safe, its own connection); `None` records none.
   trace: TraceRecorder | None = None
   # Repetition detection after each turn (`orchestration.repetition`);
@@ -575,6 +579,7 @@ class DebateContext:
 
   async def begin_round(self, number: int) -> None:
     self.round_ending = False
+    self.end_round_requested = False
     await self.rounds.start_round(self.debate_id, number)
     self.open_round = number
     expired = await self.expire_challenges(number)
@@ -648,6 +653,14 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         max((i.sequence for i in transcript), default=0) + 1,
       )
       explanation = explain(coordinator)
+      if ctx.end_round_requested:
+        ctx.end_round_requested = False
+        explanation = Explanation(
+          EndRound(reason='moderator_ended'),
+          None,
+          (),
+          explanation.eligible,
+        )
       decision = explanation.decision
       ctx.turn_sequence = (
         next_sequence if isinstance(decision, SpeakerSelected) else None

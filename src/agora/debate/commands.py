@@ -9,10 +9,10 @@ otherwise). `payload` carries the arguments of `moderator_message`
 (`text`, `addressed_to`, `message_kind`, `refers_to_intervention_id`) and
 `change_topic` (`topic`), validated by `agora.debate.moderation`, and
 `set_budget` (`max_cost_eur`), validated by `agora.debate.budget`; the
-other commands ignore it.
+other commands (`end_round` among them) ignore it.
 
-A command whose effect runs a task (start, stop, pause, resume, the
-verification decisions, a message that cuts the turn in progress) is
+A command whose effect runs a task (start, stop, pause, resume, end_round,
+the verification decisions, a message that cuts the turn in progress) is
 first stored as a `PendingCommand` and settled once the effect is
 persisted; startup recovery settles what a crash left pending
 (`COMMAND_INTERRUPTED` when the effect cannot be confirmed).
@@ -35,6 +35,7 @@ CommandType = Literal[
   'moderator_message',
   'change_topic',
   'set_budget',
+  'end_round',
 ]
 COMMAND_TYPES: tuple[CommandType, ...] = (
   'start',
@@ -46,6 +47,7 @@ COMMAND_TYPES: tuple[CommandType, ...] = (
   'moderator_message',
   'change_topic',
   'set_budget',
+  'end_round',
 )
 CommandStatus = Literal['accepted', 'rejected']
 COMMAND_INTERRUPTED = 'command_interrupted'

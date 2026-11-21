@@ -272,7 +272,10 @@ from agora.shared.types import utc_now
 logger = logging.getLogger(__name__)
 
 StopReason = Literal['moderator_stop', 'server_shutdown']
-CancelReason = StopReason | Literal['moderator_pause', 'moderator_message']
+CancelReason = (
+  StopReason
+  | Literal['moderator_pause', 'moderator_message', 'moderator_ended']
+)
 Action = Literal[
   'start', 'retry_verification', 'skip_verification', 'resume', 'continue'
 ]
@@ -285,6 +288,9 @@ AUTO_PAUSE_MESSAGE = (
   'Pausa automática tras la intervención. Pulsa Reanudar para continuar.'
 )
 MESSAGE_REASON: Literal['moderator_message'] = 'moderator_message'
+# A moderator `end_round`: the reason of the forced `EndRound`, of the
+# round's completion and of the turn it cut.
+END_ROUND_REASON: Literal['moderator_ended'] = 'moderator_ended'
 # Statuses that accept moderator messages and topic changes.
 MODERATABLE: frozenset[DebateStatus] = frozenset(
   {
@@ -472,6 +478,83 @@ class DebateRunner:
       DebateStatus.PAUSING,
       DebateStatus.PAUSED,
     )
+
+  async def end_round(self, debate_id: str) -> bool:
+    """Close the open round now (the moderator's `end_round`).
+
+    Running: the task is cancelled like a moderator message does (the
+    turn in progress is cut and discarded) and the run is relaunched
+    with the round forced to end: it completes as an `EndRound` with
+    reason `moderator_ended`, its verification runs and the next round
+    starts. Paused (moderator, auto-pause or budget): the open round is
+    completed at once, without resuming; `resume` then verifies it and
+    starts the next one (the persisted rounds are the only state, so it
+    survives a restart). Idempotent when the round is already ending or
+    closed. False when there is nothing to end (not running or paused).
+
+    Raises `DebateNotFoundError`.
+    """
+    run = self._runs.get(debate_id)
+    if run is not None and (
+      run.settled or run.task is None or run.task.cancelling()
+    ):
+      # Winding down (pausing, stopping): act on its persisted outcome.
+      await self.wait(debate_id)
+      run = self._runs.get(debate_id)
+    ctx = None if run is None else run.context
+    if run is None or run.task is None or ctx is None:
+      return await self._end_round_idle(debate_id)
+    relaunch = False
+    async with ctx.transcript_lock:
+      if run.settled or run.task.done():
+        pass
+      elif ctx.round_ending:
+        return True
+      else:
+        # No await between the check and the cancel.
+        run.stop_reason = END_ROUND_REASON
+        run.task.cancel()
+        relaunch = True
+    await self.wait(debate_id)
+    return await self._end_round_idle(debate_id, relaunch=relaunch)
+
+  async def _end_round_idle(
+    self, debate_id: str, *, relaunch: bool = False
+  ) -> bool:
+    debate = await self._read(debate_id)
+    if debate is None:
+      raise DebateNotFoundError(debate_id)
+    if debate.status is DebateStatus.RUNNING and relaunch:
+      try:
+        await self._launch(debate_id, 'continue', end_round=True)
+      except (DebateAlreadyRunningError, DebateNotResumableError) as error:
+        logger.warning(
+          'Debate %s not relaunched after end_round: %s',
+          debate_id,
+          type(error).__name__,
+        )
+      return True
+    if debate.status is not DebateStatus.PAUSED:
+      return False
+    conn = await self._connect()
+    try:
+      rounds = SqliteRoundRepository(conn)
+      for round_ in await rounds.list_rounds(debate_id):
+        if round_.status is not RoundStatus.RUNNING:
+          continue
+        await rounds.complete_round(debate_id, round_.number)
+        await self._sink.publish(
+          'round.completed',
+          debate_id,
+          {
+            'round_number': round_.number,
+            'status': RoundStatus.COMPLETED.value,
+            'reason': END_ROUND_REASON,
+          },
+        )
+    finally:
+      await conn.close()
+    return True
 
   async def moderate(
     self,
@@ -813,7 +896,9 @@ class DebateRunner:
       },
     )
 
-  async def _launch(self, debate_id: str, action: Action) -> None:
+  async def _launch(
+    self, debate_id: str, action: Action, *, end_round: bool = False
+  ) -> None:
     current = self._runs.get(debate_id)
     if current is not None:
       ctx = current.context
@@ -836,6 +921,7 @@ class DebateRunner:
       if conn is not None:
         await conn.close()
       raise
+    context.end_round_requested = end_round
     run.context = context
     run.task = asyncio.create_task(
       self._run(run, context, conn, action, round_number),
@@ -1179,8 +1265,8 @@ class DebateRunner:
       if ctx.status is DebateStatus.FINISHED:
         raise
       run.settled = True
-      if run.stop_reason == MESSAGE_REASON:
-        await self._yield_turn(ctx, conn)
+      if run.stop_reason in (MESSAGE_REASON, END_ROUND_REASON):
+        await self._yield_turn(ctx, conn, run.stop_reason)
         raise
       if run.stop_reason == PAUSE_REASON:
         await self._settle(
@@ -1425,14 +1511,18 @@ class DebateRunner:
       )
 
   async def _yield_turn(
-    self, ctx: DebateContext, conn: aiosqlite.Connection
+    self,
+    ctx: DebateContext,
+    conn: aiosqlite.Connection,
+    reason: str = MESSAGE_REASON,
   ) -> None:
-    """Close the turn a moderator message cut; the status (`running`)
-    and the open round stay as they are. Never raises."""
+    """Close the turn a moderator message (or `end_round`) cut; the
+    status (`running`) and the open round stay as they are. Never
+    raises."""
     try:
       await conn.rollback()
       for live in ctx.take_lives():
-        await self._close_live(ctx, live, MESSAGE_REASON)
+        await self._close_live(ctx, live, reason)
     except Exception as error:
       logger.error(
         'Could not close the cut turn of debate %s: %s',

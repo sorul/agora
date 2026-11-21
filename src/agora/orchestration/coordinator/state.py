@@ -202,7 +202,13 @@ SpeakerReason = Literal[
   'balance_llm',
 ]
 EndReason = Literal[
-  'max_interventions', 'all_spoke', 'no_eligible_speaker', 'no_rule_matched'
+  'max_interventions',
+  'all_spoke',
+  'no_eligible_speaker',
+  'no_rule_matched',
+  # The moderator closed the round with `end_round` (never chosen by
+  # `decide`; the graph forces it).
+  'moderator_ended',
 ]
 
 

@@ -53,6 +53,16 @@ and `max_budget_cap_eur` (the upper bound). Rejections:
 `invalid_payload`, `budget_below_committed` (the message states the
 committed amount), `not_running` (terminal debate).
 
+`end_round` (no payload) closes the current round (the question) on
+demand, valid only while the debate is `running` or `paused` (else
+`not_running`). Running: the turn in progress is cut and discarded, the
+round completes with reason `moderator_ended`, its verification runs and
+the next round starts. Paused: the open round completes at once
+(`round.completed` with the same reason) and the debate stays paused;
+`resume` then verifies it and starts the next round (see
+`DebateRunner.end_round`). A round already ending or closed is accepted
+without any change.
+
 A malformed message with a valid id is rejected with `invalid_message`
 and not recorded. Messages
 without an id keep the legacy behavior: nothing on success, an `error`

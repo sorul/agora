@@ -24,7 +24,11 @@ service only orders, validates, deduplicates and records commands.
   `DebateRunner.moderate`). `set_budget` likewise (`invalid_payload`,
   see `agora.debate.budget`; then `not_running` for a terminal debate
   and `budget_below_committed` with the committed amount, see
-  `DebateRunner.set_budget`).
+  `DebateRunner.set_budget`). `end_round` is rejected `not_running`
+  unless the debate is running or paused; while running it cuts the turn
+  in progress and forces the round to end, while paused it completes the
+  open round at once and the debate stays paused (see
+  `DebateRunner.end_round`).
 - Acceptance is returned only after the effect is persisted: `stop` waits
   for the task to record `stopped` (or persists it itself for a debate
   without a task); `pause` waits for `paused` (a debate already `pausing`
@@ -132,6 +136,7 @@ TASK_COMMANDS: frozenset[CommandType] = frozenset(
     'stop',
     'pause',
     'resume',
+    'end_round',
     'retry_verification',
     'skip_verification',
   }
@@ -142,7 +147,7 @@ REJECTION_MESSAGES: dict[str, str] = {
   'invalid_message': (
     'Mensaje no válido: se espera JSON con "type" igual a "start", "stop",'
     ' "pause", "resume", "retry_verification", "skip_verification",'
-    ' "moderator_message", "change_topic" o "set_budget".'
+    ' "moderator_message", "change_topic", "set_budget" o "end_round".'
   ),
   'invalid_payload': 'Los datos de la orden no son válidos.',
   'invalid_recipient': (
@@ -410,6 +415,12 @@ class ModeratorCommandService:
     if command.type == 'pause':
       paused = await runner.pause(debate_id)
       return None if paused else 'not_running'
+    if command.type == 'end_round':
+      try:
+        ended = await runner.end_round(debate_id)
+      except DebateNotFoundError:
+        return 'debate_not_found'
+      return None if ended else 'not_running'
     actions = {
       'start': runner.start,
       'resume': runner.resume,
