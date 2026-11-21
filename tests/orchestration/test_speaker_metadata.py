@@ -47,7 +47,7 @@ from agora.verification.prompts import (
   build_verification_messages,
 )
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import Env, fake_llm
+from tests.orchestration.test_runner import Env, fake_llm, run_until
 
 env = test_runner.env
 
@@ -494,8 +494,6 @@ async def test_speaker_prompt_shows_stored_document_metadata(env: Env) -> None:
     updated_at=T0,
   )
   await env.create(
-    rounds=1,
-    max_interventions_per_round=2,
     grounding_mode='documentary',
     fact_check_enabled=False,
   )
@@ -516,9 +514,9 @@ async def test_speaker_prompt_shows_stored_document_metadata(env: Env) -> None:
     retrieval_provider=provider,
   )
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   speeches = [r for r in llm.requests if is_intervention(r)]
   assert speeches
   # Each documentary turn reserves passages for the speaker's party.

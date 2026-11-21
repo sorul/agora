@@ -84,7 +84,7 @@ async def add_debate(
       party_ids=PARTY_IDS[:2],
       # Sequential openings: these scenarios cut one streaming turn.
       config=DebateConfig(
-        rounds=1, max_words_per_intervention=20, parallel_openings=False
+        max_words_per_intervention=20, parallel_openings=False
       ),
       # Seeded directly: a crash may leave any status behind.
       status=status,
@@ -171,7 +171,7 @@ async def test_reconciliation_is_idempotent_and_only_touches_running(
   try:
     statuses = {
       'running': DebateStatus.RUNNING,
-      'finished': DebateStatus.FINISHED,
+      'stopped': DebateStatus.STOPPED,
       'paused': DebateStatus.PAUSED,
       'created': DebateStatus.CREATED,
     }
@@ -327,7 +327,7 @@ async def test_a_pausing_debate_becomes_paused_and_is_never_resumed(
         id='d1',
         topic='Tema',
         party_ids=PARTY_IDS[:2],
-        config=DebateConfig(rounds=1, max_words_per_intervention=20),
+        config=DebateConfig(max_words_per_intervention=20),
         status=DebateStatus.PAUSING,
         status_reason=reason,
       )

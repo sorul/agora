@@ -23,6 +23,7 @@ from tests.orchestration.test_documentary_debate import (
   Env,
 )
 from tests.orchestration.test_prompt_sizes import grounded_llm
+from tests.orchestration.test_runner import run_until
 
 env = documentary.env
 
@@ -111,11 +112,11 @@ async def test_a_retry_reuses_the_extraction_and_verifies_again(
   env: Env, caplog: pytest.LogCaptureFixture
 ) -> None:
   caplog.set_level(logging.INFO)
-  await env.create(rounds=2)
+  await env.create()
   llm = FailingVerifier()
   runner = env.runner(llm, env.provider)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
   assert debate.status is DebateStatus.AWAITING_VERIFICATION
@@ -123,7 +124,7 @@ async def test_a_retry_reuses_the_extraction_and_verifies_again(
 
   llm.failing = False
   await runner.retry_verification('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   retried = [
     r.metadata['purpose']

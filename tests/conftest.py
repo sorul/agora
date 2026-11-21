@@ -63,3 +63,10 @@ def _no_external_calls(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     sentence_transformer, '_load_sentence_transformer', _refuse_model_load
   )
   yield
+
+
+@pytest.fixture(autouse=True)
+def _stop_debates_after_their_rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+  from tests.api.helpers import install_round_stop
+
+  install_round_stop(monkeypatch)

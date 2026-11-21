@@ -63,7 +63,7 @@ def test_start_with_an_id_is_acknowledged_after_running(
     m['payload']['status'] for m in messages if m['type'] == 'debate.status'
   ]
   assert statuses[0] == 'running'
-  assert statuses[-1] == 'finished'
+  assert statuses[-1] == 'stopped'
   assert stored_commands(settings, debate_id) == [
     ('c-1', 'start', 'accepted', None)
   ]
@@ -126,7 +126,7 @@ def test_a_replayed_rejection_never_applies_later(
 
   assert first['payload']['code'] == 'not_running'
   assert replay == first
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
 
 
 def test_a_stale_command_is_rejected(

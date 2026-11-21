@@ -37,6 +37,7 @@ from tests.orchestration.test_documentary_debate import (
   PROGRAM_A,
   Env,
 )
+from tests.orchestration.test_runner import run_until
 
 env = documentary.env
 
@@ -133,10 +134,10 @@ def verifications(env: Env) -> SqliteVerificationRepository:
 async def test_every_round_is_verified_before_the_next_and_the_end(
   env: Env,
 ) -> None:
-  await env.create(rounds=2)
+  await env.create()
   llm = documentary.fake_llm()
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=2)
 
   rounds = await verifications(env).list_rounds('d1')
   assert [(r.round_number, r.status) for r in rounds] == [
@@ -160,6 +161,9 @@ async def test_every_round_is_verified_before_the_next_and_the_end(
     ('round.started', 2),
     ('round.completed', 2),
     ('round.verified', 2),
+    # The helper stops the debate as round 3 starts.
+    ('round.started', 3),
+    ('round.completed', 3),
   ]
   # The last round is verified before the debate finishes.
   last_verified = env.bus.events.index(env.bus.of_type('round.verified')[-1])
@@ -178,10 +182,10 @@ async def test_every_round_is_verified_before_the_next_and_the_end(
 async def test_simulation_rounds_are_not_applicable_without_calls(
   env: Env,
 ) -> None:
-  await env.create(rounds=2, grounding_mode='simulation')
+  await env.create(grounding_mode='simulation')
   llm = documentary.fake_llm()
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=2)
 
   rounds = await verifications(env).list_rounds('d1')
   assert [r.status for r in rounds] == [
@@ -245,12 +249,12 @@ async def test_budget_refusal_during_verification_awaits_a_decision(
       },
     }
   )
-  await env.create(rounds=2)
+  await env.create()
   llm = documentary.fake_llm()
   runner = env.runner(llm, env.provider)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
@@ -273,7 +277,7 @@ async def test_budget_refusal_during_verification_awaits_a_decision(
 
 
 async def test_cancel_during_verification_stops_the_debate(env: Env) -> None:
-  await env.create(rounds=2)
+  await env.create()
   llm = BlockingVerifier()
   runner = env.runner(llm, env.provider)
 
@@ -303,7 +307,7 @@ async def test_cancel_during_verification_stops_the_debate(env: Env) -> None:
 async def run_until_settled(env: Env, llm: FakeLLM) -> DebateStatus:
   runner = env.runner(llm, env.provider)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
   return debate.status
@@ -312,7 +316,7 @@ async def run_until_settled(env: Env, llm: FakeLLM) -> DebateStatus:
 async def test_verifier_failure_pauses_the_debate_before_the_next_round(
   env: Env,
 ) -> None:
-  await env.create(rounds=2)
+  await env.create()
   llm = FailingVerifier(responder=SpanishDebateResponder())
 
   status = await run_until_settled(env, llm)
@@ -368,10 +372,10 @@ async def test_a_source_policy_refusal_awaits_a_decision(env: Env) -> None:
 
 
 async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:
-  await env.create(rounds=2)
+  await env.create()
   llm = contradicting_llm()
 
-  interventions = await env.run(llm, env.provider)
+  interventions = await env.run(llm, env.provider, rounds=2)
 
   claims = await verifications(env).list_claims('d1', round_number=1)
   assert claims

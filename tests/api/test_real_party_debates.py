@@ -56,7 +56,7 @@ def run(client: TestClient, debate_id: str) -> list[dict[str, Any]]:
     ws.receive_json()
     ws.send_json({'type': 'start'})
     messages = read_until(ws, is_final_status)
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
   return messages
 
 
@@ -147,7 +147,7 @@ def test_documentary_real_party_debate_end_to_end(
       f'/api/documents/{first["document_id"]}/chunks/{first["chunk_id"]}'
     )
 
-  assert after['debate']['status'] == 'finished'
+  assert after['debate']['status'] == 'stopped'
   assert after['participants'] == participants
   assert after['interventions'] == stored
   assert chunk.status_code == 200
@@ -165,7 +165,7 @@ def test_simulation_real_party_debate_is_hypothetical(
   run(client, debate_id)
   detail = client.get(f'/api/debates/{debate_id}').json()
 
-  assert detail['debate']['status'] == 'finished'
+  assert detail['debate']['status'] == 'stopped'
   stored = detail['interventions']
   assert {i['speaker_id'] for i in stored} == {
     'pp',

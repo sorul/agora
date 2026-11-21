@@ -8,7 +8,9 @@ SQLite (WAL mode) serializes writes across connections.
 
 Outcomes:
 
-- finished normally: the graph sets status `finished`.
+- a debate has no round or turn limit and never finishes by itself: it
+  ends with `stop` (or pauses on its budget); `finished` only appears in
+  debates stored by older versions.
 - `stop` of a debate without a task that waits for the moderator
   (`paused`, `awaiting_verification`, `interrupted`, a leftover
   `pausing`): its still-open round is closed as `cancelled` and the
@@ -43,7 +45,7 @@ Outcomes:
   status `awaiting_verification` with reason `verification_failed` and an
   `error` event carrying the round number and the verification error.
   The round is already closed; costs and interventions are kept and no
-  later round starts (the last round included: never `finished`). A
+  later round starts. A
   cancellation during a verification follows the path above, after the
   round verification is recorded `cancelled`.
 - anything else: status `failed` with reason `internal_error`; only the
@@ -58,8 +60,8 @@ like `start` (tracked, cancellable by `stop`, same outcomes):
 - `skip_verification`: the round becomes `skipped`.
 
 On success the debate continues from the next round (graph state
-`start_round`, `next_sequence` = highest stored sequence + 1) or, after
-the last round, becomes `finished`; a failed retry leaves it
+`start_round`, `next_sequence` = highest stored sequence + 1); a failed
+retry leaves it
 `awaiting_verification` again with the new error.
 
 `resume` (from `paused` with any reason, or from `interrupted` unless the
@@ -74,7 +76,7 @@ transcript, never from the checkpoint (thread id = debate id is kept):
 - the highest round is `completed`: its verification goes on first
   (`RoundFactCheckStage.resume`: a new attempt when a pause cut it off,
   `awaiting_verification` when it failed, nothing when settled), then
-  the next round starts, or the debate becomes `finished` after the last.
+  the next round starts.
 
 `moderate` adds a moderator message or a topic change (see
 `agora.debate.moderation`) as a moderator row of the transcript. It is
@@ -131,14 +133,12 @@ the moderator row or the budget change (settling the `pending` record a
 message that cut a turn left first; see `orchestration.commands`).
 
 A message addressed to one party is a directed question (see
-`agora.debate.questions`): it is refused with `question_unanswerable`
-when it does not fit in the turns left under the current limits next to
-the pending questions (`orchestration.directed_questions.
-question_feasible`; the limits are never raised), and otherwise stored
-as a `pending` `directed_questions` row in the moderator row's
-transaction, which repeats that check on the committed state and also
+`agora.debate.questions`): it is stored as a `pending`
+`directed_questions` row in the moderator row's transaction, which
 re-checks that the debate is not terminal, so no question is ever left
-pending in an ended debate. Every terminal status write settles the
+pending in an ended debate (a debate has no round or turn limit, so a
+question to a party of the debate can always still be answered). Every
+terminal status write settles the
 pending questions in its own commit (`stopped`/`failed` → `cancelled`,
 `finished` → `unanswerable`) and returns them, announced as
 `question.updated` after the status.
@@ -184,7 +184,6 @@ from agora.debate.models import (
 )
 from agora.debate.moderation import ModeratorInput
 from agora.debate.questions import (
-  QUESTION_UNANSWERABLE,
   DirectedQuestion,
 )
 from agora.knowledge.cache import RetrievalCache
@@ -209,7 +208,6 @@ from agora.orchestration.challenges import (
 )
 from agora.orchestration.directed_questions import (
   publish_question,
-  question_feasible,
 )
 from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import (
@@ -217,13 +215,13 @@ from agora.orchestration.fact_check import (
   VerificationAwaitingDecision,
 )
 from agora.orchestration.graph import (
+  RECURSION_LIMIT,
   AutoPause,
   DebateContext,
   LiveIntervention,
   announce_intervention,
   build_debate_graph,
   publish_intervention,
-  recursion_limit,
 )
 from agora.orchestration.grounding import RetrievalProvider
 from agora.orchestration.hybrid_coordinator import HybridCoordination
@@ -600,7 +598,6 @@ class DebateRunner:
           entry,
           after=ctx.turn_sequence,
           command=command,
-          round_closed=ctx.round_ending,
         )
     await self.wait(debate_id)
     return await self._moderate_idle(
@@ -700,15 +697,6 @@ class DebateRunner:
       ):
         raise ModeratorInputRejectedError('invalid_recipient')
       interventions = await debates.list_interventions(debate_id)
-      # Early check for a fast refusal; repeated in the write transaction.
-      if _directed_to(entry) is not None and not question_feasible(
-        debate,
-        await SqliteRoundRepository(conn).list_rounds(debate_id),
-        interventions,
-        entry.addressed_to or '',
-        await SqliteDirectedQuestionRepository(conn).pending(debate_id),
-      ):
-        raise ModeratorInputRejectedError(QUESTION_UNANSWERABLE)
       ref = entry.refers_to_intervention_id
       if ref is not None and not any(
         i.id == ref and i.is_party_turn for i in interventions
@@ -755,17 +743,14 @@ class DebateRunner:
     *,
     after: int | None = None,
     command: CommandRecord | None = None,
-    round_closed: bool = False,
   ) -> Intervention:
     """Append the moderator row at the next free sequence (beyond
     `after`, the sequence reserved for a turn in progress), with the
     command record and, for a directed question, its `pending` question
     row in the same transaction, and announce them.
 
-    A directed question is checked again inside that transaction
-    (`question_feasible` on the committed state; `round_closed` when the
-    run already decided to end the open round) and refused with
-    `question_unanswerable`, writing nothing, if it no longer fits."""
+    A directed question re-checks inside that transaction that the debate
+    is not terminal."""
     conn = await self._connect()
     try:
       debates = SqliteDebateRepository(conn)
@@ -784,15 +769,6 @@ class DebateRunner:
           if current is None:
             raise DebateNotFoundError(debate_id)
           _check_moderatable(current)
-          if not question_feasible(
-            current,
-            rounds,
-            stored,
-            target,
-            await repo.pending(debate_id),
-            round_closed=round_closed,
-          ):
-            raise ModeratorInputRejectedError(QUESTION_UNANSWERABLE)
         highest = max((i.sequence for i in stored), default=0)
         intervention = Intervention(
           id=uuid4().hex,
@@ -901,9 +877,7 @@ class DebateRunner:
   ) -> None:
     current = self._runs.get(debate_id)
     if current is not None:
-      ctx = current.context
-      finished = ctx is not None and ctx.status is DebateStatus.FINISHED
-      if not (current.settled or finished):
+      if not current.settled:
         raise DebateAlreadyRunningError(debate_id)
       # A run that already recorded its outcome is only winding down.
       await self.wait(debate_id)
@@ -1259,11 +1233,6 @@ class DebateRunner:
       await self._body(ctx, action, round_number)
       run.settled = True
     except asyncio.CancelledError:
-      # A cancel that lands after the finish node persisted FINISHED (e.g.
-      # a shutdown while its status event is published) must not rewrite
-      # a completed debate as stopped.
-      if ctx.status is DebateStatus.FINISHED:
-        raise
       run.settled = True
       if run.stop_reason in (MESSAGE_REASON, END_ROUND_REASON):
         await self._yield_turn(ctx, conn, run.stop_reason)
@@ -1381,17 +1350,13 @@ class DebateRunner:
     self, ctx: DebateContext, action: Action, round_number: int
   ) -> None:
     """Apply the moderator decision on `round_number`, if any, then run
-    the graph from the next round (or finish after the last one)."""
-    config = ctx.debate.config
+    the graph from the next round."""
     stage = ctx.fact_check
     reopen = False
     if action == 'start':
       start = 1
     elif action == 'resume' or action == 'continue':
-      point = await self._resume_point(ctx)
-      if point is None:
-        return
-      start, reopen = point
+      start, reopen = await self._resume_point(ctx)
     elif stage is None:  # pragma: no cover - always built by `_prepare`
       raise RuntimeError('the fact-check stage is missing')
     else:
@@ -1408,17 +1373,12 @@ class DebateRunner:
       else:  # pragma: no cover
         assert_never(action)
       start = round_number + 1
-      if start > config.rounds:
-        await ctx.set_status(DebateStatus.FINISHED)
-        return
     stored = await ctx.debates.list_interventions(ctx.debate_id)
     next_sequence = max((i.sequence for i in stored), default=0) + 1
     graph = build_debate_graph(ctx).compile(checkpointer=self._checkpointer)
     graph_config: RunnableConfig = {
       'configurable': {'thread_id': ctx.debate_id},
-      'recursion_limit': recursion_limit(
-        config.rounds - start + 1, config.max_interventions_per_round
-      ),
+      'recursion_limit': RECURSION_LIMIT,
     }
     await graph.ainvoke(
       initial_state(
@@ -1430,9 +1390,9 @@ class DebateRunner:
       graph_config,
     )
 
-  async def _resume_point(self, ctx: DebateContext) -> tuple[int, bool] | None:
-    """Where a resumed debate continues: `(round, reopen)`, or `None`
-    once it is `finished` (see the module doc)."""
+  async def _resume_point(self, ctx: DebateContext) -> tuple[int, bool]:
+    """Where a resumed debate continues: `(round, reopen)` (see the
+    module doc)."""
     rounds = await ctx.rounds.list_rounds(ctx.debate_id)
     if not rounds:
       return 1, False
@@ -1447,9 +1407,6 @@ class DebateRunner:
         round_number=last.number,
         interventions=await ctx.debates.list_interventions(ctx.debate_id),
       )
-    if last.number >= ctx.debate.config.rounds:
-      await ctx.set_status(DebateStatus.FINISHED)
-      return None
     return last.number + 1, False
 
   async def _settle(

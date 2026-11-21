@@ -1,6 +1,5 @@
 """Coordinator state and decisions: plain, frozen, JSON-serializable."""
 
-import math
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -92,7 +91,6 @@ class CoordinatorState(BaseModel):
     AfterValidator(_unique_participants),
   ]
   round_number: Annotated[int, Field(ge=1)]
-  max_interventions_per_round: Annotated[int, Field(ge=1)]
   interventions: tuple[TurnRecord, ...] = ()
   pending_replies: tuple[PendingReply, ...] = ()
   last_speaker: str | None = None
@@ -113,18 +111,13 @@ class CoordinatorState(BaseModel):
   def party_ids(self) -> tuple[str, ...]:
     return tuple(p.party_id for p in self.participants)
 
-  @property
-  def cap(self) -> int:
-    return per_agent_cap(
-      self.max_interventions_per_round, len(self.participants)
-    )
-
   def count(self, party_id: str) -> int:
     return sum(1 for turn in self.interventions if turn.speaker == party_id)
 
   def is_eligible(self, party_id: str) -> bool:
-    """Below the per-agent cap for this round (monopoly guard)."""
-    return self.count(party_id) < self.cap
+    """Whether `party_id` may take a turn: every participant may (a
+    round has no turn limit; the moderator ends it)."""
+    return party_id in self.party_ids
 
   def eligible(self) -> tuple[str, ...]:
     return tuple(p for p in self.party_ids if self.is_eligible(p))
@@ -186,11 +179,6 @@ class CoordinatorState(BaseModel):
     return counts
 
 
-def per_agent_cap(max_interventions_per_round: int, participants: int) -> int:
-  """Maximum turns one participant may take in a round."""
-  return math.ceil(max_interventions_per_round / participants) + 1
-
-
 SpeakerReason = Literal[
   'moderator_priority',
   'pending_reply',
@@ -202,7 +190,6 @@ SpeakerReason = Literal[
   'balance_llm',
 ]
 EndReason = Literal[
-  'max_interventions',
   'all_spoke',
   'no_eligible_speaker',
   'no_rule_matched',

@@ -33,7 +33,7 @@ from agora.persistence.sqlite.retrieval_log_repository import (
 )
 from agora.personas.seed import load_personas, seed_personas
 from tests.knowledge.stack import Stack, open_stack
-from tests.orchestration.test_runner import RecordingBus
+from tests.orchestration.test_runner import RecordingBus, run_until
 
 PERSONAS = load_personas()
 PARTY_A, PARTY_B = PERSONAS[0].party.id, PERSONAS[1].party.id
@@ -71,8 +71,6 @@ class Env:
     **config: Any,
   ) -> Debate:
     defaults: dict[str, Any] = {
-      'rounds': 1,
-      'max_interventions_per_round': 4,
       'max_words_per_intervention': 60,
       'grounding_mode': 'documentary',
     }
@@ -86,14 +84,14 @@ class Env:
     return debate
 
   async def run(
-    self, llm: FakeLLM, retrieval: RetrievalProvider | None
+    self, llm: FakeLLM, retrieval: RetrievalProvider | None, rounds: int = 1
   ) -> list[Intervention]:
     runner = self.runner(llm, retrieval)
     await runner.start('d1')
-    await runner.wait('d1')
+    await run_until(self, runner, rounds=rounds)
     debate = await SqliteDebateRepository(self.conn).get('d1')
     assert debate is not None
-    assert debate.status is DebateStatus.FINISHED
+    assert debate.status is DebateStatus.STOPPED
     return await SqliteDebateRepository(self.conn).list_interventions('d1')
 
 

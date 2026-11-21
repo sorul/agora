@@ -1,5 +1,5 @@
 """Directed moderator questions on debate runs (FakeLLM, SQLite under
-`tmp_path`): accepted only when the target can still speak, scheduled
+`tmp_path`): accepted for any party of the debate, scheduled
 from the `directed_questions` table, answered by exactly one turn, and
 always settled when the debate ends."""
 
@@ -17,11 +17,9 @@ from agora.debate.models import (
   RoundStatus,
 )
 from agora.debate.questions import (
-  QUESTION_UNANSWERABLE,
   DirectedQuestion,
   DirectedQuestionStatus,
 )
-from agora.orchestration.commands import REJECTION_MESSAGES
 from agora.orchestration.directed_questions import settle_terminal_questions
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.question_repository import (
@@ -48,11 +46,11 @@ from tests.orchestration.test_runner import (
   Env,
   FailingLLM,
   fake_llm,
+  run_until,
 )
 
 env = test_runner.env
 
-# Two parties and four turns per round: per-party cap ceil(4 / 2) + 1 = 3.
 A, B = PARTY_IDS[:2]
 PENDING = DirectedQuestionStatus.PENDING
 ANSWERED = DirectedQuestionStatus.ANSWERED
@@ -71,7 +69,7 @@ def updates(env: Env) -> list[dict[str, Any]]:
 async def assert_none_pending_if_terminal(env: Env) -> None:
   debate = await env.debate()
   if debate.status in (
-    DebateStatus.FINISHED,
+    DebateStatus.STOPPED,
     DebateStatus.STOPPED,
     DebateStatus.FAILED,
   ):
@@ -82,17 +80,13 @@ async def paused_at(
   env: Env,
   speakers: Sequence[str],
   *,
-  rounds: int,
   number: int = 1,
   round_status: RoundStatus = RoundStatus.RUNNING,
   status: DebateStatus = DebateStatus.PAUSED,
-  per_round: int = 4,
 ) -> None:
   """A two-party debate stored as if a run had stopped in round
   `number` after `speakers` took its turns (earlier rounds completed)."""
-  await env.create(
-    rounds=rounds, max_interventions_per_round=per_round, party_ids=(A, B)
-  )
+  await env.create(party_ids=(A, B))
   debates = SqliteDebateRepository(env.conn)
   rounds_repo = SqliteRoundRepository(env.conn)
   await debates.update_status('d1', DebateStatus.RUNNING)
@@ -128,7 +122,7 @@ def message(command_id: str, text: str, to: str) -> ModeratorCommand:
 
 
 async def test_question_with_allowance_is_answered_next(env: Env) -> None:
-  await env.create(rounds=2, max_interventions_per_round=4)
+  await env.create()
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   await start_and_pause_mid_stream(env, runner, completed=2)
@@ -143,7 +137,7 @@ async def test_question_with_allowance_is_answered_next(env: Env) -> None:
   assert question.target_party == target
   assert question.response_intervention_id is None
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   [question] = await questions(env)
   resumed = started(env)[turns_before:]
@@ -166,50 +160,43 @@ async def test_question_with_allowance_is_answered_next(env: Env) -> None:
   assert updates(env)[-1]['id'] == question.id
 
 
-async def test_question_at_the_cap_is_deferred_to_the_next_round(
+async def test_a_party_that_spoke_often_is_still_directed_next(
   env: Env,
 ) -> None:
-  await paused_at(env, (A, A, A), rounds=2)
+  # There is no per-party turn limit: A took three turns and still
+  # answers the question next.
+  await paused_at(env, (A, A, A))
   runner = env.runner(fake_llm())
 
   record = await service(env, runner).handle(
     'd1', message('q1', '¿Y el déficit?', A)
   )
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   assert record.status == 'accepted'
   [question] = await questions(env)
   rows = await stored(env)
   response = next(i for i in rows if i.id == question.response_intervention_id)
-  # B's turn in round 1 did not resolve A's question.
-  assert [i.speaker_id for i in turns(rows) if i.round_number == 1] == [
-    A,
-    A,
-    A,
-    B,
-  ]
   assert question.status is ANSWERED
   assert response.speaker_id == A
-  assert response.round_number == 2
-  first_of_round_2 = next(i for i in turns(rows) if i.round_number == 2)
-  assert response.id == first_of_round_2.id
+  assert response.round_number == 1
+  assert turns(rows)[3].id == response.id
 
 
-async def test_final_round_question_with_a_turn_left_is_answered(
+async def test_question_in_a_full_round_is_accepted_and_answered(
   env: Env,
 ) -> None:
-  await paused_at(env, (A, B), rounds=1)
+  await paused_at(env, (A, B))
   runner = env.runner(fake_llm())
 
   record = await service(env, runner).handle(
     'd1', message('q1', '¿Y el déficit?', A)
   )
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   assert record.status == 'accepted'
-  assert (await env.debate()).status is DebateStatus.FINISHED
   [question] = await questions(env)
   assert question.status is ANSWERED
   rows = await stored(env)
@@ -217,66 +204,32 @@ async def test_final_round_question_with_a_turn_left_is_answered(
   assert following[0].id == question.response_intervention_id
 
 
-async def test_question_without_a_possible_turn_is_rejected(
-  env: Env,
-) -> None:
-  await paused_at(env, (A, A, A), rounds=1)
-  runner = env.runner(fake_llm())
-  commands = service(env, runner)
-  before = await stored(env)
-
-  record = await commands.handle('d1', message('q1', '¿Y el déficit?', A))
-  to_all = await commands.handle(
-    'd1',
-    ModeratorCommand(
-      type='moderator_message', command_id='q2', payload={'text': 'Hola'}
-    ),
-  )
-
-  assert record.status == 'rejected'
-  assert record.code == QUESTION_UNANSWERABLE
-  assert record.message == REJECTION_MESSAGES[QUESTION_UNANSWERABLE]
-  assert 'límites' in record.message
-  # A message to every party directs no turn: still accepted.
-  assert to_all.status == 'accepted'
-  assert (await stored(env))[: len(before)] == before
-  assert len(await stored(env)) == len(before) + 1
-  assert await questions(env) == []
-  assert updates(env) == []
-  assert (await env.debate()).status is DebateStatus.PAUSED
-
-
-async def test_question_in_a_full_final_round_is_rejected(env: Env) -> None:
-  await paused_at(env, (A, B, A, B), rounds=1)
-  runner = env.runner(fake_llm())
-
-  record = await service(env, runner).handle('d1', message('q1', '¿Y?', B))
-
-  assert record.code == QUESTION_UNANSWERABLE
-  assert await questions(env) == []
-
-
-async def test_question_after_the_last_round_closed_is_rejected(
+async def test_question_after_a_round_closed_is_answered_in_the_next(
   env: Env,
 ) -> None:
   await paused_at(
     env,
     (A, B),
-    rounds=1,
     round_status=RoundStatus.COMPLETED,
-    status=DebateStatus.AWAITING_VERIFICATION,
+    status=DebateStatus.PAUSED,
   )
   runner = env.runner(fake_llm())
 
   record = await service(env, runner).handle('d1', message('q1', '¿Y?', B))
+  await runner.resume('d1')
+  await run_until(env, runner, rounds=3)
 
-  assert record.code == QUESTION_UNANSWERABLE
-  assert await questions(env) == []
-  assert len(await stored(env)) == 2
+  assert record.status == 'accepted'
+  [question] = await questions(env)
+  rows = await stored(env)
+  response = next(i for i in rows if i.id == question.response_intervention_id)
+  assert question.status is ANSWERED
+  assert response.speaker_id == B
+  assert response.round_number == 2
 
 
 async def test_question_to_a_non_participant_is_rejected(env: Env) -> None:
-  await paused_at(env, (A,), rounds=1)
+  await paused_at(env, (A,))
   runner = env.runner(fake_llm())
 
   record = await service(env, runner).handle(
@@ -290,7 +243,7 @@ async def test_question_to_a_non_participant_is_rejected(env: Env) -> None:
 async def test_restart_keeps_the_question_pending_until_resumed(
   env: Env,
 ) -> None:
-  await paused_at(env, (A, B), rounds=1, status=DebateStatus.RUNNING)
+  await paused_at(env, (A, B), status=DebateStatus.RUNNING)
   # A run that died with the process: no task, the debate still running.
   await env.runner(fake_llm()).moderate('d1', ask('¿Y el empleo?', A))
   # What startup recovery leaves (no checkpoint here, so set directly).
@@ -307,7 +260,7 @@ async def test_restart_keeps_the_question_pending_until_resumed(
 
   restarted = env.runner(fake_llm())
   await restarted.resume('d1')
-  await restarted.wait('d1')
+  await run_until(env, restarted, rounds=1)
 
   [question] = await questions(env)
   assert question.status is ANSWERED
@@ -318,14 +271,14 @@ async def test_restart_keeps_the_question_pending_until_resumed(
 
 
 async def test_two_questions_to_one_party_take_two_turns(env: Env) -> None:
-  await paused_at(env, (B,), rounds=1)
+  await paused_at(env, (B,))
   llm = fake_llm()
   runner = env.runner(llm)
   first = await runner.moderate('d1', ask('¿Primera?', A))
   second = await runner.moderate('d1', ask('¿Segunda?', A))
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   by_row = {q.moderator_intervention_id: q for q in await questions(env)}
   q1, q2 = by_row[first.id], by_row[second.id]
@@ -349,9 +302,7 @@ async def test_a_question_created_during_a_turn_is_not_resolved_by_it(
   env: Env,
 ) -> None:
   env.bus = GatedBus('intervention.token')
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=4
-  )
+  await env.create(parallel_openings=False)
   runner = env.runner(fake_llm())
   await runner.start('d1')
   await asyncio.wait_for(env.bus.reached.wait(), 30)
@@ -382,7 +333,7 @@ async def test_a_question_created_during_a_turn_is_not_resolved_by_it(
       )
     )
   env.bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   [question] = await questions(env)
   assert question.response_intervention_id != live['intervention_id']
@@ -396,7 +347,7 @@ async def test_a_question_created_during_a_turn_is_not_resolved_by_it(
 
 
 async def test_stop_cancels_pending_questions(env: Env) -> None:
-  await paused_at(env, (A, A, A), rounds=2)
+  await paused_at(env, (A, A, A))
   runner = env.runner(fake_llm())
   await runner.moderate('d1', ask('¿Y?', A))
 
@@ -410,128 +361,51 @@ async def test_stop_cancels_pending_questions(env: Env) -> None:
   assert updates(env)[-1]['reason'] == 'debate_stopped'
 
 
-async def test_finish_leaves_unanswered_questions_unanswerable(
-  env: Env,
-) -> None:
-  # The accept-time bound guarantees capacity, not order (see
-  # `question_feasible`): two rounds of four turns hold six questions
-  # to A (three per round) and two to B. The newer questions to B take
-  # two of round 1's turns, so A answers only two there; in round 2 A
-  # reaches its cap with one question left and B's non-directed turn
-  # uses the last slot.
-  await paused_at(env, (), rounds=2)
+async def test_many_questions_to_one_party_are_all_answered(env: Env) -> None:
+  # No limit caps the turns: three questions to A take three A turns,
+  # and the round stays open while a directed question is pending.
+  await paused_at(env, ())
   runner = env.runner(fake_llm())
-  to_a = [await runner.moderate('d1', ask(f'¿A {n}?', A)) for n in range(6)]
-  for n in range(2):
-    await runner.moderate('d1', ask(f'¿B {n}?', B))
+  asked = [await runner.moderate('d1', ask(f'¿A {n}?', A)) for n in range(3)]
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
   by_row = {q.moderator_intervention_id: q for q in await questions(env)}
-  oldest = by_row[to_a[0].id]
-  assert oldest.status is UNANSWERABLE
-  assert oldest.reason == 'no_turns_left'
-  assert [q.status for q in by_row.values()].count(ANSWERED) == 7
+  assert [by_row[row.id].status for row in asked] == [ANSWERED] * 3
+  rows = {i.id: i for i in await stored(env)}
+  answers = [
+    rows[by_row[row.id].response_intervention_id or ''] for row in asked
+  ]
+  assert {a.speaker_id for a in answers} == {A}
+  assert {a.round_number for a in answers} == {1}
   await assert_none_pending_if_terminal(env)
-  assert {'status': 'unanswerable'}.items() <= updates(env)[-1].items()
 
 
-async def test_final_round_second_question_beyond_the_turns_left_is_rejected(
-  env: Env,
-) -> None:
-  # One turn left in the final round: it belongs to the first question.
-  await paused_at(env, (A, B, A), rounds=1)
-  runner = env.runner(fake_llm())
-  commands = service(env, runner)
-
-  first = await commands.handle('d1', message('q1', '¿Para A?', A))
-  second = await commands.handle('d1', message('q2', '¿Para B?', B))
-
-  assert first.status == 'accepted'
-  assert second.status == 'rejected'
-  assert second.code == QUESTION_UNANSWERABLE
-  assert second.message == REJECTION_MESSAGES[QUESTION_UNANSWERABLE]
-  [question] = await questions(env)
-  assert question.target_party == A
-  await runner.resume('d1')
-  await runner.wait('d1')
-  [question] = await questions(env)
-  assert question.status is ANSWERED
-
-
-async def test_questions_beyond_the_target_s_remaining_cap_are_rejected(
-  env: Env,
-) -> None:
-  # Two turns left in the final round, but A may take only one more.
-  await paused_at(env, (A, A), rounds=1)
-  runner = env.runner(fake_llm())
-  commands = service(env, runner)
-
-  first = await commands.handle('d1', message('q1', '¿Primera?', A))
-  second = await commands.handle('d1', message('q2', '¿Segunda?', A))
-  to_b = await commands.handle('d1', message('q3', '¿Para B?', B))
-
-  assert first.status == 'accepted'
-  assert second.code == QUESTION_UNANSWERABLE
-  assert to_b.status == 'accepted'
-  assert len(await questions(env)) == 2
-
-
-async def test_question_made_stale_before_it_is_stored_is_rejected(
-  env: Env, monkeypatch: Any
-) -> None:
-  await paused_at(env, (A, B), rounds=1)
-  runner = env.runner(fake_llm())
-  before = await stored(env)
-  validate = runner._validate
-
-  async def validate_then_close_round(debate_id: str, entry: Any) -> None:
-    await validate(debate_id, entry)
-    # The round ends between the early check and the store.
-    await SqliteRoundRepository(env.conn).complete_round('d1', 1)
-
-  monkeypatch.setattr(runner, '_validate', validate_then_close_round)
-
-  record = await service(env, runner).handle('d1', message('q1', '¿Y?', A))
-
-  assert record.status == 'rejected'
-  assert record.code == QUESTION_UNANSWERABLE
-  assert await stored(env) == before
-  assert await questions(env) == []
-  assert updates(env) == []
-  assert env.bus.of_type('intervention.completed') == []
-
-
-async def test_directive_serves_an_older_question_to_an_eligible_party(
-  env: Env,
-) -> None:
-  # Six turns per round, cap ceil(6 / 2) + 1 = 4: A is at its cap with
-  # one turn left in round 1 and everyone has spoken.
-  await paused_at(env, (A, B, A, A, A), rounds=2, per_round=6)
+async def test_directive_serves_the_latest_question_first(env: Env) -> None:
+  await paused_at(env, (A, B, A, A, A))
   runner = env.runner(fake_llm())
   to_b = await runner.moderate('d1', ask('¿Para B?', B))
   to_a = await runner.moderate('d1', ask('¿Para A?', A))
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   by_row = {q.moderator_intervention_id: q for q in await questions(env)}
   rows = {i.id: i for i in await stored(env)}
   b_answer = rows[by_row[to_b.id].response_intervention_id or '']
   a_answer = rows[by_row[to_a.id].response_intervention_id or '']
-  # B's question takes round 1's last turn instead of ending the round.
-  assert b_answer.speaker_id == B
-  assert b_answer.round_number == 1
+  # The latest pending question directs the turn; older ones follow.
   assert a_answer.speaker_id == A
-  assert a_answer.round_number == 2
+  assert b_answer.speaker_id == B
+  assert a_answer.sequence < b_answer.sequence
+  assert a_answer.round_number == b_answer.round_number == 1
 
 
 async def test_terminal_status_announces_a_question_committed_late(
   env: Env, monkeypatch: Any
 ) -> None:
-  await paused_at(env, (A, A, A), rounds=2)
+  await paused_at(env, (A, A, A))
   runner = env.runner(fake_llm())
   update_status = SqliteDebateRepository.update_status
 
@@ -568,7 +442,7 @@ async def test_terminal_status_announces_a_question_committed_late(
 
 
 async def test_answer_refuses_another_debate_or_speaker(env: Env) -> None:
-  await paused_at(env, (A, B), rounds=2)
+  await paused_at(env, (A, B))
   await env.runner(fake_llm()).moderate('d1', ask('¿Y?', A))
   repo = SqliteDirectedQuestionRepository(env.conn)
   [question] = await questions(env)
@@ -590,12 +464,12 @@ async def test_answer_refuses_another_debate_or_speaker(env: Env) -> None:
 
 
 async def test_failure_cancels_pending_questions(env: Env) -> None:
-  await paused_at(env, (A, A, A), rounds=2)
+  await paused_at(env, (A, A, A))
   await env.runner(fake_llm()).moderate('d1', ask('¿Y?', A))
   runner = env.runner(FailingLLM())
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   assert (await env.debate()).status is DebateStatus.FAILED
   [question] = await questions(env)
@@ -606,7 +480,7 @@ async def test_failure_cancels_pending_questions(env: Env) -> None:
 async def test_recovery_settles_questions_of_terminal_debates(
   env: Env,
 ) -> None:
-  await paused_at(env, (A, A, A), rounds=2)
+  await paused_at(env, (A, A, A))
   await env.runner(fake_llm()).moderate('d1', ask('¿Y?', A))
   # A paused debate keeps its pending question.
   repo = SqliteDirectedQuestionRepository(env.conn)
@@ -629,7 +503,7 @@ async def test_recovery_settles_questions_of_terminal_debates(
 
 
 async def test_detail_and_snapshot_list_the_questions(env: Env) -> None:
-  await paused_at(env, (A, A, A), rounds=2)
+  await paused_at(env, (A, A, A))
   row = await env.runner(fake_llm()).moderate('d1', ask('¿Y?', A))
 
   detail = await load_debate_detail(env.conn, 'd1')

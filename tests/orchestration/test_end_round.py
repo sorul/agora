@@ -157,3 +157,19 @@ async def test_service_rejects_end_round_when_nothing_runs(env: Env) -> None:
   )
 
   assert (record.status, record.code) == ('rejected', 'not_running')
+
+
+async def test_rounds_keep_starting_until_the_moderator_stops(
+  env: Env,
+) -> None:
+  # No round limit: the debate only ends with `stop` (or its budget).
+  await env.create(parallel_openings=False, max_words_per_intervention=30)
+  runner = env.runner(fake_llm())
+
+  await runner.start('d1')
+  await wait_for_round(env, 4)
+
+  assert (await status_of(env))[0] is DebateStatus.RUNNING
+  assert (await round_statuses(env))[:3] == [RoundStatus.COMPLETED] * 3
+  assert await runner.stop('d1') is True
+  assert (await status_of(env))[0] is DebateStatus.STOPPED

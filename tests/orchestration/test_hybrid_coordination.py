@@ -15,7 +15,7 @@ from agora.observability.trace import TraceEvent
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import PARTY_IDS, Env
+from tests.orchestration.test_runner import PARTY_IDS, Env, run_until
 
 env = test_runner.env
 
@@ -65,14 +65,12 @@ async def run(env: Env, llm: FakeLLM) -> None:
   # and then two parties tie, so the tie carries a value signal
   # (`answered_challenge`); "a party already spoke" alone is none.
   await env.create(
-    rounds=2,
-    max_interventions_per_round=4,
     party_ids=PARTY_IDS,
     parallel_openings=False,
   )
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
 
 async def test_a_real_tie_asks_the_coordinator_model(env: Env) -> None:
@@ -169,4 +167,4 @@ async def test_the_default_fake_debate_still_finishes(env: Env) -> None:
   assert tie.payload['llm_used']
   assert tie.agent_id == tie.payload['ambiguity']['fallback']
   statuses = [e.payload['status'] for e in env.bus.of_type('debate.status')]
-  assert statuses[-1] == 'finished'
+  assert statuses[-1] == 'stopped'

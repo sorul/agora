@@ -22,7 +22,6 @@ def state(**update: object) -> CoordinatorState:
       ParticipantRef(party_id=a.lower(), acronym=a) for a in ('AA', 'BB', 'CC')
     ),
     round_number=2,
-    max_interventions_per_round=9,
     challenge_tracking=True,
   )
   return base.model_copy(update=update)

@@ -18,6 +18,7 @@ from agora.persistence.sqlite.verification_repository import (
 from agora.verification.models import RoundVerificationStatus
 from tests.orchestration import test_documentary_debate as documentary
 from tests.orchestration.test_documentary_debate import Env
+from tests.orchestration.test_runner import run_until
 
 env = documentary.env
 
@@ -60,7 +61,7 @@ async def fact_checker_records(env: Env) -> list[str]:
 
 
 async def test_pause_during_the_retry_pauses_the_round(env: Env) -> None:
-  await env.create(rounds=1)
+  await env.create()
   llm = CutThenHangingVerifier()
   runner = env.runner(llm, env.provider)
   await runner.start('d1')
@@ -79,11 +80,11 @@ async def test_pause_during_the_retry_pauses_the_round(env: Env) -> None:
 
   llm.blocking = False
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
-  assert debate.status is DebateStatus.FINISHED
+  assert debate.status is DebateStatus.STOPPED
   [done] = await repo.list_rounds('d1')
   assert (done.status, done.attempt) == (COMPLETED, 2)
 
@@ -93,12 +94,12 @@ async def test_retry_runs_within_the_attempt_timeout(env: Env) -> None:
   env.runner_args['settings'] = settings.model_copy(
     update={'fact_check_timeout_seconds': 0.3}
   )
-  await env.create(rounds=1)
+  await env.create()
   llm = CutThenHangingVerifier()
   runner = env.runner(llm, env.provider)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None

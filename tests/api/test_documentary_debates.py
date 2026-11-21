@@ -44,7 +44,7 @@ def run_debate(client: TestClient, debate_id: str) -> list[dict[str, Any]]:
     ws.receive_json()
     ws.send_json({'type': 'start'})
     messages = read_until(ws, is_final_status)
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
   return messages
 
 
@@ -171,8 +171,12 @@ def test_multi_round_documentary_debate_end_to_end(
     for p in completed
   )
   detail = client.get(f'/api/debates/{debate_id}').json()
-  assert detail['debate']['status'] == 'finished'
-  assert [r['status'] for r in detail['rounds']] == ['completed', 'completed']
+  assert detail['debate']['status'] == 'stopped'
+  assert [r['status'] for r in detail['rounds']] == [
+    'completed',
+    'completed',
+    'cancelled',
+  ]
   stored = detail['interventions']
   assert [i['id'] for i in stored] == [p['id'] for p in completed]
   for intervention in stored:

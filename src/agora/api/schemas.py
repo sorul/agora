@@ -102,8 +102,6 @@ class PartyOut(_Out):
 
 
 class DebateConfigOut(_Out):
-  rounds: int
-  max_interventions_per_round: int
   max_words_per_intervention: int
   max_cost_eur: str
   web_search_enabled: bool
@@ -119,8 +117,6 @@ class DebateConfigOut(_Out):
   @classmethod
   def of(cls, config: DebateConfig) -> 'DebateConfigOut':
     return cls(
-      rounds=config.rounds,
-      max_interventions_per_round=config.max_interventions_per_round,
       max_words_per_intervention=config.max_words_per_intervention,
       max_cost_eur=format_eur(config.max_cost_eur),
       web_search_enabled=config.web_search_enabled,
@@ -161,8 +157,6 @@ class DebateConfigIn(BaseModel):
 
   model_config = ConfigDict(extra='forbid')
 
-  rounds: int | None = None
-  max_interventions_per_round: int | None = None
   max_words_per_intervention: int | None = None
   max_cost_eur: Decimal | None = None
   web_search_enabled: bool | None = None

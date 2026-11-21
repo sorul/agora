@@ -46,7 +46,6 @@ from agora.orchestration.coordinator.state import (
   SpeakerReason,
   SpeakerSelected,
   TurnRecord,
-  per_agent_cap,
 )
 
 __all__ = [
@@ -84,7 +83,6 @@ __all__ = [
   'explain',
   'may_be_ambiguous',
   'parse_mentions',
-  'per_agent_cap',
   'record_turn',
   'start_round',
   'tied_candidates',

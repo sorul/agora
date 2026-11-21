@@ -23,12 +23,10 @@ from agora.debate.moderation import (
 from agora.knowledge.untrusted import SAFE_GT, SAFE_LT
 from agora.orchestration.coordinator import (
   CoordinatorState,
-  EndRound,
   ParticipantRef,
   SpeakerSelected,
   decide,
   record_turn,
-  start_round,
 )
 from agora.orchestration.memory import (
   TOPIC_CHANGE_CARRYOVER,
@@ -256,21 +254,15 @@ def coordinator(**fields: Any) -> CoordinatorState:
   )
 
 
-def test_a_directed_party_at_its_cap_answers_in_the_next_round() -> None:
-  state = coordinator(max_interventions_per_round=20)
-  # Cap for 2 parties and 20 turns: ceil(20 / 2) + 1 = 11.
+def test_a_directed_party_is_served_however_many_turns_it_took() -> None:
+  state = coordinator()
+  # There is no per-party turn limit in a round.
   state = record_turn(state, B, ())
-  for _ in range(state.cap):
+  for _ in range(12):
     state = record_turn(state, A, ())
   state = state.model_copy(update={'moderator_directive': A})
-  assert not state.is_eligible(A)
-  assert len(state.interventions) < state.max_interventions_per_round
+  assert state.is_eligible(A)
 
-  # The cap holds: the directive does not keep the round open.
-  assert decide(state) == EndRound(reason='all_spoke')
-
-  # Deferred, not dropped: first turn of the next round.
-  following = start_round(state, 2)
-  assert decide(following) == SpeakerSelected(
+  assert decide(state) == SpeakerSelected(
     party_id=A, reason='moderator_priority'
   )

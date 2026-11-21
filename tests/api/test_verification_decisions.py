@@ -78,7 +78,7 @@ def test_failure_then_retry_continues_the_debate(
   verifier.failing = False
   messages = send(client, debate_id, 'retry_verification')
 
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
   verified = [m['payload'] for m in messages if m['type'] == 'round.verified']
   assert [(v['round_number'], v['attempt']) for v in verified] == [
     (1, 2),
@@ -102,7 +102,7 @@ def test_skip_continues_without_verification(
 
   messages = send(client, debate_id, 'skip_verification')
 
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
   detail = client.get(f'/api/debates/{debate_id}').json()
   [skipped] = detail['verifications']
   assert skipped['status'] == 'skipped'
@@ -149,4 +149,4 @@ def test_an_awaiting_debate_survives_a_restart(
     messages = send(second, debate_id, 'retry_verification')
 
   assert status['status'] == 'awaiting_verification'
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'

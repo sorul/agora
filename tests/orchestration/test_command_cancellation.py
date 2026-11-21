@@ -91,7 +91,7 @@ async def cancel_while_gated(
 async def test_a_disconnect_during_stop_still_settles_the_stop(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, DebateStatus.PAUSED)
   runner = env.runner(fake_llm())
   gate = Gate()
@@ -119,7 +119,7 @@ async def test_a_disconnect_during_stop_still_settles_the_stop(
 async def test_a_disconnect_while_awaiting_the_launch_still_settles_it(
   env: Env, monkeypatch: pytest.MonkeyPatch, type: CommandType
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   if type == 'resume':
     await start_and_pause_mid_stream(env, runner)
@@ -143,7 +143,7 @@ async def test_a_disconnect_while_awaiting_the_launch_still_settles_it(
 async def test_a_duplicate_of_an_in_flight_command_replays_its_outcome(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, DebateStatus.PAUSED)
   runner = env.runner(fake_llm())
   gate = Gate()
@@ -174,7 +174,7 @@ async def test_an_effect_that_raises_settles_its_pending_record(
   after_effect: bool,
   expected: tuple[str, str | None],
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, DebateStatus.PAUSED)
   runner = env.runner(fake_llm())
   original = runner.stop
@@ -212,7 +212,7 @@ async def test_an_effect_that_raises_settles_its_pending_record(
 async def test_a_leftover_pending_command_settles_like_recovery(
   env: Env, left: DebateStatus, expected: tuple[str, str | None]
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, left)
   await seed_pending(env, 's1', 'stop', DebateStatus.PAUSED)
   runner = env.runner(fake_llm())
@@ -231,7 +231,7 @@ async def test_a_leftover_pending_command_settles_like_recovery(
 async def test_a_debate_deleted_before_settling_is_not_acknowledged(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, DebateStatus.PAUSED)
   runner = env.runner(fake_llm())
   original = runner.stop
@@ -253,7 +253,7 @@ async def test_a_debate_deleted_before_settling_is_not_acknowledged(
 async def test_shutdown_settles_commands_still_in_flight(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, DebateStatus.PAUSED)
   runner: DebateRunner = env.runner(fake_llm())
   gate = Gate()

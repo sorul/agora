@@ -34,7 +34,7 @@ from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from tests.orchestration import test_runner
 from tests.orchestration.test_moderation import ask, prompt, stored, turns
 from tests.orchestration.test_pause_resume import until
-from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm
+from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm, run_until
 
 env = test_runner.env
 
@@ -136,7 +136,7 @@ async def create(env: Env, **config: Any) -> None:
 
 async def run(env: Env, runner: DebateRunner) -> None:
   await runner.start('d1')
-  await asyncio.wait_for(runner.wait('d1'), 30)
+  await run_until(env, runner, 'd1', rounds=3)
 
 
 def openings(rows: list[Any]) -> list[Any]:
@@ -156,7 +156,6 @@ def test_the_batch_holds_every_party_still_owed_an_opening() -> None:
   state = CoordinatorState(
     participants=REFS,
     round_number=1,
-    max_interventions_per_round=6,
   )
   assert opening_batch(state) == ('a', 'b', 'c')
   after = record_turn(state, 'a', ())
@@ -168,7 +167,6 @@ def test_a_moderator_directive_is_decided_before_the_openings() -> None:
   state = CoordinatorState(
     participants=REFS,
     round_number=1,
-    max_interventions_per_round=6,
     moderator_directive='c',
   )
   # The batch only runs for an `opening` decision.
@@ -184,7 +182,7 @@ async def test_openings_stream_concurrently_and_persist_in_order(
 
   await run(env, runner_for(env, llm, limit=4))
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   rows = openings(await stored(env))
   assert [i.speaker_id for i in rows] == [A, B, C, D]
   assert [i.sequence for i in rows] == [1, 2, 3, 4]
@@ -206,7 +204,7 @@ async def test_openings_stream_concurrently_and_persist_in_order(
 
 
 async def test_every_opener_gets_the_same_initial_context(env: Env) -> None:
-  await create(env, rounds=2)
+  await create(env)
   llm = OpeningsLLM(delays={A: 0.05})
 
   await run(env, runner_for(env, llm, limit=4))
@@ -288,8 +286,6 @@ async def test_an_insufficient_budget_refuses_the_batch(
   # Room for two openings, not for the four at once.
   await env.create(
     'd2',
-    rounds=1,
-    max_interventions_per_round=4,
     max_words_per_intervention=20,
     fact_check_enabled=False,
     max_cost_eur=reserved * Decimal('0.6'),
@@ -297,7 +293,7 @@ async def test_an_insufficient_budget_refuses_the_batch(
   llm = OpeningsLLM()
   runner = runner_for(env, llm, limit=4, **PRICED)
   await runner.start('d2')
-  await asyncio.wait_for(runner.wait('d2'), 30)
+  await run_until(env, runner, 'd2', rounds=1)
 
   fallback = [
     r
@@ -335,7 +331,7 @@ async def test_a_pause_mid_batch_cancels_every_call_and_resume_opens(
 
     await until(subscription, three_streaming)
   assert await runner.pause('d1') is True
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   assert (await env.debate()).status is DebateStatus.PAUSED
   assert await stored(env) == []
@@ -349,9 +345,9 @@ async def test_a_pause_mid_batch_cancels_every_call_and_resume_opens(
 
   gate.set()
   await runner.resume('d1')
-  await asyncio.wait_for(runner.wait('d1'), 30)
+  await run_until(env, runner, 'd1', rounds=3)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   rows = openings(await stored(env))
   assert [i.speaker_id for i in rows] == [A, B, C, D]
   assert not cancelled & {i.id for i in rows}
@@ -363,7 +359,7 @@ async def test_a_failed_opener_opens_later_sequentially(env: Env) -> None:
 
   await run(env, runner_for(env, llm, limit=4))
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   rows = openings(await stored(env))
   assert [i.speaker_id for i in rows] == [A, C, D, B]
   assert [i.sequence for i in rows] == [1, 3, 4, 5]
@@ -380,7 +376,7 @@ async def test_a_failed_opener_opens_later_sequentially(env: Env) -> None:
 
 
 async def test_a_moderator_question_still_goes_first(env: Env) -> None:
-  await create(env, max_interventions_per_round=6)
+  await create(env)
   gate = asyncio.Event()
   llm = OpeningsLLM(gate=gate)
   runner = runner_for(env, llm, limit=4)
@@ -388,12 +384,12 @@ async def test_a_moderator_question_still_goes_first(env: Env) -> None:
     await runner.start('d1')
     await until(subscription, lambda e: e.type == 'intervention.token')
   assert await runner.pause('d1') is True
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
   await runner.moderate('d1', ask(f'¿Qué propone {D}?', to=D))
   gate.set()
 
   await runner.resume('d1')
-  await asyncio.wait_for(runner.wait('d1'), 30)
+  await run_until(env, runner, 'd1', rounds=3)
 
   paused = max(
     i
@@ -431,15 +427,13 @@ async def test_sequential_openings_when_disabled(env: Env) -> None:
 async def test_a_full_fake_debate_with_parallel_openings_finishes(
   env: Env,
 ) -> None:
-  await env.create(
-    rounds=2, max_interventions_per_round=6, max_words_per_intervention=30
-  )
+  await env.create(max_words_per_intervention=30)
   runner = env.runner(fake_llm())
 
   await runner.start('d1')
-  await asyncio.wait_for(runner.wait('d1'), 60)
+  await run_until(env, runner, 'd1', rounds=2)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   rows = await stored(env)
   assert [i.sequence for i in rows] == list(range(1, len(rows) + 1))
   assert [i.speaker_id for i in openings(rows)] == list(PARTY_IDS)

@@ -79,7 +79,7 @@ new features):
 |-----|---------------|
 | A turn and its corrections commit together, or neither does | [Transactions and crash consistency](#transactions-and-crash-consistency) |
 | A command's effect and its dedupe record can never disagree, also across disconnects and restarts | [Durable commands](#durable-commands) |
-| Every directed question ends `answered`, `cancelled` or `unanswerable`; impossible ones are refused | [Directed questions](#directed-questions) |
+| Every directed question ends `answered`, `cancelled` or `unanswerable` (a debate has no turn limit, so none is refused when asked) | [Directed questions](#directed-questions) |
 | Corrections declared in a trailing metadata block, not by fixed Spanish wording | [Structured corrections](#structured-corrections) |
 | Migrations 16–17, `directed_questions`, `question.updated`, new rejection codes | [Migrations](#migrations), [HTTP API](#http-api), [WebSocket protocol](#websocket-protocol-wsdebatesid) |
 | `AGORA_MAX_BUDGET_EUR` in `.env.example` | [Settings](#settings), [`.env.example`](#envexample) |
@@ -147,7 +147,7 @@ curl + WebSocket path without the UI.
 POST /api/debates ──> debate stored as `created`
 WS /ws/debates/{id} ──> snapshot; client sends {"type":"start"}
 DebateRunner task ──> graph: select_speaker -> speak -> ... -> end_round
-                              -> fact_check -> next round | finish
+                              -> fact_check -> next round
                                  (failed -> awaiting_verification)
   speak ──> MeteredLLMClient (budget check) ──> FakeLLM | LiteLLM (stream)
   every step ──> EventBus (seq) ──> every subscribed WebSocket
@@ -418,9 +418,9 @@ order; the first that returns a speaker wins.
 | `opening` | Round 1: every participant once, in configured order. |
 | `balance` | Fewest turns this round, then least recently spoken, then order; a real tie may go to the [hybrid coordinator](#hybrid-coordinator) (`balance_llm`). |
 
-Guards on every rule: a per-agent cap of
-`ceil(max_interventions_per_round / participants) + 1` turns per round,
-and no consecutive turns while an alternative exists.
+Guard on every rule: no consecutive turns while an alternative exists.
+There is no per-party or per-round turn limit: a round ends naturally
+(below) or when the moderator ends it (`end_round`).
 
 ### Direct challenges
 
@@ -468,8 +468,7 @@ Old checkpoints load: every new state field has a default. Guards:
   round) or has fewer turns than the round's average. A turn of the
   requester consumes its pending requests whichever rule chose it, so
   repeated requests never grant extra turns.
-- The per-agent cap, the no-consecutive guard and the round limits
-  always apply; the moderator always wins. A round stays open while a
+- The no-consecutive guard always applies; the moderator always wins. A round stays open while a
   challenge can be answered or a reply request honored.
 
 The speaker's prompt lists up to three pending challenges addressed to
@@ -486,14 +485,17 @@ A round ends with one of these reasons:
 
 | Reason | When |
 |--------|------|
-| `max_interventions` | The round reached `max_interventions_per_round`. |
 | `all_spoke` | Everyone spoke and no reply is pending. |
-| `no_eligible_speaker` | Every participant hit the cap. |
+| `no_eligible_speaker` | Nobody may speak (defensive: every participant is always eligible now). |
 | `no_rule_matched` | Defensive fallback. |
+| `moderator_ended` | The moderator sent `end_round`: the graph forces the decision (never chosen by `decide`). |
 
-Every turn adds one intervention, so each round ends within
-`max_interventions_per_round` decisions and the debate after `rounds`
-rounds.
+Debates have no `rounds` or `max_interventions_per_round` configuration
+(removed; stored configs that still carry the keys load, the keys are
+ignored): a round that keeps owing replies goes on until the moderator
+ends it with `end_round`, and the debate ends only with `stop` (or
+pauses on its budget). Rounds correspond to questions: closing one runs
+its verification and the next one starts.
 
 ### Hybrid coordinator
 
@@ -512,7 +514,7 @@ rules that deferred before it and the eligible speakers (`decide` is
    requests and openings all deferred);
 2. two or more candidates tie on turns this round (recency and order,
    balance's own tiebreaks, are not applied first). Candidates pass
-   every guard: per-agent cap, no consecutive turn, and not continuing
+   every guard: no consecutive turn, and not continuing
    an exchange with the last speaker that reached
    `AGORA_MAX_PAIR_EXCHANGES`;
 3. a value signal is present:
@@ -748,11 +750,11 @@ sequential again.
 
 | Piece | Responsibility |
 |-------|----------------|
-| Graph | `initialize -> select_speaker -> speak` or `end_round -> fact_check -> select_speaker` (or `finish`); JSON-only state, thread id = debate id, explicit `recursion_limit` = `remaining_rounds * (2 * max_interventions_per_round + 5) + 10`. `initialize` opens round `start_round` (default 1; old checkpoints lack the key). |
+| Graph | `initialize -> select_speaker -> speak` or `end_round -> fact_check -> select_speaker` (no finish node: a debate ends only through `stop` or its budget); JSON-only state, thread id = debate id, explicit effectively unbounded `recursion_limit` (`RECURSION_LIMIT`, no round or turn limit exists). `initialize` opens round `start_round` (default 1; old checkpoints lack the key). |
 | `DebateContext` | Runtime dependencies (repositories, metered client, event sink) closed over by nodes, plus the live intervention mirror. |
-| `DebateRunner` | One task and one SQLite connection per running debate; start/stop/pause/resume/shutdown, moderator messages, budget changes and the moderator's verification decisions (retry/skip); maps outcomes to statuses. |
+| `DebateRunner` | One task and one SQLite connection per running debate; start/stop/pause/resume/shutdown, moderator messages, `end_round`, budget changes and the moderator's verification decisions (retry/skip); maps outcomes to statuses. |
 | `ModeratorCommandService` | The single entry point in front of the runner for WebSocket commands: per-debate lock, dedupe, validation, acks (see [Moderator command protocol](#moderator-command-protocol)). |
-| `RoundFactCheckStage` | Built by the runner on the debate connection; verifies each finished round (the last one included) and publishes `round.verified` after persisting. |
+| `RoundFactCheckStage` | Built by the runner on the debate connection; verifies each finished round and publishes `round.verified` after persisting. |
 | `EventBus` | Assigns a per-debate monotonic, durable `seq` (see below); emission is atomic; bounded queue (1000) per subscriber; an overflowing subscriber is dropped. |
 
 **Why one SQLite connection per debate run.** Most repository writes
@@ -766,7 +768,7 @@ serialize the only write (debate creation) with a lock.
 
 | Outcome | Status | Reason |
 |---------|--------|--------|
-| Graph completes | `finished` | — |
+| Graph completes | never: debates have no round limit (`finished` only in debates stored by older versions) | — |
 | Moderator stop | `stopped` | `moderator_stop` |
 | Moderator pause | `pausing`, then `paused` | `moderator_pause` |
 | Automatic pause (config `pause_after_each_intervention`) | `paused` | `auto_pause` |
@@ -799,8 +801,7 @@ Its outcome is stored per round:
   raises `VerificationAwaitingDecision` after `round.verified` is
   published. The runner leaves the debate `awaiting_verification`
   (reason `verification_failed`) and publishes an `error` event; the
-  runner task ends, so no connection is held while waiting. This applies
-  to the last round too: the debate is never `finished` silently.
+  runner task ends, so no connection is held while waiting.
 - **Idempotent**: a round already `completed`, `cancelled`,
   `not_applicable` or `skipped` is neither re-verified nor re-announced;
   one already `failed` or `paused` raises the awaiting signal again
@@ -825,7 +826,7 @@ two WebSocket messages. Both run as a tracked task like `start`
 | `retry_verification` | Debate `running`; a new attempt verifies the **persisted** interventions of the awaiting round (nothing is regenerated). Success continues; failure returns to `awaiting_verification` with the new error. |
 | `skip_verification` | The round becomes `skipped` and is published; the debate continues. |
 
-Continuing means the next round, or `finished` after the last one:
+Continuing means the next round:
 
 1. The runner seeds `next_sequence` from storage (highest stored
    sequence + 1), so the checkpoint check of startup recovery stays
@@ -833,7 +834,7 @@ Continuing means the next round, or `finished` after the last one:
 2. The graph starts with `start_round = N + 1`; `initialize` replays the
    persisted interventions of earlier rounds into the coordinator (last
    speaker, turn history) before opening that round.
-3. The recursion limit covers only the remaining rounds.
+3. The recursion limit is the same unbounded constant.
 
 Both decisions are moderator commands (ids, acks, `expected_status`;
 see [Moderator command protocol](#moderator-command-protocol)). A
@@ -900,9 +901,8 @@ nothing cut (the turn is already stored and announced). The mark lives
 only in the run, so a resumed run never pauses before its own first turn
 (no pause loop) and a restart changes nothing: `resume` continues
 mid-round from the transcript as after any pause. Not paused: moderator
-entries, fact-checks, and the end of a round or of the debate (the pause
-after the last turn of a non-final round comes at the next round's first
-speaker; after the final turn the debate simply finishes). Moderator
+entries, fact-checks, and the end of a round (the pause after the last
+turn of a round comes at the next round's first speaker). Moderator
 messages, questions, topic and budget changes work while paused as usual.
 
 A pause during a round verification calls
@@ -911,6 +911,27 @@ A pause during a round verification calls
 Claims are only written by a successful attempt, so nothing partial is
 kept. Already `pausing`/`paused` → accepted no-op; any other status →
 `not_running`.
+
+**End round** (`DebateRunner.end_round`, moderator command `end_round`):
+forces the open round (the question) to close. Valid while `running` or
+`paused` (`not_running` otherwise); a round already ending or closed is
+accepted without change.
+
+- `running`: the task is cancelled with reason `moderator_ended` like a
+  moderator message that cuts a turn (the turn in progress is discarded,
+  `intervention.cancelled {reason: moderator_ended}`, the status stays
+  `running`) and the run is relaunched (`continue`) with the round
+  forced to end: `select_speaker` decides `EndRound(moderator_ended)`,
+  the round completes (`round.completed {reason: moderator_ended}`), its
+  verification runs and the next round starts as after a natural end.
+- `paused`: the open round is completed at once (`round.completed`, same
+  reason) and the debate stays paused; no verification runs yet. `resume`
+  then finds the highest round `completed` (see `_resume_point`), runs
+  its verification and starts the next round. The persisted rounds are
+  the only state, so this survives a restart.
+- Recorded `pending` like the other task commands; startup recovery
+  cannot confirm its effect from the status, so a pending one settles as
+  `command_interrupted`.
 
 **Resume** (`DebateRunner.resume`) is allowed from `paused` (any reason)
 and from `interrupted` unless the reason contains `checkpoint_mismatch`
@@ -930,7 +951,7 @@ price).
 | `completed`, verification `paused`/`moderator_pause` | A new verification attempt (Phase 3.1 retry semantics) |
 | `completed`, verification missing | Runs normally |
 | `completed`, verification `failed` or budget-paused | `awaiting_verification`: the moderator decides retry/skip explicitly |
-| `completed`, verification settled | Next round, or `finished` after the last |
+| `completed`, verification settled | Next round |
 
 Completed interventions are never regenerated; a cancelled one is not
 counted.
@@ -957,7 +978,7 @@ owns tasks and outcomes.
 
 | Rule | Behaviour |
 |------|-----------|
-| Types | `start`, `stop`, `pause`, `resume`, `retry_verification`, `skip_verification`, `moderator_message`, `change_topic`, `set_budget` |
+| Types | `start`, `stop`, `pause`, `resume`, `end_round`, `retry_verification`, `skip_verification`, `moderator_message`, `change_topic`, `set_budget` |
 | `command_id` | Client-generated, `[A-Za-z0-9_-]{1,64}`; optional (legacy bare `{type}` messages keep working: nothing on success, `error` on rejection) |
 | `payload` | Object, per type (see the sections below); unknown keys are ignored |
 | `expected_status` | Optional; differs from the persisted status → `stale_command` |
@@ -989,12 +1010,11 @@ Rejection codes (`REJECTION_MESSAGES`):
 | `stale_command` | `expected_status` differs from the persisted status |
 | `not_startable` | `start` on a debate that is not `created` |
 | `already_running` | A run is live (e.g. a second concurrent `resume`) |
-| `not_running` | `pause` without a live run; `stop`, messages and topic changes in `created` or a terminal status; `set_budget` on a terminal debate |
+| `not_running` | `pause` without a live run; `end_round` unless the debate is `running` or `paused`; `stop`, messages and topic changes in `created` or a terminal status; `set_budget` on a terminal debate |
 | `not_resumable` | `resume` outside `paused`/`interrupted`, or after `checkpoint_mismatch` |
 | `budget_exhausted` | `resume` precheck finds no room for the next call |
 | `not_awaiting_verification` | `retry_verification`/`skip_verification` outside `awaiting_verification` |
 | `budget_below_committed` | `set_budget` below the committed amount (stated in the message) |
-| `question_unanswerable` | `moderator_message` to one party that has no possible turn left for it (see [Directed questions](#directed-questions)); nothing is stored |
 | `command_interrupted` | A `pending` command whose effect cannot be confirmed from the persisted state (restart, or the effect raised); message «El servidor se reinició antes de confirmar el comando; revisa el estado del debate.» |
 
 ### Durable commands
@@ -1101,8 +1121,11 @@ REST detail and the snapshot. They never count against party caps or
 ### Directed questions
 
 **Every accepted moderator message addressed to one party ends
-`answered`, `cancelled` or `unanswerable`; one that could not be
-answered is refused when asked.** States live in `agora.debate.questions`,
+`answered`, `cancelled` or `unanswerable`.** A debate has no round or
+turn limit, so a question to a party of the debate can always still be
+answered while it runs and none is refused for lack of turns (the
+former `question_unanswerable` rejection and its feasibility check were
+removed with the limits). States live in `agora.debate.questions`,
 scheduling rules in `orchestration.directed_questions`, rows in
 `directed_questions` (migration 17).
 
@@ -1111,29 +1134,10 @@ scheduling rules in `orchestration.directed_questions`, rows in
 | → `pending` | The message is accepted (any `message_kind`, exactly one `addressed_to`); the row is written in the moderator row's transaction | — |
 | `pending` → `answered` | The party turn whose prompt presented it is stored; marked in that turn's transaction (`response_intervention_id`) | — |
 | `pending` → `cancelled` | The debate becomes `stopped` or `failed` | `debate_stopped` / `debate_failed` |
-| `pending` → `unanswerable` | The debate becomes `finished` with the question pending | `no_turns_left` |
+| `pending` → `unanswerable` | The debate is `finished` with the question pending (debates stored by older versions; none finishes now) | `no_turns_left` |
 
 Statuses only move forward, once. Pause, resume and restart leave
 pending rows untouched.
-
-**Feasibility at accept time** (`question_feasible`, rebuilt from the
-persisted rounds and interventions like `_replay`; no limit is raised):
-
-- remaining turns `total` = later rounds × `max_interventions_per_round`
-  (+ the free slots of the open round); the target's `own` = later
-  rounds × per-agent cap (+ `min(cap − target turns, free)` in the open
-  round); a closed round (`round_closed`) adds nothing;
-- accepted iff pending questions to the target + 1 ≤ `own` and all
-  pending questions + 1 ≤ `total`; otherwise `question_unanswerable`
-  («La pregunta no se puede programar: con los límites actuales del
-  debate (rondas e intervenciones por ronda) el partido destinatario ya
-  no tiene ningún turno posible.») and nothing is written;
-- the check runs again inside the `_store_moderation` `BEGIN IMMEDIATE`
-  transaction (every read inside it) and, in a live run, under
-  `transcript_lock` with `round_closed = ctx.round_ending` (set when
-  `decide` ends the round, cleared when a round begins or reopens).
-
-Exact in the final round; across rounds it counts capacity, not order.
 
 **Scheduling and attribution.**
 
@@ -2021,7 +2025,7 @@ Client messages are the nine moderator commands of the
 | `intervention.flagged` | `id`, `kind`, `speaker_id`, `compared_intervention_id`, `counterpart_id`, `challenge_id`, `after_topic_change`, `ngram_score`, `embedding_score`, `reason`, `created_at` | A persisted party turn was flagged for repetition (diagnostic; its text never changes), after the turn's own events; `intervention_id` is the flagged turn. |
 | `question.updated` | Same shape as a `directed_questions` entry | After the commit of a creation, an answer or a terminal outcome (see [Directed questions](#directed-questions)); replace by `id`. |
 | `command.accepted` | `command_id`, `type` | Sender only, `seq: null`, after the effect is persisted. |
-| `command.rejected` | `command_id`, `type`, `code`, `message` | Sender only, `seq: null`. Phase 4.1 codes: `question_unanswerable`, `command_interrupted`. A resent `command_id` replays the stored ack. |
+| `command.rejected` | `command_id`, `type`, `code`, `message` | Sender only, `seq: null`. Phase 4.1 code: `command_interrupted`. A resent `command_id` replays the stored ack. |
 | `error` | `code`, `message` | `seq: null` when replying to a client message. Code `verification_failed` (a round verification awaits a decision) adds `round_number` and `error` (the verification error code). |
 
 | Rule | Behaviour |
@@ -2244,8 +2248,11 @@ Derived paths under `AGORA_DATA_DIR`: `models/` (model cache),
 Provider keys for `litellm` (e.g. `OPENAI_API_KEY`) are read by litellm
 from the environment.
 
-Debate limits (`DebateConfig`, per debate): `rounds` 3,
-`max_interventions_per_round` 10, `max_words_per_intervention` 300
+Debate limits (`DebateConfig`, per debate; there is no round or turn
+limit: the moderator ends rounds with `end_round` and the debate with
+`stop`; stored configs with the removed `rounds` and
+`max_interventions_per_round` keys still load, the keys are ignored):
+`max_words_per_intervention` 300
 (20–2000), `max_cost_eur` 1.0, `grounding_mode` `documentary` for new debates (legacy stored
 configs without the field load as `simulation`),
 `fact_check_enabled` `true` (documentary only),
@@ -2356,7 +2363,7 @@ command/ack path.** It is hidden for terminal debates.
 | Status bar | `Pausando…`, `moderator_pause` and `auto_pause` reasons (the latter points to «Reanudar», which is highlighted), resume hint for `interrupted`, «Presupuesto restante», «Interviene» (speaking party), «Tema actual» (only when it differs from the question) |
 | Live state | `budget.updated` updates `costs`, `debate.config` and `budgetChanges`; `currentTopic` from `current_topic` and live `topic_change` rows; snapshot interventions deduplicated by id |
 | Directed questions (4.1) | Reducer `directedQuestions`: the snapshot replaces, `question.updated` upserts by id (`seq` cursor), ordered by `created_at`, id. Under each directed message card (`debate/questions.ts`, `ModeratorEntry`): «Pendiente de respuesta», «Respondida · Ver respuesta» (link to the answer), «Cancelada: …» with the reason, «Sin respuesta posible con los límites actuales del debate»; an unknown status shows no line (never a code). «Preguntas pendientes: N» in the panel. |
-| New rejections (4.1) | `question_unanswerable` and `command_interrupted` show the server's Spanish message like any `command.rejected` |
+| New rejections (4.1) | `command_interrupted` shows the server's Spanish message like any `command.rejected` |
 
 ### Document metadata
 

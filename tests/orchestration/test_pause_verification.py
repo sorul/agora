@@ -18,6 +18,7 @@ from agora.verification.models import RoundVerificationStatus
 from tests.orchestration import test_documentary_debate as documentary
 from tests.orchestration.test_documentary_debate import Env
 from tests.orchestration.test_round_fact_check import speaker_requests
+from tests.orchestration.test_runner import run_until
 
 env = documentary.env
 
@@ -45,7 +46,7 @@ class GatedVerifier(FakeLLM):
 async def test_pause_during_verification_resumes_only_the_verification(
   env: Env,
 ) -> None:
-  await env.create(rounds=2)
+  await env.create()
   llm = GatedVerifier()
   runner = env.runner(llm, env.provider)
   await runner.start('d1')
@@ -75,11 +76,11 @@ async def test_pause_during_verification_resumes_only_the_verification(
 
   llm.blocking = False
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
-  assert debate.status is DebateStatus.FINISHED
+  assert debate.status is DebateStatus.STOPPED
   # Round 1 was never regenerated: only its verification ran again.
   assert len(speaker_requests(llm, 1)) == turns
   after = await SqliteDebateRepository(env.conn).list_interventions('d1')
@@ -99,4 +100,7 @@ async def test_pause_during_verification_resumes_only_the_verification(
   assert len(claims) == rounds[0].claim_count
   assert len({c.claim.id for c in claims}) == len(claims)
   played = await SqliteRoundRepository(env.conn).list_rounds('d1')
-  assert [r.status for r in played] == [RoundStatus.COMPLETED] * 2
+  assert [r.status for r in played] == [
+    *[RoundStatus.COMPLETED] * 2,
+    RoundStatus.CANCELLED,
+  ]

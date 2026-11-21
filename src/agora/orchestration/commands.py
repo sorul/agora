@@ -103,10 +103,6 @@ from agora.debate.errors import (
   ModeratorInputRejectedError,
 )
 from agora.debate.moderation import parse_moderator_message, parse_topic_change
-from agora.debate.questions import (
-  QUESTION_UNANSWERABLE,
-  QUESTION_UNANSWERABLE_MESSAGE,
-)
 from agora.orchestration.recovery import settled_command
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
@@ -153,7 +149,6 @@ REJECTION_MESSAGES: dict[str, str] = {
   'invalid_recipient': (
     'El destinatario no es un partido participante en este debate.'
   ),
-  QUESTION_UNANSWERABLE: QUESTION_UNANSWERABLE_MESSAGE,
   'invalid_reference': (
     'La intervención referida no pertenece a este debate o no es de un partido.'
   ),

@@ -34,7 +34,7 @@ async def service(tmp_path: Path) -> AsyncIterator[ModeratorCommandService]:
       id='d1',
       topic='Tema',
       party_ids=PARTY_IDS,
-      config=DebateConfig(rounds=1, max_words_per_intervention=20),
+      config=DebateConfig(max_words_per_intervention=20),
     )
   )
   await conn.close()
@@ -94,7 +94,7 @@ async def test_accepted_start_has_persisted_running(
   finally:
     await conn.close()
   assert debate is not None
-  assert debate.status in (DebateStatus.RUNNING, DebateStatus.FINISHED)
+  assert debate.status in (DebateStatus.RUNNING, DebateStatus.STOPPED)
 
 
 async def test_unknown_debate_is_rejected_and_not_stored(

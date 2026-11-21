@@ -3,7 +3,6 @@
 mid-round from the persisted transcript."""
 
 import asyncio
-from collections import Counter
 from decimal import Decimal
 from typing import Any
 
@@ -18,7 +17,6 @@ from agora.debate.models import (
 )
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.commands import ModeratorCommandService
-from agora.orchestration.coordinator.state import per_agent_cap
 from agora.orchestration.event_bus import Subscription
 from agora.orchestration.events import DebateEvent, EventType
 from agora.orchestration.recovery import reconcile_interrupted_debates
@@ -36,7 +34,12 @@ from agora.persistence.sqlite.recovery_repository import (
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import Env, RecordingBus, fake_llm
+from tests.orchestration.test_runner import (
+  Env,
+  RecordingBus,
+  fake_llm,
+  run_until,
+)
 
 env = test_runner.env
 
@@ -121,24 +124,15 @@ def statuses(env: Env) -> list[str]:
   return [e.payload['status'] for e in env.bus.of_type('debate.status')]
 
 
-def assert_turns_valid(
-  stored: list[Intervention], *, max_per_round: int, parties: int
-) -> None:
+def assert_turns_valid(stored: list[Intervention]) -> None:
   assert [i.sequence for i in stored] == list(range(1, len(stored) + 1))
   assert len({i.id for i in stored}) == len(stored)
-  for number in {i.round_number for i in stored}:
-    in_round = [i for i in stored if i.round_number == number]
-    assert len(in_round) <= max_per_round
-    counts = Counter(i.speaker_id for i in in_round)
-    assert max(counts.values()) <= per_agent_cap(max_per_round, parties)
 
 
 async def test_pause_mid_stream_discards_the_partial_and_keeps_the_round(
   env: Env,
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=4
-  )
+  await env.create(parallel_openings=False)
   runner = env.runner(fake_llm(delay=0.005))
 
   await start_and_pause_mid_stream(env, runner)
@@ -167,7 +161,7 @@ async def test_pause_mid_stream_discards_the_partial_and_keeps_the_round(
 async def test_resume_continues_the_round_without_repeating_turns(
   env: Env,
 ) -> None:
-  await env.create(rounds=2, max_interventions_per_round=4)
+  await env.create()
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   await start_and_pause_mid_stream(env, runner, completed=2)
@@ -175,12 +169,12 @@ async def test_resume_continues_the_round_without_repeating_turns(
   requests = len(turn_requests(llm))
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   after = await interventions(env)
   assert after[: len(before)] == before
-  assert_turns_valid(after, max_per_round=4, parties=len(env_parties()))
+  assert_turns_valid(after)
   # The resumed turn does not repeat the last speaker of the round.
   assert after[len(before)].speaker_id != before[-1].speaker_id
   # Only the cut turn and later ones were requested again.
@@ -189,19 +183,22 @@ async def test_resume_continues_the_round_without_repeating_turns(
   assert [(r.number, r.status) for r in rounds] == [
     (1, RoundStatus.COMPLETED),
     (2, RoundStatus.COMPLETED),
+    # The helper stops the debate as round 3 starts.
+    (3, RoundStatus.CANCELLED),
   ]
   started = [e.payload for e in env.bus.of_type('round.started')]
   assert started == [
     {'round_number': 1},
     {'round_number': 1, 'resumed': True},
     {'round_number': 2},
+    {'round_number': 3},
   ]
   assert statuses(env) == [
     'running',
     'pausing',
     'paused',
     'running',
-    'finished',
+    'stopped',
   ]
 
 
@@ -213,7 +210,7 @@ async def test_pause_between_rounds_resumes_at_the_next_round(
   env: Env,
 ) -> None:
   env.bus = GatedBus('round.verified')
-  await env.create(rounds=2, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm())
   await runner.start('d1')
   await asyncio.wait_for(env.bus.reached.wait(), 30)
@@ -226,21 +223,24 @@ async def test_pause_between_rounds_resumes_at_the_next_round(
 
   env.bus.release.set()
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   after = await interventions(env)
   assert after[: len(before)] == before
   assert {i.round_number for i in after[len(before) :]} == {2}
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
-  assert [r.status for r in rounds] == [RoundStatus.COMPLETED] * 2
+  assert [r.status for r in rounds] == [
+    *[RoundStatus.COMPLETED] * 2,
+    RoundStatus.CANCELLED,
+  ]
 
 
 async def test_pause_after_the_last_round_resumes_to_finished(
   env: Env,
 ) -> None:
   env.bus = GatedBus('round.verified')
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   llm = fake_llm()
   runner = env.runner(llm)
   await runner.start('d1')
@@ -250,19 +250,17 @@ async def test_pause_after_the_last_round_resumes_to_finished(
 
   env.bus.release.set()
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   assert len(llm.requests) == requests
-  assert statuses(env)[-2:] == ['running', 'finished']
+  assert statuses(env)[-2:] == ['running', 'stopped']
 
 
 async def test_repeated_pause_and_resume_never_duplicates_turns(
   env: Env,
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=6
-  )
+  await env.create(parallel_openings=False)
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
 
@@ -273,22 +271,25 @@ async def test_repeated_pause_and_resume_never_duplicates_turns(
     assert await runner.pause('d1') is True
     assert await status_of(env) == (DebateStatus.PAUSED, PAUSE)
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   stored = await interventions(env)
-  assert_turns_valid(stored, max_per_round=6, parties=len(env_parties()))
+  assert_turns_valid(stored)
   cancelled = env.bus.of_type('intervention.cancelled')
   assert len(cancelled) == 3
   assert not {e.intervention_id for e in cancelled} & {i.id for i in stored}
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
-  assert [r.status for r in rounds] == [RoundStatus.COMPLETED]
+  assert [r.status for r in rounds] == [
+    RoundStatus.COMPLETED,
+    RoundStatus.CANCELLED,
+  ]
 
 
 async def test_pause_is_idempotent_and_needs_a_running_debate(
   env: Env,
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   # Nothing to pause before the debate starts.
   assert await runner.pause('d1') is False
@@ -305,7 +306,7 @@ async def test_pause_is_idempotent_and_needs_a_running_debate(
 async def test_resume_is_refused_unless_paused_or_interrupted(
   env: Env,
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
 
   with pytest.raises(DebateNotResumableError):
@@ -316,7 +317,7 @@ async def test_resume_is_refused_unless_paused_or_interrupted(
     await until(subscription, lambda e: e.type == 'intervention.token')
   with pytest.raises(DebateAlreadyRunningError):
     await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   with pytest.raises(DebateNotResumableError):
     await runner.resume('d1')
 
@@ -324,7 +325,7 @@ async def test_resume_is_refused_unless_paused_or_interrupted(
 async def test_resume_is_refused_when_the_budget_is_exhausted(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_cost_eur=Decimal('0.01'))
+  await env.create(max_cost_eur=Decimal('0.01'))
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
   await SqliteCostRepository(env.conn).save(spent('d1', Decimal('0.02')))
@@ -362,7 +363,7 @@ def command(type: Any, command_id: str | None = None) -> ModeratorCommand:
 
 
 async def test_commands_pause_and_resume_after_persisting(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   service = service_for(env, runner)
   async with env.bus.subscribe('d1') as subscription:
@@ -379,9 +380,9 @@ async def test_commands_pause_and_resume_after_persisting(env: Env) -> None:
   assert resumed.status == 'accepted'
   assert (await status_of(env))[0] in (
     DebateStatus.RUNNING,
-    DebateStatus.FINISHED,
+    DebateStatus.STOPPED,
   )
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   rejected = await service.handle('d1', command('pause', 'p-3'))
   assert (rejected.status, rejected.code) == ('rejected', 'not_running')
   late = await service.handle('d1', command('resume', 'r-2'))
@@ -389,7 +390,7 @@ async def test_commands_pause_and_resume_after_persisting(env: Env) -> None:
 
 
 async def test_concurrent_resumes_relaunch_once(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=6)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   service = service_for(env, runner)
   await start_and_pause_mid_stream(env, runner)
@@ -402,7 +403,7 @@ async def test_concurrent_resumes_relaunch_once(env: Env) -> None:
     service.handle('d1', command('resume', 'a')),
     service.handle('d1', command('resume', 'a')),
   )
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert sorted([first.status, second.status]) == ['accepted', 'rejected']
   rejected = first if first.status == 'rejected' else second
@@ -412,14 +413,12 @@ async def test_concurrent_resumes_relaunch_once(env: Env) -> None:
     e for e in env.bus.of_type('round.started') if e.payload.get('resumed')
   ]
   assert len(resumed) == 1
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
-  assert_turns_valid(
-    await interventions(env), max_per_round=6, parties=len(env_parties())
-  )
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
+  assert_turns_valid(await interventions(env))
 
 
 async def test_stop_from_paused_closes_the_round(env: Env) -> None:
-  await env.create(rounds=1)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   service = service_for(env, runner)
   await start_and_pause_mid_stream(env, runner)
@@ -454,9 +453,7 @@ async def _noop(*args: Any, **kwargs: Any) -> None:
 async def test_resume_after_a_restart_continues_the_cut_round(
   env: Env, pausing: bool
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=4
-  )
+  await env.create(parallel_openings=False)
   llm = fake_llm(delay=0.005)
   first = env.runner(llm)
   async with env.bus.subscribe('d1') as subscription:
@@ -494,21 +491,24 @@ async def test_resume_after_a_restart_continues_the_cut_round(
       'd1', command('resume', 'r-1')
     )
     assert outcome.status == 'accepted'
-    await second.wait('d1')
+    await run_until(env, second, rounds=1)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   after = await interventions(env)
   assert after[: len(before)] == before
   assert len(after) > len(before)
-  assert_turns_valid(after, max_per_round=4, parties=len(env_parties()))
+  assert_turns_valid(after)
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
-  assert [r.status for r in rounds] == [RoundStatus.COMPLETED]
+  assert [r.status for r in rounds] == [
+    RoundStatus.COMPLETED,
+    RoundStatus.CANCELLED,
+  ]
 
 
 async def test_resume_is_refused_after_a_checkpoint_mismatch(
   env: Env,
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await env.conn.execute(
     "UPDATE debates SET status = 'interrupted',"
     " status_reason = 'server_crash:checkpoint_mismatch' WHERE id = 'd1'"

@@ -65,8 +65,8 @@ async def test_upgrades_v1_debates_to_v2(tmp_path: Path) -> None:
   assert debate.party_ids == ('b', 'a')
   assert debate.status is DebateStatus.CREATED
   assert debate.status_reason is None
-  assert debate.config.rounds == 2
-  assert debate.config.max_interventions_per_round == 6
+  # The retired round limits in the stored config are ignored.
+  assert 'rounds' not in debate.config.model_dump()
   assert debate.config.max_words_per_intervention == 250
   assert str(debate.config.max_cost_eur) == '0.5'
   assert row is not None

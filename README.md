@@ -82,7 +82,7 @@ curl -s -X POST localhost:8000/api/debates \
   -H 'Content-Type: application/json' \
   -d '{"question": "¿Debe ampliarse el transporte público?",
        "party_ids": ["<party-id-1>", "<party-id-2>"],
-       "config": {"rounds": 2}}'
+       "config": {"max_words_per_intervention": 120}}'
 
 # Connect with any WebSocket client (e.g. websocat), then type the
 # start command and watch the events
@@ -91,8 +91,10 @@ websocat ws://localhost:8000/ws/debates/<debate-id>
 ```
 
 The socket first sends a `debate.snapshot`, then `round.*`,
-`intervention.*`, `cost.updated` and `debate.status` events until the
-status is `finished`. Send `{"type": "stop"}` to stop it. Debates left
+`intervention.*`, `cost.updated` and `debate.status` events. A debate has
+no round or turn limit: the moderator closes the current round (the
+question) with `{"type": "end_round"}` (its verification runs and the
+next round starts) and ends the debate with `{"type": "stop"}`. Debates left
 `running` by a crash become `interrupted` at the next startup; they are
 never resumed automatically.
 
@@ -116,10 +118,8 @@ Since Phase 4.1:
 - Resending a `command_id` (after a disconnect or a restart) replays the
   stored reply; the command is never applied twice.
 - A message with `addressed_to` is a directed question that always ends
-  `answered`, `cancelled` (debate stopped or failed) or `unanswerable`
-  (debate finished). One the party can no longer answer within the
-  debate's limits is refused at once with `question_unanswerable`. The
-  debate detail lists them in `directed_questions` and the socket sends
+  `answered`, `cancelled` (debate stopped or failed) or `unanswerable`.
+  The debate detail lists them in `directed_questions` and the socket sends
   `question.updated`.
 - A speaker's correction of its own contradicted claim is written in
   plain words; it counts only through a trailing metadata block that is

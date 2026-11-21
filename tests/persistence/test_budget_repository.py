@@ -22,7 +22,7 @@ async def debates(conn: aiosqlite.Connection) -> SqliteDebateRepository:
       id='d1',
       topic='Vivienda',
       party_ids=('mfc', 'pfn'),
-      config=DebateConfig(rounds=2, max_cost_eur=Decimal('0.5')),
+      config=DebateConfig(max_cost_eur=Decimal('0.5')),
     )
   )
   return repository
@@ -50,7 +50,7 @@ async def test_apply_updates_the_config_and_appends_history(
   debate = await debates.get('d1')
   assert debate is not None
   assert debate.config.max_cost_eur == Decimal('3.0001')
-  assert debate.config.rounds == 2
+  assert debate.config.max_words_per_intervention == 300
   assert await budgets.list_changes('d1') == [
     change('2.5'),
     change('3.0001', command_id=None),

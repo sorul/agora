@@ -22,7 +22,7 @@ from agora.persistence.sqlite.repetition_flag_repository import (
 from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from agora.personas.seed import load_personas
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import PARTY_IDS, Env
+from tests.orchestration.test_runner import PARTY_IDS, Env, run_until
 
 env = test_runner.env
 
@@ -73,16 +73,11 @@ async def run(
   rounds: int = 2,
   parties: tuple[str, ...] = (A, B),
 ) -> FakeLLM:
-  await env.create(
-    rounds=rounds,
-    max_interventions_per_round=4,
-    party_ids=parties,
-    parallel_openings=False,
-  )
+  await env.create(party_ids=parties, parallel_openings=False)
   llm = FakeLLM(responder=responder)
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=rounds)
   return llm
 
 

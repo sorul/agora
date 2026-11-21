@@ -16,7 +16,6 @@ from agora.orchestration.coordinator import (
 def state(
   *,
   round_number: int = 2,
-  max_per_round: int = 9,
   challenges: tuple[PendingChallenge, ...] = (),
   **update: object,
 ) -> CoordinatorState:
@@ -25,7 +24,6 @@ def state(
       ParticipantRef(party_id=a.lower(), acronym=a) for a in ('AA', 'BB', 'CC')
     ),
     round_number=round_number,
-    max_interventions_per_round=max_per_round,
     challenges=challenges,
     challenge_tracking=True,
   )
@@ -68,19 +66,8 @@ def test_a_challenge_never_gives_a_consecutive_turn() -> None:
   assert chosen(s) == ('aa', 'balance')
 
 
-def test_the_per_agent_cap_applies_to_challenges() -> None:
-  # Cap: ceil(3 / 3) + 1 = 2 turns per round.
-  s = state(max_per_round=3)
-  for speaker in ('bb', 'aa', 'bb'):
-    s = record_turn(s, speaker, ())
-  s = s.model_copy(update={'challenges': (challenge(1, 'aa', 'bb'),)})
-
-  assert not s.is_eligible('bb')
-  assert decide(s) == EndRound(reason='max_interventions')
-
-
 def test_a_circular_exchange_is_capped_then_defers_to_balance() -> None:
-  s = state(max_per_round=20)
+  s = state()
   s = record_turn(s, 'aa', ('bb',))  # AA challenges BB.
   s = record_turn(s, 'bb', ('aa',), exchange_with='aa')  # BB answers.
   s = record_turn(s, 'aa', ('bb',), exchange_with='bb')  # AA answers.
@@ -95,7 +82,7 @@ def test_a_circular_exchange_is_capped_then_defers_to_balance() -> None:
 
 
 def test_a_reply_request_gives_the_requester_the_floor_once_per_round() -> None:
-  s = state(max_per_round=20)
+  s = state()
   s = record_turn(s, 'aa', ())
   s = record_turn(s, 'bb', ('cc',))
   s = s.model_copy(
@@ -122,7 +109,7 @@ def test_a_reply_request_gives_the_requester_the_floor_once_per_round() -> None:
 
 
 def test_a_reply_request_needs_a_challenge_or_fewer_turns() -> None:
-  s = state(max_per_round=20)
+  s = state()
   for speaker in ('aa', 'bb', 'cc', 'aa'):
     s = record_turn(s, speaker, ())
   # AA has more turns than the average and nobody challenged it.

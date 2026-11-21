@@ -1,0 +1,63 @@
+# Moderator-controlled end of round
+
+## Objective
+
+The moderator decides when a round (a question) ends, with an "End round"
+button that forces the close. The fixed limits `rounds` and
+`max_interventions_per_round` are removed from the debate configuration.
+
+## Why
+
+The numeric caps force a debate to stop at a point the moderator did not
+choose. Round = question: closing a round runs its verification and the
+next round starts.
+
+## Scope
+
+- Backend: new moderator command `end_round` (WS + command service +
+  runner), handled by the graph as a forced `EndRound`. Natural endings
+  (`all_spoke`, `no_eligible_speaker`) stay.
+- Remove `rounds` and `max_interventions_per_round` from `DebateConfig`,
+  API schemas, graph (`done`, `recursion_limit`), runner and coordinator.
+  Stored configs with those keys must keep loading (unknown keys ignored).
+- Frontend: remove both fields from setup form/types/fixtures; add the
+  End round button to the moderator controls.
+- Docs (`docs/architecture.md`, WS docstring) and tests updated.
+
+## Constraints
+
+- Debate end stays with the existing `stop` command and budget guard.
+- Do not touch or commit the unrelated WIP in
+  `frontend/src/containers/DebateContainer.tsx` (pre-existing diff).
+- Conventional commits, no AI attribution.
+
+## Tasks
+
+- [x] T1 Backend: `end_round` command + graph forced close
+- [x] T2 Backend: remove rounds / max_interventions_per_round limits
+- [ ] T3 Frontend: End round button; remove both setup fields
+- [ ] T4 Docs, full checks, close
+
+## Progress / evidence
+
+- T1 (commit 832f4c5, route: delegated direct): `end_round` command,
+  runner `end_round`, graph forced `EndRound(moderator_ended)`. RED:
+  `tests/orchestration/test_end_round.py` failed on the missing
+  `DebateRunner.end_round`; GREEN: 5 tests + WS test pass; full backend
+  suite 1436 passed, 2 skipped. Semantics: running = cut the turn like a
+  moderator message and relaunch with the round forced to end; paused =
+  the open round is completed at once, the debate stays paused and
+  `resume` verifies it and starts the next round (durable through the
+  persisted rounds).
+- T2 (route: delegated direct): removed `rounds` and
+  `max_interventions_per_round` from `DebateConfig`, API schemas, graph
+  (`done`, finish node, `RECURSION_LIMIT` = 1e9), coordinator (per-agent
+  cap, `max_interventions`), runner (start > rounds, finish in resume),
+  directed-question feasibility (`question_unanswerable` removed: with no
+  limits every question is answerable). RED: `test_rounds_keep_starting_
+  until_the_moderator_stops` and the legacy-config tests failed before.
+  Stored configs with the old keys load (domain + migration tests).
+  Test harness: `run_until` (orchestration) and the WebSocket
+  `install_round_stop` shim stop a debate once the round after N starts
+  and end a round that holds 12 turns, since nothing else ends them.
+  Backend suite per file: all pass.

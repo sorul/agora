@@ -2,7 +2,6 @@
 pauses with reason `auto_pause` before the next speaker, resumes where it
 stopped and never re-pauses before its own first turn."""
 
-import asyncio
 from typing import Any
 
 from agora.debate.models import (
@@ -21,7 +20,7 @@ from tests.orchestration.test_pause_resume import (
   recover,
   status_of,
 )
-from tests.orchestration.test_runner import Env, fake_llm
+from tests.orchestration.test_runner import Env, fake_llm, run_until
 
 env = test_runner.env
 
@@ -49,8 +48,8 @@ async def stored(env: Env) -> list[Intervention]:
   ]
 
 
-async def settle(runner: DebateRunner) -> None:
-  await asyncio.wait_for(runner.wait('d1'), 30)
+async def settle(env: Env, runner: DebateRunner) -> None:
+  await run_until(env, runner, 'd1', rounds=3)
 
 
 def test_the_model_default_is_off_and_the_flag_round_trips() -> None:
@@ -67,7 +66,7 @@ async def test_pauses_after_the_first_intervention_and_keeps_it(
   await create(env)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await settle(runner)
+  await settle(env, runner)
 
   assert await status_of(env) == (DebateStatus.PAUSED, AUTO)
   assert len(await stored(env)) == 1
@@ -88,11 +87,11 @@ async def test_resume_continues_and_pauses_after_each_next_turn(
   await create(env)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await settle(runner)
+  await settle(env, runner)
   first = await stored(env)
 
   await runner.resume('d1')
-  await settle(runner)
+  await settle(env, runner)
 
   second = await stored(env)
   assert await status_of(env) == (DebateStatus.PAUSED, AUTO)
@@ -103,38 +102,44 @@ async def test_resume_continues_and_pauses_after_each_next_turn(
 
 
 async def test_every_resume_runs_the_debate_to_the_end(env: Env) -> None:
-  await create(env, max_interventions_per_round=3)
+  await create(env)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await settle(runner)
-  for _ in range(10):
+  await settle(env, runner)
+  for _ in range(40):
     status, _reason = await status_of(env)
-    if status is DebateStatus.FINISHED:
+    if status is DebateStatus.STOPPED:
       break
     assert status is DebateStatus.PAUSED
     await runner.resume('d1')
-    await settle(runner)
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+    await settle(env, runner)
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
+  # The debate never finishes by itself: it went on into round 2 until
+  # the helper stopped it; round 1 ended naturally after six turns.
   stored_turns = await stored(env)
-  assert len(stored_turns) == 3
-  assert [i.sequence for i in stored_turns] == [1, 2, 3]
+  first_round = [i for i in stored_turns if i.round_number == 1]
+  assert len(first_round) == 6
+  assert [i.sequence for i in stored_turns] == list(
+    range(1, len(stored_turns) + 1)
+  )
 
 
 async def test_the_flag_off_runs_to_completion(env: Env) -> None:
   await create(env, pause_after_each_intervention=False)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await settle(runner)
+  await settle(env, runner)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
-  assert len(await stored(env)) == 4
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
+  rows = await stored(env)
+  assert len([i for i in rows if i.round_number == 1]) == 6
 
 
 async def test_parallel_openings_pause_once_after_the_batch(env: Env) -> None:
-  await create(env, parallel_openings=True, max_interventions_per_round=6)
+  await create(env, parallel_openings=True)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await settle(runner)
+  await settle(env, runner)
 
   rows = await stored(env)
   openings = [i for i in rows if i.kind is InterventionKind.OPENING]
@@ -154,13 +159,13 @@ async def test_a_moderator_message_while_auto_paused_is_kept(
   await create(env)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await settle(runner)
+  await settle(env, runner)
 
   await runner.moderate('d1', parse_moderator_message({'text': 'Sea breve.'}))
 
   assert await status_of(env) == (DebateStatus.PAUSED, AUTO)
   await runner.resume('d1')
-  await settle(runner)
+  await settle(env, runner)
   assert await status_of(env) == (DebateStatus.PAUSED, AUTO)
   assert len(await stored(env)) == 2
 
@@ -171,7 +176,7 @@ async def test_resume_after_a_restart_continues_from_the_auto_pause(
   await create(env)
   first = env.runner(fake_llm())
   await first.start('d1')
-  await settle(first)
+  await settle(env, first)
   before = await stored(env)
   first._settle = _noop  # type: ignore[method-assign]
 
@@ -186,7 +191,7 @@ async def test_resume_after_a_restart_continues_from_the_auto_pause(
     )
     assert not second.is_running('d1')
     await second.resume('d1')
-    await settle(second)
+    await settle(env, second)
 
   after = await stored(env)
   assert after[: len(before)] == before

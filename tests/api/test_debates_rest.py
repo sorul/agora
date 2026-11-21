@@ -29,8 +29,6 @@ def test_parties_lists_the_catalog(client: TestClient) -> None:
 
 def test_defaults_expose_the_debate_config(client: TestClient) -> None:
   assert client.get('/api/debates/defaults').json() == {
-    'rounds': 3,
-    'max_interventions_per_round': 10,
     'max_words_per_intervention': 300,
     'max_cost_eur': '1',
     'web_search_enabled': False,
@@ -52,7 +50,6 @@ def test_create_debate_returns_it_with_its_config(client: TestClient) -> None:
       'question': '  ¿Qué hacemos con la vivienda?  ',
       'party_ids': PARTY_IDS[:2],
       'config': {
-        'rounds': 2,
         'max_cost_eur': '0.5',
         'grounding_mode': 'simulation',
       },
@@ -64,7 +61,8 @@ def test_create_debate_returns_it_with_its_config(client: TestClient) -> None:
   assert body['question'] == '¿Qué hacemos con la vivienda?'
   assert body['party_ids'] == PARTY_IDS[:2]
   assert body['status'] == 'created'
-  assert body['config']['rounds'] == 2
+  assert 'rounds' not in body['config']
+  assert 'max_interventions_per_round' not in body['config']
   assert body['config']['max_cost_eur'] == '0.5'
   assert body['config']['max_words_per_intervention'] == 300
 
@@ -76,7 +74,13 @@ def test_create_debate_returns_it_with_its_config(client: TestClient) -> None:
     {'question': 'Tema', 'party_ids': [PARTY_IDS[0], PARTY_IDS[0]]},
     {'question': 'Tema', 'party_ids': [PARTY_IDS[0], 'desconocido']},
     {'question': '   ', 'party_ids': PARTY_IDS[:2]},
-    {'question': 'Tema', 'party_ids': PARTY_IDS[:2], 'config': {'rounds': 0}},
+    # The round and turn limits were removed: the moderator ends rounds.
+    {'question': 'Tema', 'party_ids': PARTY_IDS[:2], 'config': {'rounds': 2}},
+    {
+      'question': 'Tema',
+      'party_ids': PARTY_IDS[:2],
+      'config': {'max_interventions_per_round': 4},
+    },
     {
       'question': 'Tema',
       'party_ids': PARTY_IDS[:2],
@@ -119,9 +123,9 @@ def test_debate_detail_after_a_run(client: TestClient) -> None:
 
   body = client.get(f'/api/debates/{debate_id}').json()
 
-  assert body['debate']['status'] == 'finished'
+  assert body['debate']['status'] == 'stopped'
   assert [p['id'] for p in body['participants']] == PARTY_IDS[:3]
-  assert [r['status'] for r in body['rounds']] == ['completed']
+  assert [r['status'] for r in body['rounds']] == ['completed', 'cancelled']
   interventions = body['interventions']
   assert len(interventions) >= 3
   assert [i['sequence'] for i in interventions] == list(

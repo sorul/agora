@@ -17,7 +17,7 @@ from tests.api.helpers import (
 )
 from tests.api.test_moderator_commands import is_ack, stored_commands
 
-SLOW = {'max_words_per_intervention': 200, 'max_interventions_per_round': 3}
+SLOW = {'max_words_per_intervention': 200}
 
 
 def is_token(message: dict[str, Any]) -> bool:
@@ -167,7 +167,7 @@ def test_message_while_streaming_keeps_the_debate_running(
   ]
   assert 'paused' not in statuses
   assert 'pausing' not in statuses
-  assert statuses[-1] == 'finished'
+  assert statuses[-1] == 'stopped'
   started = [m for m in messages if m['type'] == 'intervention.started']
   assert started[0]['payload']['party_id'] == PARTY_IDS[2]
   assert started[0]['payload']['reason'] == 'moderator_priority'

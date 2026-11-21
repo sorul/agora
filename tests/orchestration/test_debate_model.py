@@ -12,7 +12,7 @@ from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from tests.orchestration import test_documentary_debate as documentary
 from tests.orchestration import test_runner as runner_tests
 from tests.orchestration.test_round_fact_check import fact_check_requests
-from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm
+from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm, run_until
 
 env = runner_tests.env
 doc_env = documentary.env
@@ -44,8 +44,6 @@ async def test_debate_model_overrides_spokesperson_and_adds_headroom(
     spokesperson.model_copy(update={'model': 'fake/other'})
   )
   await env.create(
-    rounds=1,
-    max_interventions_per_round=2,
     max_words_per_intervention=200,
     model=FLASH,
   )
@@ -53,9 +51,9 @@ async def test_debate_model_overrides_spokesperson_and_adds_headroom(
 
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   assert llm.requests
   headroom = profile_for(FLASH).reasoning_headroom_tokens
   for request in llm.requests:
@@ -74,14 +72,12 @@ async def test_historical_config_without_model_runs_with_default(
   env.settings = with_free_models(  # type: ignore[assignment]
     env.settings, default_model='gemini/gemini-pro-latest'
   )
-  await env.create(
-    rounds=1, max_interventions_per_round=2, max_words_per_intervention=30
-  )
+  await env.create(max_words_per_intervention=30)
   llm = fake_llm()
 
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   pro = profile_for('gemini/gemini-pro-latest')
   assert {r.model for r in llm.requests} == {pro.id}
@@ -93,17 +89,15 @@ async def test_historical_config_without_model_runs_with_default(
 async def test_fake_debate_keeps_todays_request(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=1,
     max_words_per_intervention=30,
   )
   llm = fake_llm()
 
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  [request] = llm.requests
+  request = llm.requests[0]
   assert request.model == 'fake/debate'
   assert request.max_tokens == 60
   assert request.reasoning_effort is None

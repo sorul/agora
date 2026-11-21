@@ -161,7 +161,7 @@ def client(settings: Settings, llm: ReliabilityLLM) -> Iterator[TestClient]:
 
 
 def run_to(
-  client: TestClient, debate_id: str, status: str = 'finished'
+  client: TestClient, debate_id: str, status: str = 'stopped'
 ) -> list[dict[str, Any]]:
   with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
     ws.receive_json()
@@ -456,7 +456,7 @@ def test_a_crash_between_a_turn_and_its_corrections_recovers_consistently(
       ack, messages = exchange(
         ws,
         command('resume', 'r-1', expected_status='interrupted'),
-        until='finished',
+        until='stopped',
       )
     data = detail(second, debate_id)
 
@@ -470,7 +470,7 @@ def test_a_crash_between_a_turn_and_its_corrections_recovers_consistently(
   open_contradictions(recovered)
   assert ack['type'] == 'command.accepted'
   # Resumed explicitly: every claim corrected once, by its own speaker.
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
   by_id = {t['id']: t for t in party_turns(data)}
   claims = round_one_contradicted(data)
   links = [
@@ -599,7 +599,7 @@ def test_a_restart_settles_leftover_pending_commands(
       paused, _ = exchange(ws, command('pause', 'p-lost'))
       resumed, _ = exchange(ws, command('resume', 'r-lost'))
       still = detail(second, debate_id)
-      fresh, _ = exchange(ws, command('resume', 'r-2'), until='finished')
+      fresh, _ = exchange(ws, command('resume', 'r-2'), until='stopped')
     data = detail(second, debate_id)
 
   rows = {r[0]: r[1:] for r in settled}
@@ -619,7 +619,7 @@ def test_a_restart_settles_leftover_pending_commands(
   }
   assert still['debate']['status'] == 'paused'
   assert fresh['type'] == 'command.accepted'
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
   assert_transcript_consistent(data)
 
 
@@ -662,7 +662,7 @@ def test_a_directed_question_is_answered_and_announced(
     addressed, messages = start_held(ws, llm)
     ack, asked = ask(ws, 'q-1', addressed)
     llm.hold_turns.clear()
-    messages += asked + read_until(ws, lambda m: is_status(m, 'finished'))
+    messages += asked + read_until(ws, lambda m: is_status(m, 'stopped'))
 
   data = detail(client, debate_id)
   snapshot = snapshot_of(client, debate_id)
@@ -687,48 +687,6 @@ def test_a_directed_question_is_answered_and_announced(
   assert snapshot['directed_questions'] == data['directed_questions']
 
 
-def test_a_question_beyond_the_remaining_turns_is_refused(
-  client: TestClient, llm: ReliabilityLLM
-) -> None:
-  # A single round of two turns: at most two turns for the addressed
-  # party (its per-round cap), so a third question to it cannot fit.
-  debate_id = documentary(client, rounds=1)
-
-  with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
-    addressed, _ = start_held(ws, llm)
-    first, _ = ask(ws, 'q-1', addressed)
-    second, _ = ask(ws, 'q-2', addressed)
-    third, _ = ask(ws, 'q-3', addressed)
-    before = detail(client, debate_id)
-    llm.hold_turns.clear()
-    read_until(ws, lambda m: is_status(m, 'finished'))
-
-  assert (first['type'], second['type']) == (
-    'command.accepted',
-    'command.accepted',
-  )
-  assert third['type'] == 'command.rejected'
-  assert third['payload'] == {
-    'command_id': 'q-3',
-    'type': 'moderator_message',
-    'code': 'question_unanswerable',
-    'message': UNANSWERABLE,
-  }
-  # Nothing stored for the refused question.
-  assert len(moderator_rows(before)) == 2
-  assert len(before['directed_questions']) == 2
-  data = detail(client, debate_id)
-  assert len(moderator_rows(data)) == 2
-  questions = data['directed_questions']
-  # Accepted questions always fit: both are answered, by distinct turns.
-  assert [q['status'] for q in questions] == ['answered', 'answered']
-  responses = {q['response_intervention_id'] for q in questions}
-  assert len(responses) == 2
-  by_id = {t['id']: t for t in party_turns(data)}
-  assert {by_id[r]['speaker_id'] for r in responses} == {addressed}
-  assert_transcript_consistent(data)
-
-
 def test_a_pending_question_survives_pause_resume_and_restart(
   settings: Settings, llm: ReliabilityLLM
 ) -> None:
@@ -750,7 +708,7 @@ def test_a_pending_question_survives_pause_resume_and_restart(
     snapshot = snapshot_of(second, debate_id)
     with second.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
-      exchange(ws, command('resume', 'r-2'), until='finished')
+      exchange(ws, command('resume', 'r-2'), until='stopped')
     data = detail(second, debate_id)
 
   for state in (paused, repaused, restarted):
