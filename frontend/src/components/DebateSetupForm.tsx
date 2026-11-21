@@ -7,7 +7,10 @@ import type {
   ModelProfile,
   Party,
 } from '../api/types.ts'
-import { GROUNDING_MODE_LABELS } from '../debate/labels.ts'
+import {
+  GROUNDING_MODE_DESCRIPTIONS,
+  GROUNDING_MODE_LABELS,
+} from '../debate/labels.ts'
 import {
   initialModelId,
   isWithinWords,
@@ -53,6 +56,14 @@ const LIMIT_FIELDS: { key: keyof Limits; label: string; min: number }[] = [
 
 const MODEL_FIELD = 'config.model'
 const WORDS_FIELD = 'config.max_words_per_intervention'
+const MODE_FIELD = 'config.grounding_mode'
+
+// Documentary first: it is the default for new debates.
+const MODE_ORDER: GroundingMode[] = ['documentary', 'simulation']
+
+const NO_DOCUMENTS_HINT =
+  'Sube y indexa al menos un documento en la sección de documentos, o ' +
+  'elige el modo Simulación.'
 
 function isInteger(value: string, min: number): boolean {
   const n = Number(value)
@@ -161,6 +172,10 @@ export function DebateSetupForm({
   const modelError = serverFieldErrors[MODEL_FIELD]
   // The local check wins: it describes the value being edited now.
   const wordsError = errors.words ?? serverFieldErrors[WORDS_FIELD]
+  const modeError = serverFieldErrors[MODE_FIELD]
+  const modes = [...defaults.grounding_modes].sort(
+    (a, b) => MODE_ORDER.indexOf(a) - MODE_ORDER.indexOf(b),
+  )
 
   return (
     <form className="setup" onSubmit={handleSubmit} noValidate>
@@ -187,19 +202,30 @@ export function DebateSetupForm({
       <fieldset className="field">
         <legend>Modo del debate</legend>
         <div className="mode-options">
-          {defaults.grounding_modes.map((value) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name="grounding-mode"
-                value={value}
-                checked={mode === value}
-                onChange={() => setMode(value)}
-              />{' '}
-              {GROUNDING_MODE_LABELS[value]}
-            </label>
+          {modes.map((value) => (
+            <div key={value}>
+              <label>
+                <input
+                  type="radio"
+                  name="grounding-mode"
+                  value={value}
+                  checked={mode === value}
+                  onChange={() => setMode(value)}
+                  aria-describedby={`mode-${value}-help`}
+                />{' '}
+                {GROUNDING_MODE_LABELS[value]}
+              </label>
+              <p id={`mode-${value}-help`} className="hint">
+                {GROUNDING_MODE_DESCRIPTIONS[value]}
+              </p>
+            </div>
           ))}
         </div>
+        {modeError && (
+          <p role="alert" className="field-error">
+            {modeError} {NO_DOCUMENTS_HINT}
+          </p>
+        )}
         {mode === 'documentary' && (
           <>
             <p className="hint">

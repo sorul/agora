@@ -300,6 +300,10 @@ button.danger {
   gap: 0.5rem 1.5rem;
 }
 
+.mode-options > div {
+  flex: 1 1 16rem;
+}
+
 .evidence {
   margin-left: auto;
   padding: 0 0.4rem;

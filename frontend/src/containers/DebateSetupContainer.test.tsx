@@ -114,6 +114,7 @@ describe('DebateSetupContainer', () => {
   it('posts the question, parties and limits, then reports the id', async () => {
     const onCreated = await renderLoaded()
 
+    fireEvent.click(screen.getByLabelText('Simulación'))
     fillQuestion('  ¿Transporte público gratuito?  ')
     fireEvent.click(screen.getByLabelText(/Ana Alfa/))
     fireEvent.click(screen.getByLabelText(/Gema Gamma/))
@@ -166,8 +167,39 @@ describe('DebateSetupContainer', () => {
     expect(onCreated).not.toHaveBeenCalled()
   })
 
-  it('shows the simulation notice by default', async () => {
+  it('selects the documentary mode by default and lists it first', async () => {
     await renderLoaded()
+
+    const radios = screen.getAllByRole<HTMLInputElement>('radio')
+    expect(radios.map((radio) => radio.value)).toEqual([
+      'documentary',
+      'simulation',
+    ])
+    expect(radios.map((radio) => radio.checked)).toEqual([true, false])
+    expect(screen.getByRole('note').textContent).toMatch(/^Modo documental/)
+  })
+
+  it('describes each mode and links it to its radio', async () => {
+    await renderLoaded()
+
+    const documentary = screen.getByLabelText('Documental')
+    const simulation = screen.getByLabelText('Simulación')
+    expect(documentary.getAttribute('aria-describedby')).toBe(
+      'mode-documentary-help',
+    )
+    expect(simulation.getAttribute('aria-describedby')).toBe(
+      'mode-simulation-help',
+    )
+    expect(document.getElementById('mode-documentary-help')?.textContent)
+      .toMatch(/^Los portavoces se basan en los documentos subidos/)
+    expect(document.getElementById('mode-simulation-help')?.textContent)
+      .toMatch(/^Sin documentos: el modelo improvisa las posturas/)
+  })
+
+  it('shows the simulation notice when Simulación is chosen', async () => {
+    await renderLoaded()
+
+    fireEvent.click(screen.getByLabelText('Simulación'))
 
     expect(screen.getByRole('note').textContent).toMatch(/^Modo simulación/)
     expect(
@@ -203,6 +235,7 @@ describe('DebateSetupContainer', () => {
   it('lets the moderator turn off fact-checking in documentary mode', async () => {
     const onCreated = await renderLoaded()
 
+    fireEvent.click(screen.getByLabelText('Simulación'))
     expect(screen.queryByLabelText('Verificación de hechos')).toBeNull()
     fireEvent.click(screen.getByLabelText('Documental'))
     const toggle = screen.getByLabelText<HTMLInputElement>(
@@ -244,17 +277,17 @@ describe('DebateSetupContainer', () => {
     )
     const onCreated = await renderLoaded()
 
-    fireEvent.click(screen.getByLabelText('Documental'))
     fillQuestion('¿Pregunta?')
     fireEvent.click(screen.getByLabelText(/Ana Alfa/))
     fireEvent.click(screen.getByLabelText(/Bruno Beta/))
     submit()
 
-    expect(
-      await screen.findByText(
-        'No hay documentos indexados para el modo documental.',
-      ),
-    ).toBeDefined()
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(
+      'No hay documentos indexados para el modo documental. ' +
+        'Sube y indexa al menos un documento en la sección de documentos, ' +
+        'o elige el modo Simulación.',
+    )
     expect(onCreated).not.toHaveBeenCalled()
   })
   it('lists the models and selects the server default', async () => {

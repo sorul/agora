@@ -303,7 +303,11 @@ def test_debate_can_be_created_while_a_document_embeds(
       target=lambda: created.append(
         client.post(
           '/api/debates',
-          json={'question': '¿Vivienda?', 'party_ids': PARTY_IDS[:2]},
+          json={
+            'question': '¿Vivienda?',
+            'party_ids': PARTY_IDS[:2],
+            'config': {'grounding_mode': 'simulation'},
+          },
         ).status_code
       )
     )

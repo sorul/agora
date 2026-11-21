@@ -1507,9 +1507,14 @@ is needed.
 
 ## Grounded debates
 
-`grounding_mode` is part of `DebateConfig`: `simulation` (default,
-byte-identical Phase 1 prompts) or `documentary` (needs at least one
-indexed document at creation).
+`grounding_mode` is part of `DebateConfig`: `simulation`
+(byte-identical Phase 1 prompts) or `documentary` (needs at least one
+indexed document at creation). `documentary` is the default for new
+debates, applied at the creation layer only (`POST /api/debates` and
+`GET /api/debates/defaults`). The `DebateConfig` model default stays
+`simulation`, so stored configs without the field keep loading as
+simulation debates. The setup form lists Documental first, pre-selected,
+and describes both modes next to their radios.
 
 In documentary mode the speak node does, per turn:
 
@@ -2221,7 +2226,8 @@ from the environment.
 
 Debate limits (`DebateConfig`, per debate): `rounds` 3,
 `max_interventions_per_round` 10, `max_words_per_intervention` 300
-(20–2000), `max_cost_eur` 1.0, `grounding_mode` `simulation`,
+(20–2000), `max_cost_eur` 1.0, `grounding_mode` `documentary` for new debates (legacy stored
+configs without the field load as `simulation`),
 `fact_check_enabled` `true` (documentary only).
 
 ## Factual integrity

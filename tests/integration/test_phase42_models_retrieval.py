@@ -174,7 +174,7 @@ def create(client: TestClient, **config: Any) -> Any:
     json={
       'question': QUESTION,
       'party_ids': [PARTY_A, PARTY_B],
-      'config': config,
+      'config': {'grounding_mode': 'simulation', **config},
     },
   )
 

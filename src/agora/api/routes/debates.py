@@ -29,7 +29,7 @@ from agora.api.schemas import (
 )
 from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
-from agora.debate.models import Debate, DebateConfig
+from agora.debate.models import Debate, DebateConfig, GroundingMode
 from agora.knowledge.models import DocumentStatus
 from agora.llm.catalog import ModelProfile, default_profile, find_available
 from agora.orchestration.runner import DebateRunner
@@ -43,6 +43,10 @@ from agora.personas.seed import active_party_ids
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
 
+# New debates are grounded in documents unless the caller says otherwise.
+# Deliberately not the `DebateConfig` default: stored configs from before
+# Phase 2 lack the field and must keep loading as `simulation`.
+NEW_DEBATE_GROUNDING_MODE: GroundingMode = 'documentary'
 NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
 INACTIVE_PARTY = 'Partido no disponible: {}'
 UNAVAILABLE_MODEL = 'El modelo seleccionado no está disponible.'
@@ -67,7 +71,9 @@ async def debate_defaults(
   profile = default_profile(settings)
   return DebateDefaultsOut.of(
     DebateConfig(
-      model=profile.id, max_words_per_intervention=profile.default_words
+      model=profile.id,
+      max_words_per_intervention=profile.default_words,
+      grounding_mode=NEW_DEBATE_GROUNDING_MODE,
     ),
     max_budget_cap_eur=runner.max_budget_eur,
   )
@@ -122,6 +128,7 @@ async def create_debate(
       'La búsqueda web todavía no está disponible.',
     )
   overrides = _model_overrides(overrides, settings)
+  overrides.setdefault('grounding_mode', NEW_DEBATE_GROUNDING_MODE)
   try:
     config = DebateConfig(**overrides)
   except ValidationError as error:

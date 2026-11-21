@@ -38,6 +38,8 @@ export const defaults: DebateConfig = {
 
 export const debateDefaults: DebateDefaults = {
   ...defaults,
+  // The server default for new debates.
+  grounding_mode: 'documentary',
   grounding_modes: ['simulation', 'documentary'],
   model: 'fake/debate',
 }

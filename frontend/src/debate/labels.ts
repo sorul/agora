@@ -121,6 +121,18 @@ export const GROUNDING_MODE_LABELS: Record<GroundingMode, string> = {
   documentary: 'Documental',
 }
 
+// What each mode means, shown next to its radio in the setup form.
+export const GROUNDING_MODE_DESCRIPTIONS: Record<GroundingMode, string> = {
+  documentary:
+    'Los portavoces se basan en los documentos subidos (programas, etc.), ' +
+    'citan sus fuentes y cada ronda se verifica con un verificador ' +
+    'independiente. Requiere al menos un documento indexado.',
+  simulation:
+    'Sin documentos: el modelo improvisa las posturas de cada partido, ' +
+    'marcadas como [hipotético]. No hay citas ni verificación. Útil solo ' +
+    'para probar la mecánica del debate.',
+}
+
 export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
   supported: 'Con respaldo documental',
   unsupported: 'Sin respaldo documental',
