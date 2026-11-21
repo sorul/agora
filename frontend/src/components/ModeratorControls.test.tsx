@@ -30,6 +30,7 @@ function renderControls(
   const handlers = {
     onPause: vi.fn(),
     onResume: vi.fn(),
+    onEndRound: vi.fn(),
     onStop: vi.fn(),
     onMessage: vi.fn(() => 'm-1'),
     onChangeTopic: vi.fn(() => 't-1'),
@@ -61,6 +62,32 @@ describe('ModeratorControls lifecycle', () => {
 
     fireEvent.click(button('Pausar'))
     expect(onPause).toHaveBeenCalledOnce()
+  })
+
+  it('ends the round while running or paused, never otherwise', () => {
+    const running = renderControls('running')
+    fireEvent.click(button('Terminar ronda'))
+    expect(running.onEndRound).toHaveBeenCalledOnce()
+    cleanup()
+
+    const paused = renderControls('paused', { reason: 'auto_pause' })
+    expect(button('Terminar ronda').disabled).toBe(false)
+    fireEvent.click(button('Terminar ronda'))
+    expect(paused.onEndRound).toHaveBeenCalledOnce()
+    cleanup()
+
+    for (const status of ['created', 'awaiting_verification', 'stopped'] as const) {
+      renderControls(status)
+      expect(button('Terminar ronda').disabled).toBe(true)
+      cleanup()
+    }
+  })
+
+  it('disables ending the round while a lifecycle command is pending', () => {
+    renderControls('running', { pending: { lifecycle: 'end_round' } })
+
+    expect(button('Terminar ronda').disabled).toBe(true)
+    expect(screen.getByRole('status').textContent).toContain('Terminar la ronda')
   })
 
   it('enables resume while paused, not pause', () => {
@@ -268,6 +295,7 @@ describe('ModeratorControls budget', () => {
         lastCommand={null}
         onPause={vi.fn()}
         onResume={vi.fn()}
+        onEndRound={vi.fn()}
         onStop={vi.fn()}
         onMessage={vi.fn(() => 'm-1')}
         onChangeTopic={vi.fn(() => 't-1')}

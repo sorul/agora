@@ -35,7 +35,7 @@ next round starts.
 
 - [x] T1 Backend: `end_round` command + graph forced close
 - [x] T2 Backend: remove rounds / max_interventions_per_round limits
-- [ ] T3 Frontend: End round button; remove both setup fields
+- [x] T3 Frontend: End round button; remove both setup fields
 - [ ] T4 Docs, full checks, close
 
 ## Progress / evidence
@@ -61,3 +61,12 @@ next round starts.
   `install_round_stop` shim stop a debate once the round after N starts
   and end a round that holds 12 turns, since nothing else ends them.
   Backend suite per file: all pass.
+- T3: frontend End round button (`Terminar ronda`, enabled while running
+  or paused, `end_round` command with `expected_status`), `rounds` and
+  `max_interventions_per_round` removed from types, fixtures and the setup
+  form; the status bar shows the current round only. RED: controls,
+  ModeratorControls, socket and setup tests failed first. vitest 378
+  passed. `DebateContainer.tsx` was NOT touched (pre-existing WIP): it
+  still needs `endRound` from `useDebateSocket`, `onEndRound={endRound}`
+  on `ModeratorControls` and the `totalRounds` prop removed (tsc fails
+  only there until applied; verified green on a scratch copy).

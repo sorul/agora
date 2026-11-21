@@ -9,6 +9,7 @@ import {
 
 const NONE: ModeratorAvailability = {
   pause: false,
+  endRound: false,
   resume: false,
   stop: false,
   message: false,
@@ -22,18 +23,39 @@ describe('moderatorAvailability', () => {
     [
       'running',
       null,
-      { pause: true, stop: true, message: true, topic: true, budget: true },
+      {
+        pause: true,
+        endRound: true,
+        stop: true,
+        message: true,
+        topic: true,
+        budget: true,
+      },
     ],
     ['pausing', 'moderator_pause', { stop: true, message: true, topic: true, budget: true }],
     [
       'paused',
       'moderator_pause',
-      { resume: true, stop: true, message: true, topic: true, budget: true },
+      {
+        resume: true,
+        endRound: true,
+        stop: true,
+        message: true,
+        topic: true,
+        budget: true,
+      },
     ],
     [
       'paused',
       'budget_exhausted',
-      { resume: true, stop: true, message: true, topic: true, budget: true },
+      {
+        resume: true,
+        endRound: true,
+        stop: true,
+        message: true,
+        topic: true,
+        budget: true,
+      },
     ],
     [
       'awaiting_verification',
@@ -68,6 +90,9 @@ describe('pendingControls', () => {
       topic: false,
       budget: true,
       decision: false,
+    })
+    expect(pendingControls({ a: 'end_round' })).toMatchObject({
+      lifecycle: 'end_round',
     })
     expect(pendingControls({ a: 'skip_verification' })).toMatchObject({
       lifecycle: null,

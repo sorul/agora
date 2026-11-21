@@ -65,7 +65,6 @@ describe('DebateStatusBar', () => {
         reason={null}
         message={null}
         currentRound={1}
-        totalRounds={3}
         costs={costs}
         model="Gemini Flash (recomendado)"
       />,
@@ -82,13 +81,12 @@ describe('DebateStatusBar', () => {
         reason={null}
         message={null}
         currentRound={2}
-        totalRounds={3}
         costs={costs}
       />,
     )
 
     expect(screen.getByText('En curso')).toBeDefined()
-    expect(screen.getByText('2 de 3')).toBeDefined()
+    expect(screen.getByText('2')).toBeDefined()
     expect(screen.getByText('0,0123 € / 1 €')).toBeDefined()
   })
 
@@ -99,7 +97,6 @@ describe('DebateStatusBar', () => {
         reason="budget_exhausted"
         message="Debate en pausa: presupuesto agotado."
         currentRound={1}
-        totalRounds={3}
         costs={costs}
       />,
     )
@@ -117,7 +114,6 @@ describe('DebateStatusBar', () => {
         reason="moderator_stop"
         message={null}
         currentRound={null}
-        totalRounds={3}
         costs={null}
       />,
     )
@@ -137,7 +133,6 @@ describe('DebateStatusBar phase 1.1', () => {
         reason={null}
         message={null}
         currentRound={1}
-        totalRounds={3}
         costs={costs}
         {...props}
       />,

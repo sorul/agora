@@ -555,12 +555,12 @@ describe('DebateContainer round verifications', () => {
 const AWAITING_MESSAGE =
   'La verificación de la ronda 1 falló: el verificador superó el tiempo máximo.'
 
-function documentaryRunning(seq: number, rounds = 3) {
+function documentaryRunning(seq: number) {
   return snapshot(seq, {
     debate: {
       ...detail().debate,
       status: 'running',
-      config: { ...detail().debate.config, grounding_mode: 'documentary', rounds },
+      config: { ...detail().debate.config, grounding_mode: 'documentary' },
     },
     rounds: [
       {
@@ -658,7 +658,7 @@ describe('DebateContainer verification failures', () => {
 
     expect(screen.getByText('Completada')).toBeDefined()
     expect(screen.getByText('Intento actual: 2')).toBeDefined()
-    expect(screen.getByText('2 de 3')).toBeDefined()
+    expect(screen.getByText('2')).toBeDefined()
   })
 
   it('continues without verifying after confirmation', () => {
@@ -692,14 +692,14 @@ describe('DebateContainer verification failures', () => {
 
     expect(screen.getByText('Continuada sin verificación')).toBeDefined()
     expect(screen.queryByText('Completada')).toBeNull()
-    expect(screen.getByText('2 de 3')).toBeDefined()
+    expect(screen.getByText('2')).toBeDefined()
   })
 
   it('never shows a failed final round as finished or verified', () => {
     render(<DebateContainer debateId={DEBATE_ID} />)
     const socket = latestSocket()
     socket.open()
-    socket.receive(documentaryRunning(1, 1))
+    socket.receive(documentaryRunning(1))
     failRound(socket, 2, 1, 'invalid_output: claim_extraction')
 
     expect(screen.queryByText('Finalizado')).toBeNull()

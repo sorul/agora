@@ -26,8 +26,6 @@ import type {
 export const DEBATE_ID = 'debate-1'
 
 export const defaults: DebateConfig = {
-  rounds: 3,
-  max_interventions_per_round: 10,
   max_words_per_intervention: 300,
   max_cost_eur: '1',
   web_search_enabled: false,

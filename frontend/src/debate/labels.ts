@@ -302,6 +302,7 @@ export const COMMAND_LABELS: Record<CommandType, string> = {
   stop: 'Detener el debate',
   pause: 'Pausar',
   resume: 'Reanudar',
+  end_round: 'Terminar la ronda',
   retry_verification: 'Reintentar verificación',
   skip_verification: 'Continuar sin verificar',
   moderator_message: 'Mensaje del moderador',
