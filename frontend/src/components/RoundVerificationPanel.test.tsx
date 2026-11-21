@@ -46,7 +46,76 @@ function region() {
   return screen.getByRole('region', { name: /Verificación independiente/ })
 }
 
+function blocks() {
+  return Array.from(region().querySelectorAll('details'))
+}
+
 describe('RoundVerificationPanel', () => {
+  it('is collapsed by default, with verdict groups collapsed too', () => {
+    panel(
+      roundVerification(1, {
+        findings: [
+          finding('c-1', { status: 'supported' }),
+          finding('c-2', { status: 'contradicted' }),
+          finding('c-3', { status: 'contradicted' }),
+          finding('c-4', { status: 'insufficient_evidence' }),
+        ],
+      }),
+    )
+
+    const [round, ...groups] = blocks()
+    expect(round.open).toBe(false)
+    expect(groups.map((g) => g.open)).toEqual([false, false, false])
+    expect(
+      groups.map((g) => g.querySelector('summary')?.textContent),
+    ).toEqual([
+      'Contradicha (2)',
+      'Evidencia insuficiente (1)',
+      'Respaldada (1)',
+    ])
+  })
+
+  it('expands a round and a group on demand', () => {
+    panel(roundVerification(1, { findings: [finding('c-1')] }))
+
+    const [round, group] = blocks()
+    fireEvent.click(round.querySelector('summary') as HTMLElement)
+    fireEvent(round, new Event('toggle'))
+    expect(round.open).toBe(true)
+    expect(group.open).toBe(false)
+  })
+
+  it('opens the round and group a finding link points at', () => {
+    window.location.hash = '#finding-c-2'
+    try {
+      panel(
+        roundVerification(1, {
+          findings: [
+            finding('c-1', { status: 'supported' }),
+            finding('c-2', { status: 'contradicted' }),
+          ],
+        }),
+      )
+
+      const [round, contradicted, supported] = blocks()
+      expect(round.open).toBe(true)
+      expect(contradicted.open).toBe(true)
+      expect(supported.open).toBe(false)
+    } finally {
+      window.location.hash = ''
+    }
+  })
+
+  it('never hides the moderator decision', () => {
+    panel(roundVerification(1, { status: 'failed', findings: [] }), 'documentary', {
+      pending: false,
+      onRetry: vi.fn(),
+      onSkip: vi.fn(),
+    })
+
+    expect(blocks()[0].open).toBe(true)
+  })
+
   it('titles the panel with its round and the clarifying note', () => {
     panel(roundVerification(2))
 
@@ -245,11 +314,12 @@ describe('RoundVerificationPanel', () => {
 
     const items = screen.getAllByRole('listitem')
     expect(items).toHaveLength(3)
-    expect(within(items[0]).getByText('Respaldada')).toBeDefined()
-    expect(within(items[1]).getByText('Contradicha')).toBeDefined()
-    expect(within(items[2]).getByText('No verificable')).toBeDefined()
-    expect(within(items[2]).getByText('Predicción')).toBeDefined()
-    expect(within(items[2]).queryByRole('button')).toBeNull()
+    // Grouped by verdict, contradictions first.
+    expect(within(items[0]).getByText('Contradicha')).toBeDefined()
+    expect(within(items[1]).getByText('No verificable')).toBeDefined()
+    expect(within(items[2]).getByText('Respaldada')).toBeDefined()
+    expect(within(items[1]).getByText('Predicción')).toBeDefined()
+    expect(within(items[1]).queryByRole('button')).toBeNull()
     for (const item of items) {
       expect(
         within(item)

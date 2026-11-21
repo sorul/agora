@@ -523,7 +523,6 @@ mark.hypothetical {
   background: color-mix(in srgb, currentColor 4%, transparent);
 }
 
-.verification header,
 .finding-head,
 .finding-meta,
 .finding-evidence li {
@@ -534,8 +533,22 @@ mark.hypothetical {
 }
 
 .verification h3 {
+  display: inline;
   margin: 0;
   font-size: 1rem;
+}
+
+.verification summary,
+.finding-group summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.finding-group {
+  margin-top: 0.5rem;
 }
 
 .round-check,
