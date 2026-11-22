@@ -57,8 +57,10 @@ demand, valid only while the debate is `running` or `paused` (else
 `not_running`). Running: the turn in progress is cut and discarded, the
 round completes with reason `moderator_ended`, its verification runs and
 the next round starts. Paused: the open round completes at once
-(`round.completed` with the same reason) and the debate stays paused;
-`resume` then verifies it and starts the next round (see
+(`round.completed` with the same reason), its verification runs right
+away (`round.verified`) and the debate stays paused (reason
+`moderator_ended`) without starting the next round: the moderator may
+send `change_topic` and then `resume` starts the next round directly (see
 `DebateRunner.end_round`). A round already ending or closed is accepted
 without any change.
 

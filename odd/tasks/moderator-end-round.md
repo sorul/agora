@@ -37,6 +37,7 @@ next round starts.
 - [x] T2 Backend: remove rounds / max_interventions_per_round limits
 - [x] T3 Frontend: End round button; remove both setup fields
 - [x] T4 Docs, full checks, close
+- [x] T5 Paused `end_round` verifies the round at once and stays paused
 
 ## Progress / evidence
 
@@ -75,3 +76,22 @@ next round starts.
   Checks: `pytest -q tests` 1422 passed, 2 skipped; `ruff check`, `ruff
   format --check`, `mypy` clean; vitest 378 passed; oxlint clean; `tsc -b`
   fails only in `DebateContainer.tsx` (pending wiring above).
+- T5 (route: delegated direct): a paused `end_round` now completes the
+  round and launches an internal `close_round` run that calls
+  `_resume_point` (same fact-check stage, events, budget refusal and
+  failure -> `awaiting_verification` as a normal verification) and then
+  settles `paused` with reason `moderator_ended` (quiet, no `error`
+  event) without starting the next round. `resume` finds the round
+  completed and verified and starts the next one directly with the
+  current topic (a `change_topic` in between applies). Decision: the
+  running branch keeps starting the next round by itself. Also: `stop`
+  on a run that is already recording its outcome now waits for it and
+  then stops what it left waiting (cancelling mid-settle could leave
+  the status `running`; found as a flaky hang in the WS test). Frontend:
+  `moderator_ended` label ("Ronda cerrada y verificada. Fija la siguiente
+  pregunta ... Reanudar") in the status bar; no UI redesign. RED:
+  `tests/orchestration/test_end_round_verification.py` (5 tests) failed
+  first. GREEN: `pytest -q tests` 1427 passed, 2 skipped; ruff check,
+  ruff format --check, mypy clean; vitest 379 passed; oxlint clean;
+  `tsc -b` clean. Commit: see git log (`feat(debate): verify the round at
+  once when the moderator ends it while paused`).

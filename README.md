@@ -93,8 +93,9 @@ websocat ws://localhost:8000/ws/debates/<debate-id>
 The socket first sends a `debate.snapshot`, then `round.*`,
 `intervention.*`, `cost.updated` and `debate.status` events. A debate has
 no round or turn limit: the moderator closes the current round (the
-question) with `{"type": "end_round"}` (its verification runs and the
-next round starts) and ends the debate with `{"type": "stop"}`. Debates left
+question) with `{"type": "end_round"}` (its verification runs and, while running, the
+next round starts; when paused the debate stays paused so you can set the
+next question before resuming) and ends the debate with `{"type": "stop"}`. Debates left
 `running` by a crash become `interrupted` at the next startup; they are
 never resumed automatically.
 

@@ -925,10 +925,22 @@ accepted without change.
   the round completes (`round.completed {reason: moderator_ended}`), its
   verification runs and the next round starts as after a natural end.
 - `paused`: the open round is completed at once (`round.completed`, same
-  reason) and the debate stays paused; no verification runs yet. `resume`
-  then finds the highest round `completed` (see `_resume_point`), runs
-  its verification and starts the next round. The persisted rounds are
-  the only state, so this survives a restart.
+  reason) and its verification runs right away in a short internal run
+  (action `close_round`, via `_resume_point`: the same fact-check stage,
+  `round.verified`, budget refusal and failure handling as after a
+  natural end). The debate is `running` while the reviewer works and
+  then `paused` with reason `moderator_ended` (no `error` event), without
+  starting the next round, so the moderator can send `change_topic` (the
+  new question applies to the next round). If the verification fails or
+  the budget refuses it the debate is `awaiting_verification` as usual
+  (retry/skip start the next round on their own, with the current topic).
+  A `pause` or `stop` during the verification behaves as for any run
+  (`paused` verification resumed by `resume`). `resume` then finds the
+  highest round `completed` and verified (`_resume_point`: the stage
+  leaves a settled round alone) and starts the next round directly. The
+  persisted rounds are the only state, so this survives a restart.
+  Decision: the `running` branch keeps starting the next round by
+  itself after the forced end (the moderator did not ask to stop).
 - Recorded `pending` like the other task commands; startup recovery
   cannot confirm its effect from the status, so a pending one settles as
   `command_interrupted`.

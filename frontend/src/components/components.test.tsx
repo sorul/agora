@@ -177,6 +177,14 @@ describe('DebateStatusBar phase 1.1', () => {
     )
   })
 
+  it('explains a round ended by the moderator and points to the topic', () => {
+    bar({ status: 'paused', reason: 'moderator_ended' })
+
+    expect(screen.getByRole('status').textContent).toMatch(
+      /Ronda cerrada y verificada.*pregunta.*Reanudar/,
+    )
+  })
+
   it('labels a pausing debate', () => {
     bar({ status: 'pausing', reason: 'moderator_pause' })
 

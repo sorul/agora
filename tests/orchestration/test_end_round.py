@@ -92,9 +92,11 @@ async def test_end_round_while_paused_closes_it_and_resume_starts_the_next(
   assert await round_statuses(env) == [RoundStatus.RUNNING]
 
   assert await runner.end_round('d1') is True
+  await runner.wait('d1')
 
-  # Applied at once, without resuming the debate.
-  assert (await status_of(env))[0] is DebateStatus.PAUSED
+  # Applied at once, without resuming the debate: the round is verified
+  # right away and the debate stays paused (see test_end_round_verification).
+  assert await status_of(env) == (DebateStatus.PAUSED, ENDED)
   assert await round_statuses(env) == [RoundStatus.COMPLETED]
   [completed] = env.bus.of_type('round.completed')
   assert completed.payload == {
@@ -105,15 +107,13 @@ async def test_end_round_while_paused_closes_it_and_resume_starts_the_next(
   # Idempotent: the round is already closed.
   assert await runner.end_round('d1') is True
   assert len(env.bus.of_type('round.completed')) == 1
+  [verified] = env.bus.of_type('round.verified')
+  assert verified.payload['round_number'] == 1
+  assert verified.payload['status'] == 'not_applicable'
 
   await runner.resume('d1')
   await wait_for_round(env, 2)
-  [verified] = [
-    e
-    for e in env.bus.of_type('round.verified')
-    if e.payload['round_number'] == 1
-  ]
-  assert verified.payload['status'] == 'not_applicable'
+  assert len(env.bus.of_type('round.verified')) == 1
   assert (await round_statuses(env))[:2] == [
     RoundStatus.COMPLETED,
     RoundStatus.RUNNING,

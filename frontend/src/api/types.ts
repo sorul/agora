@@ -6,7 +6,7 @@ export type DebateStatus =
   | 'running'
   // A moderator pause is cancelling the active generation.
   | 'pausing'
-  // Reasons: `moderator_pause`, `auto_pause`, `budget_exhausted`, `pricing_unavailable`.
+  // Reasons: `moderator_pause`, `auto_pause`, `moderator_ended`, `budget_exhausted`, `pricing_unavailable`.
   | 'paused'
   | 'stopped'
   | 'finished'
