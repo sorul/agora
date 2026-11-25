@@ -45,6 +45,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
     stop,
     pause,
     resume,
+    endRound,
     retryVerification,
     skipVerification,
     sendModeratorMessage,
@@ -161,7 +162,6 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             reason={state.debate.status_reason}
             message={state.statusMessage}
             currentRound={state.currentRound}
-            totalRounds={state.debate.config.rounds}
             costs={state.costs}
             participants={state.participants}
             currentTopic={
@@ -172,6 +172,22 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
             }
             speaking={speakingParty(state)}
             model={modelId === null ? null : modelLabel(models, modelId)}
+          />
+          {state.verifications.length > 0 && (
+            <PendingContradictions view={contradictionViews(state)} />
+          )}
+          <PendingReplies items={pendingReplyViews(state)} />
+          <InterventionList
+            items={interventionViews(state)}
+            passages={passages}
+            onRequestPassage={requestPassage}
+            verifications={verificationViews(state)}
+            decision={decision}
+          />
+          <DiagnosticsContainer
+            debateId={debateId}
+            participants={state.participants}
+            refreshKey={state.costs?.total_eur ?? null}
           />
           {!isTerminal(state.debate.status) && (
             <ModeratorControls
@@ -199,6 +215,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
               lastCommand={state.lastCommand}
               onPause={pause}
               onResume={resume}
+              onEndRound={endRound}
               onStop={stop}
               onMessage={sendModeratorMessage}
               onChangeTopic={changeTopic}
@@ -206,22 +223,6 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
               pendingQuestions={pendingQuestionCount(state.directedQuestions)}
             />
           )}
-          {state.verifications.length > 0 && (
-            <PendingContradictions view={contradictionViews(state)} />
-          )}
-          <PendingReplies items={pendingReplyViews(state)} />
-          <InterventionList
-            items={interventionViews(state)}
-            passages={passages}
-            onRequestPassage={requestPassage}
-            verifications={verificationViews(state)}
-            decision={decision}
-          />
-          <DiagnosticsContainer
-            debateId={debateId}
-            participants={state.participants}
-            refreshKey={state.costs?.total_eur ?? null}
-          />
         </>
       )}
       {alerts.map((alert) => (
