@@ -368,6 +368,8 @@ def downgrade_to_v17(path: Path) -> None:
     for table in PHASE5_TABLES:
       conn.execute(f'DROP TABLE {table}')
     conn.execute('ALTER TABLE cost_records DROP COLUMN latency_ms')
+    # Phase 6 (migration 24) added the debate title after Phase 5.
+    conn.execute('ALTER TABLE debates DROP COLUMN title')
     conn.execute(f'PRAGMA user_version = {PRE_PHASE5_VERSION}')
 
 

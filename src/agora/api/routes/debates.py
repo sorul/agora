@@ -1,11 +1,12 @@
-"""Debate creation and read endpoints."""
+"""Debate creation, history, management and read endpoints."""
 
 import asyncio
-from typing import Annotated, Any
+from datetime import date
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import aiosqlite
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
 
 from agora.api.dependencies import (
@@ -25,11 +26,20 @@ from agora.api.schemas import (
   DebateDefaultsOut,
   DebateDetailOut,
   DebateDiagnosticsOut,
+  DebateHistoryEntryOut,
+  DebateHistoryOut,
   DebateOut,
+  DebateRenameIn,
 )
 from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
-from agora.debate.models import Debate, DebateConfig
+from agora.debate.models import (
+  Debate,
+  DebateConfig,
+  DebateStatus,
+  HistoryQuery,
+  HistorySort,
+)
 from agora.knowledge.models import DocumentStatus
 from agora.llm.catalog import ModelProfile, default_profile, find_available
 from agora.orchestration.runner import DebateRunner
@@ -51,6 +61,22 @@ NO_INDEXED_DOCUMENTS = (
   'debate.'
 )
 INACTIVE_PARTY = 'Partido no disponible: {}'
+DEBATE_NOT_FOUND = 'Debate no encontrado.'
+DELETE_NEEDS_CONFIRMATION = (
+  'Confirma la eliminación del debate enviando confirm=true.'
+)
+DELETE_NEEDS_STOP = 'El debate no está detenido: detenlo antes de eliminarlo.'
+# Paused, interrupted and awaiting-verification debates keep a resumable
+# checkpoint, so they are stopped first, like running ones.
+DELETABLE_STATUSES = frozenset(
+  {
+    DebateStatus.CREATED,
+    DebateStatus.STOPPED,
+    DebateStatus.FINISHED,
+    DebateStatus.FAILED,
+  }
+)
+HISTORY_MAX_LIMIT = 100
 UNAVAILABLE_MODEL = 'El modelo seleccionado no está disponible.'
 WORDS_OUT_OF_RANGE = (
   'Con {label}, las palabras por intervención deben estar entre'
@@ -123,7 +149,26 @@ async def create_debate(
 ) -> DebateOut:
   """New debates only take catalog parties; stored debates with legacy
   parties stay readable."""
-  overrides = body.config.overrides()
+  return await _create(
+    database,
+    write_lock,
+    settings,
+    question=body.question,
+    party_ids=list(body.party_ids),
+    overrides=body.config.overrides(),
+  )
+
+
+async def _create(
+  database: aiosqlite.Connection,
+  write_lock: asyncio.Lock,
+  settings: Settings,
+  *,
+  question: str,
+  party_ids: list[str],
+  overrides: dict[str, Any],
+) -> DebateOut:
+  """Validate and store a new `created` debate (creation and duplicate)."""
   if overrides.get('web_search_enabled'):
     raise _unprocessable(
       ['body', 'config', 'web_search_enabled'],
@@ -149,7 +194,7 @@ async def create_debate(
   try:
     participants = await SqlitePersonaRepository(
       database
-    ).list_participants_for(body.party_ids)
+    ).list_participants_for(party_ids)
   except PartyNotFoundError as error:
     raise _unprocessable(
       ['body', 'party_ids'], f'Partido desconocido: {error}'
@@ -162,8 +207,8 @@ async def create_debate(
       )
   debate = Debate(
     id=uuid4().hex,
-    topic=body.question,
-    party_ids=tuple(body.party_ids),
+    topic=question,
+    party_ids=tuple(party_ids),
     config=config,
   )
   try:
@@ -184,6 +229,113 @@ def _config_error(error: Any) -> dict[str, Any]:
   }
 
 
+@router.get('')
+async def list_debates(
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+  settings: Annotated[Settings, Depends(get_app_settings)],
+  q: Annotated[str | None, Query(max_length=200)] = None,
+  party_ids: Annotated[list[str], Query(alias='party_id')] = [],  # noqa: B006
+  statuses: Annotated[list[DebateStatus], Query(alias='status')] = [],  # noqa: B006
+  created_from: date | None = None,
+  created_to: date | None = None,
+  sort: HistorySort = HistorySort.CREATED_AT,
+  order: Literal['asc', 'desc'] = 'desc',
+  limit: Annotated[int, Query(ge=1, le=HISTORY_MAX_LIMIT)] = 20,
+  offset: Annotated[int, Query(ge=0)] = 0,
+) -> DebateHistoryOut:
+  """The debate history, read-only: never starts or resumes a debate."""
+  page = await SqliteDebateRepository(database).list_history(
+    HistoryQuery(
+      search=(q or '').strip() or None,
+      party_ids=tuple(party_ids),
+      statuses=tuple(statuses),
+      created_from=created_from,
+      created_to=created_to,
+      sort=sort,
+      descending=order == 'desc',
+      limit=limit,
+      offset=offset,
+    )
+  )
+  default_model = default_profile(settings).id
+  return DebateHistoryOut(
+    items=[
+      DebateHistoryEntryOut.of(item, default_model=default_model)
+      for item in page.items
+    ],
+    total=page.total,
+    limit=limit,
+    offset=offset,
+  )
+
+
+@router.patch('/{debate_id}')
+async def rename_debate(
+  debate_id: str,
+  body: DebateRenameIn,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+  write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
+) -> DebateOut:
+  """Rename the debate, whatever its status."""
+  async with write_lock:
+    debate = await SqliteDebateRepository(database).rename(
+      debate_id, body.title
+    )
+  if debate is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
+  return DebateOut.of(debate)
+
+
+@router.delete('/{debate_id}', status_code=status.HTTP_204_NO_CONTENT)
+async def delete_debate(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+  write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
+  runner: Annotated[DebateRunner, Depends(get_runner)],
+  confirm: bool = False,
+) -> None:
+  """Delete a debate that is not live, with everything it owns.
+
+  Needs `confirm=true`. Debates with a live task or a resumable state
+  (running, pausing, paused, awaiting verification, interrupted) are
+  refused: the moderator stops them first.
+  """
+  if not confirm:
+    raise HTTPException(status.HTTP_400_BAD_REQUEST, DELETE_NEEDS_CONFIRMATION)
+  debates = SqliteDebateRepository(database)
+  async with write_lock:
+    if await debates.get(debate_id) is None:
+      raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
+    if runner.is_running(debate_id) or not await debates.delete(
+      debate_id, statuses=DELETABLE_STATUSES
+    ):
+      raise HTTPException(status.HTTP_409_CONFLICT, DELETE_NEEDS_STOP)
+  await runner.forget(debate_id)
+
+
+@router.post('/{debate_id}/duplicate', status_code=status.HTTP_201_CREATED)
+async def duplicate_debate(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+  write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
+  settings: Annotated[Settings, Depends(get_app_settings)],
+) -> DebateOut:
+  """A new `created` debate with the same question, parties and config
+  (never its memory, interventions or verification results), validated
+  like a new one."""
+  source = await SqliteDebateRepository(database).get(debate_id)
+  if source is None:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
+  return await _create(
+    database,
+    write_lock,
+    settings,
+    question=source.topic,
+    party_ids=list(source.party_ids),
+    overrides=source.config.model_dump(exclude_none=True),
+  )
+
+
 @router.get('/{debate_id}')
 async def get_debate(
   debate_id: str,
@@ -197,7 +349,7 @@ async def get_debate(
     max_budget_cap_eur=runner.max_budget_eur,
   )
   if detail is None:
-    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+    raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
   return detail
 
 
@@ -208,7 +360,7 @@ async def list_debate_challenges(
 ) -> list[ChallengeOut]:
   """The debate's direct challenges between parties, oldest first."""
   if await SqliteDebateRepository(database).get(debate_id) is None:
-    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+    raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
   return await load_challenges(database, debate_id)
 
 
@@ -220,5 +372,5 @@ async def get_debate_diagnostics(
   """Moderator diagnostics: token usage and cost per agent and purpose,
   cache counters and the latest coordinator decisions and warnings."""
   if await SqliteDebateRepository(database).get(debate_id) is None:
-    raise HTTPException(status.HTTP_404_NOT_FOUND, 'Debate no encontrado.')
+    raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
   return await load_diagnostics(database, debate_id)

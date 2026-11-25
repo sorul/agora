@@ -24,8 +24,10 @@ from agora.billing.models import (
 from agora.debate.budget import BudgetChange
 from agora.debate.challenges import Challenge
 from agora.debate.models import (
+  TITLE_MAX_LENGTH,
   Debate,
   DebateConfig,
+  DebateSummary,
   Intervention,
   Round,
 )
@@ -204,9 +206,12 @@ class DebateOut(_Out):
   """`status`: `created`, `running`, `paused`, `stopped`, `finished`,
   `failed`, `interrupted` or `awaiting_verification` (a round's
   verification failed; the moderator retries it or continues without
-  it, see the WebSocket controls)."""
+  it, see the WebSocket controls). `title` defaults to `Debate
+  DD/MM/YYYY HH:MM` of the UTC creation time and is renamed with
+  `PATCH /api/debates/{id}`."""
 
   id: str
+  title: str
   question: str
   party_ids: list[str]
   status: str
@@ -218,6 +223,7 @@ class DebateOut(_Out):
   def of(cls, debate: Debate) -> 'DebateOut':
     return cls(
       id=debate.id,
+      title=debate.title,
       question=debate.topic,
       party_ids=list(debate.party_ids),
       status=debate.status.value,
@@ -225,6 +231,83 @@ class DebateOut(_Out):
       created_at=debate.created_at,
       config=DebateConfigOut.of(debate.config),
     )
+
+
+TITLE_EMPTY = 'El título no puede estar vacío.'
+TITLE_TOO_LONG = (
+  f'El título no puede superar los {TITLE_MAX_LENGTH} caracteres.'
+)
+
+
+def _title(value: str) -> str:
+  value = value.strip()
+  if not value:
+    raise ValueError(TITLE_EMPTY)
+  if len(value) > TITLE_MAX_LENGTH:
+    raise ValueError(TITLE_TOO_LONG)
+  return value
+
+
+class DebateRenameIn(BaseModel):
+  model_config = ConfigDict(extra='forbid')
+
+  title: Annotated[str, AfterValidator(_title)]
+
+
+class HistoryPartyOut(_Out):
+  """`name` is `None` for a party no longer in the catalog."""
+
+  id: str
+  name: str | None
+
+
+class DebateHistoryEntryOut(_Out):
+  """One debate of the history (see `DebateSummary`): `model` is
+  resolved (the server default when the debate stored none) and
+  `duration_seconds` is derived from the round timestamps."""
+
+  id: str
+  title: str
+  question: str
+  party_ids: list[str]
+  parties: list[HistoryPartyOut]
+  created_at: datetime
+  status: str
+  status_reason: str | None
+  completed_rounds: int
+  intervention_count: int
+  total_cost_eur: str
+  duration_seconds: int | None
+  model: str
+
+  @classmethod
+  def of(
+    cls, summary: DebateSummary, *, default_model: str
+  ) -> 'DebateHistoryEntryOut':
+    return cls(
+      id=summary.id,
+      title=summary.title,
+      question=summary.topic,
+      party_ids=[p.id for p in summary.parties],
+      parties=[HistoryPartyOut(id=p.id, name=p.name) for p in summary.parties],
+      created_at=summary.created_at,
+      status=summary.status.value,
+      status_reason=summary.status_reason,
+      completed_rounds=summary.completed_rounds,
+      intervention_count=summary.intervention_count,
+      total_cost_eur=format_eur(summary.total_cost_eur),
+      duration_seconds=summary.duration_seconds,
+      model=summary.model or default_model,
+    )
+
+
+class DebateHistoryOut(_Out):
+  """A page of `GET /api/debates`; `total` counts every match."""
+
+  items: list[DebateHistoryEntryOut]
+  total: int
+  limit: int
+  offset: int
 
 
 class RoundOut(_Out):

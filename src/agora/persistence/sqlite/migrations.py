@@ -592,4 +592,13 @@ MIGRATIONS: tuple[str, ...] = (
     created_at TEXT NOT NULL
   );
   """,
+  # 24: Phase 6 debate titles. A moderator-editable name; new debates get
+  # `Debate DD/MM/YYYY HH:MM` of their UTC creation time
+  # (`agora.debate.models.default_title`), and rows stored before get the
+  # same title derived from their `created_at`.
+  """
+  ALTER TABLE debates ADD COLUMN title TEXT NOT NULL DEFAULT '';
+  UPDATE debates
+    SET title = 'Debate ' || strftime('%d/%m/%Y %H:%M', created_at);
+  """,
 )

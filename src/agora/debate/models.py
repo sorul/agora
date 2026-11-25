@@ -1,10 +1,18 @@
 """Debate domain models."""
 
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import (
+  AfterValidator,
+  BaseModel,
+  ConfigDict,
+  Field,
+  StringConstraints,
+  model_validator,
+)
 
 from agora.knowledge.models import Citation
 from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
@@ -113,24 +121,126 @@ PartyIds = Annotated[
 ]
 
 
+TITLE_MAX_LENGTH = 200
+
+Title = Annotated[
+  str,
+  StringConstraints(
+    strip_whitespace=True, min_length=1, max_length=TITLE_MAX_LENGTH
+  ),
+]
+
+
+def default_title(created_at: datetime) -> str:
+  """`Debate DD/MM/YYYY HH:MM` of the creation time in UTC.
+
+  Migration 24 derives the same title for debates stored before.
+  """
+  return f'Debate {created_at.astimezone(UTC):%d/%m/%Y %H:%M}'
+
+
 class Debate(BaseModel):
   """A debate between at least two distinct parties.
 
-  `topic` holds the initial question put to the participants. `party_ids`
-  is ordered: it is the configured speaking order. `status_reason`
-  explains the latest status change when relevant (for example why a
-  debate was paused or failed).
+  `title` is the moderator's name for it (default: `default_title` of
+  `created_at`; renamed at will). `topic` holds the initial question put
+  to the participants. `party_ids` is ordered: it is the configured
+  speaking order. `status_reason` explains the latest status change when
+  relevant (for example why a debate was paused or failed).
   """
 
   model_config = ConfigDict(frozen=True)
 
   id: NonEmptyStr
+  title: Title = ''
   topic: NonEmptyStr
   party_ids: PartyIds
   config: DebateConfig = DebateConfig()
   status: DebateStatus = DebateStatus.CREATED
   status_reason: str | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)
+
+  @model_validator(mode='before')
+  @classmethod
+  def _default_title(cls, data: Any) -> Any:
+    if not isinstance(data, dict) or data.get('title'):
+      return data
+    created = data.get('created_at') or utc_now()
+    if isinstance(created, str):
+      created = datetime.fromisoformat(created)
+    if not isinstance(created, datetime) or created.tzinfo is None:
+      return data
+    return {**data, 'created_at': created, 'title': default_title(created)}
+
+
+class HistorySort(StrEnum):
+  CREATED_AT = 'created_at'
+  DURATION = 'duration'
+  COST = 'cost'
+
+
+class HistoryQuery(BaseModel):
+  """A bounded page of the debate history.
+
+  `search` matches a substring of the title or the topic ignoring case;
+  `party_ids` keeps debates where every listed party takes part;
+  `created_from` / `created_to` are inclusive UTC days. Debates without
+  a duration (no round yet, or one still open) are listed last in both
+  orders.
+  """
+
+  model_config = ConfigDict(frozen=True)
+
+  search: str | None = None
+  party_ids: tuple[str, ...] = ()
+  statuses: tuple[DebateStatus, ...] = ()
+  created_from: date | None = None
+  created_to: date | None = None
+  sort: HistorySort = HistorySort.CREATED_AT
+  descending: bool = True
+  limit: Annotated[int, Field(ge=1, le=100)] = 20
+  offset: NonNegativeInt = 0
+
+
+class PartyName(BaseModel):
+  model_config = ConfigDict(frozen=True)
+
+  id: str
+  name: str | None
+
+
+class DebateSummary(BaseModel):
+  """One history entry, aggregated from the persisted records.
+
+  `completed_rounds` counts `completed` rounds; `intervention_count`
+  counts party turns (moderator rows excluded); `total_cost_eur` sums
+  every cost ledger row of the debate. `duration_seconds` is derived,
+  never stored: from the first round's start to the latest round end;
+  `None` before any round or while a round is open. `model` is the
+  stored config model (`None`: the server default).
+  """
+
+  model_config = ConfigDict(frozen=True)
+
+  id: str
+  title: str
+  topic: str
+  parties: tuple[PartyName, ...]
+  created_at: UtcDatetime
+  status: DebateStatus
+  status_reason: str | None
+  completed_rounds: NonNegativeInt
+  intervention_count: NonNegativeInt
+  total_cost_eur: Decimal
+  duration_seconds: NonNegativeInt | None
+  model: str | None
+
+
+class HistoryPage(BaseModel):
+  model_config = ConfigDict(frozen=True)
+
+  items: tuple[DebateSummary, ...]
+  total: NonNegativeInt
 
 
 class RoundStatus(StrEnum):

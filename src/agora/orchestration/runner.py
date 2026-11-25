@@ -1035,6 +1035,11 @@ class DebateRunner:
       await conn.close()
     return True
 
+  async def forget(self, debate_id: str) -> None:
+    """Drop the LangGraph checkpoint of a deleted debate (thread id =
+    debate id). Only for a debate without a run."""
+    await self._checkpointer.adelete_thread(debate_id)
+
   async def wait(self, debate_id: str) -> None:
     """Wait until the debate task ends (for any reason)."""
     run = self._runs.get(debate_id)

@@ -1393,6 +1393,12 @@ compared with a fresh v17 one) and checkpoints stripped of the Phase 5
 coordinator fields upgrade, read back identically over REST and resume
 (`tests/integration/test_phase5_dynamics.py`).
 
+Phase 6:
+
+| # | Change |
+|---|--------|
+| 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their UTC `created_at` (see [Debate history](#debate-history)) |
+
 ## Knowledge (local RAG)
 
 **Ingestion is separate from debates.** Documents are uploaded, indexed
@@ -1920,6 +1926,53 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/debates/{id}/challenges` | The debate's direct challenges, oldest first (same fields as the `challenge.*` events); `404` if unknown |
 | `GET` | `/api/debates/{id}/diagnostics` | Moderator diagnostics (see [Moderator diagnostics](#moderator-diagnostics)); `404` if unknown |
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
+| `GET` | `/api/debates` | History page (see [Debate history](#debate-history)): `q`, repeated `party_id` and `status`, `created_from`/`created_to` (`YYYY-MM-DD`), `sort` (`created_at`, `duration`, `cost`), `order` (`asc`, `desc`), `limit` (1–100, default 20), `offset` -> `200` `{items, total, limit, offset}`; `422` invalid parameter |
+| `PATCH` | `/api/debates/{id}` | `{title}` (trimmed, 1–200 characters; unknown fields rejected) -> `200` debate, any status; `404` unknown; `422` invalid title (Spanish message) |
+| `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns; `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification or interrupted (stop it first) |
+| `POST` | `/api/debates/{id}/duplicate` | `201` new `created` debate with the same question, parties and config; `404` unknown; `422` like `POST /api/debates` (for example no indexed document) |
+
+### Debate history
+
+Phase 6. Every debate has a `title` (migration 24), returned by every
+REST debate (`DebateOut.title`): `Debate DD/MM/YYYY HH:MM` of its UTC
+creation time by default (`debate.models.default_title`), renamed with
+`PATCH`. `GET /api/debates` (`SqliteDebateRepository.list_history`)
+only reads: it and `GET /api/debates/{id}` never start or resume a
+debate. Per-debate aggregates are computed in SQL, so a page costs a
+fixed number of queries:
+
+- `q`: substring of the title or the question, ignoring case
+  (Unicode `casefold`, no wildcards). `party_id`: debates where every
+  listed party takes part. `status`: any of the listed statuses.
+  `created_from`/`created_to`: inclusive UTC days.
+- Entry: `id`, `title`, `question`, `party_ids`, `parties` (`id`,
+  `name`, `null` for a party no longer stored), `created_at`, `status`,
+  `status_reason`, `completed_rounds` (`completed` rounds),
+  `intervention_count` (party turns; moderator rows excluded),
+  `total_cost_eur` (every ledger row, summed exactly, like
+  `costs.total_eur`), `duration_seconds` and `model` (resolved: the
+  server default when the debate stored none).
+- `duration_seconds` is derived, never stored (same rule as the
+  analytics): from the first round's `started_at` to the latest round
+  `ended_at`; `null` before any round or while any round is open, and
+  listed last in both orders. Ties sort by newest creation, then id.
+
+`DELETE` runs one transaction: the `debates` row cascades to every
+table owning its rows (interventions and their citations, rounds,
+claims and evidence, verifications and attempts, corrections, costs,
+budget changes, commands, questions, challenges, summaries, flags,
+retrieval logs, trace events) plus the `debate_event_sequences` high
+water, which has no foreign key; the LangGraph checkpoint (thread id =
+debate id) is deleted after the commit (`DebateRunner.forget`).
+Documents, parties, shared caches and other debates stay. Only
+`created`, `stopped`, `finished` and `failed` debates without a live
+run are deleted: paused, interrupted and awaiting-verification ones
+keep a resumable checkpoint and must be stopped first.
+
+`POST …/duplicate` copies the question, the ordered parties and the
+stored config (never memory, interventions, verifications or costs)
+through the same validation as `POST /api/debates`, with a new default
+title.
 
 ### Moderator diagnostics
 

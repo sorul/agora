@@ -92,11 +92,22 @@ parent context, so each unit goes to one bounded sequential writer
   backend tests → GREEN; backend 1419 passed / 2 skipped, frontend 376,
   ruff/format/mypy/typecheck/lint/build clean. Risk: item 3 requested
   (both consumers updated), no verifier.
-- [ ] **T2** Debate title, history listing, rename, delete, duplicate
-  (backend). S1. Route: delegated.
+- [x] **T2** Debate title, history listing, rename, delete, duplicate
+  (backend). S1. Route: delegated (parallel with T4). Migration 24
+  `debates.title`; `GET /api/debates` (q, party_id AND, status, dates,
+  sort created_at|duration|cost, limit ≤100); `PATCH` title; `DELETE
+  ?confirm=true` (409 unless created/stopped/finished/failed; cascades,
+  forgets checkpoint); `POST /{id}/duplicate`. 35 new tests GREEN
+  (RED only at collection); backend 1461 passed. Risk: item 1 (delete,
+  schema) → independent verifier.
 - [ ] **T3** Historical detail and Markdown/JSON export (backend). S1,
   S2. Route: delegated.
-- [ ] **T4** Analytics (backend). S3. Route: delegated.
+- [x] **T4** Analytics (backend). S3. Route: delegated (parallel with
+  T2, disjoint surfaces). Commit `5de1f77`. `GET /api/analytics`,
+  `GET /api/debates/{id}/analytics`; unavailable: provider-billed cost,
+  failed vs cancelled split (ledger status `incomplete`). Search costs
+  appear under `by_role` if T7 records purpose `search`. RED 7 → GREEN.
+  Docs snippet pending in `odd/tasks/phase-6-pending-docs.md`. Risk: none.
 - [ ] **T5** Observability: trace events, diagnostic export, known
   limitations review (backend). S8. Route: delegated.
 - [ ] **T6** Application-level configuration (backend). S7. Route:
