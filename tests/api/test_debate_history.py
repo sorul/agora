@@ -1,7 +1,11 @@
 """Debate history: title, listing, rename, delete and duplicate."""
 
+import asyncio
+import logging
 import re
+import sqlite3
 import time
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any, cast
 
@@ -13,6 +17,9 @@ from agora.api.routes.debates import (
   DELETE_NEEDS_STOP,
   NO_INDEXED_DOCUMENTS,
 )
+from agora.config import Settings
+from agora.debate.errors import DebateNotFoundError
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from tests.api.helpers import (
   PARTY_IDS,
   create_debate,
@@ -208,6 +215,17 @@ def test_history_filters_by_status(client: TestClient) -> None:
   assert client.get('/api/debates', params={'status': 'x'}).status_code == 422
 
 
+@pytest.fixture
+def utc_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+  """Local time = UTC: day boundaries match the stored timestamps."""
+  monkeypatch.setenv('TZ', 'UTC')
+  time.tzset()
+  yield
+  monkeypatch.undo()
+  time.tzset()
+
+
+@pytest.mark.usefixtures('utc_time')
 def test_history_filters_by_creation_date(client: TestClient) -> None:
   jan = make(client, '2026-01-15T23:59:59+00:00')
   feb = make(client, '2026-02-01T00:00:00+00:00')
@@ -437,3 +455,295 @@ def test_opening_a_paused_debate_never_resumes_it(client: TestClient) -> None:
   assert after['debate']['status'] == 'paused'
   assert after['interventions'] == before['interventions']
   assert not runner.is_running(debate_id)
+
+
+def _tables(client: TestClient) -> list[str]:
+  rows = sql(client, "SELECT name FROM sqlite_master WHERE type = 'table'")
+  return [row[0] for row in rows if row[0] != 'sqlite_sequence']
+
+
+def _owned(client: TestClient, debate_id: str) -> int:
+  """Rows of every table with a `debate_id` column that belong to it."""
+  total = 0
+  for table in _tables(client):
+    columns = {row[1] for row in sql(client, f'PRAGMA table_info({table})')}
+    if 'debate_id' in columns:
+      statement = f'SELECT COUNT(*) FROM {table} WHERE debate_id = ?'
+      total += sql(client, statement, (debate_id,))[0][0]
+  return total
+
+
+def _dump(client: TestClient) -> dict[str, list[str]]:
+  return {
+    table: sorted(map(repr, sql(client, f'SELECT * FROM {table}')))
+    for table in _tables(client)
+  }
+
+
+def _run_and_stop(client: TestClient, debate_id: str) -> None:
+  """Run until the first automatic pause, then stop it."""
+  for command in ('start', 'stop'):
+    with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
+      ws.receive_json()
+      ws.send_json({'type': command})
+      read_until(ws, is_final_status)
+
+
+def _checkpoint_rows(settings: Settings, debate_id: str) -> int:
+  with sqlite3.connect(settings.checkpoints_path) as con:
+    total = 0
+    tables = con.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    for (table,) in tables.fetchall():
+      columns = {r[1] for r in con.execute(f'PRAGMA table_info({table})')}
+      if 'thread_id' in columns:
+        statement = f'SELECT COUNT(*) FROM {table} WHERE thread_id = ?'
+        total += con.execute(statement, (debate_id,)).fetchone()[0]
+  return int(total)
+
+
+def test_delete_of_a_run_debate_removes_only_its_rows(
+  client: TestClient, settings: Settings
+) -> None:
+  gone = create_debate(client, pause_after_each_intervention=True)
+  kept = create_debate(client, pause_after_each_intervention=True)
+  for debate_id in (gone, kept):
+    _run_and_stop(client, debate_id)
+  assert client.get(f'/api/debates/{gone}').json()['debate']['status'] == (
+    'stopped'
+  )
+  assert _owned(client, gone) > 0
+  owned_ids = [gone] + [
+    row[0]
+    for row in sql(
+      client,
+      'SELECT id FROM interventions WHERE debate_id = ?'
+      ' UNION SELECT id FROM claims WHERE debate_id = ?',
+      (gone, gone),
+    )
+  ]
+  before = _dump(client)
+
+  response = client.delete(f'/api/debates/{gone}', params={'confirm': 'true'})
+
+  assert response.status_code == 204
+  assert _owned(client, gone) == 0
+  after = _dump(client)
+  for table, rows in before.items():
+    rest = [row for row in rows if not any(i in row for i in owned_ids)]
+    assert after[table] == rest, table
+  assert _checkpoint_rows(settings, gone) == 0
+  assert _checkpoint_rows(settings, kept) > 0
+
+
+def test_history_search_and_paging_edges(client: TestClient) -> None:
+  a = make(client, '2026-01-01T10:00:00+00:00')
+  b = make(client, '2026-01-02T10:00:00+00:00')
+  client.patch(f'/api/debates/{a}', json={'title': '100% real_x'})
+
+  # LIKE wildcards and quotes are literal text; blanks do not filter.
+  assert ids(history(client, q='%')) == [a]
+  assert ids(history(client, q='_')) == [a]
+  assert ids(history(client, q="' OR 1=1 --")) == []
+  assert ids(history(client, q='   ')) == [b, a]
+  for bad in (
+    {'limit': 0},
+    {'limit': 101},
+    {'offset': -1},
+    {'q': 'x' * 201},
+    {'order': 'up'},
+    {'status': 'nope'},
+    {'created_from': '2026-13-01'},
+  ):
+    assert client.get('/api/debates', params=bad).status_code == 422, bad
+  beyond = history(client, limit=1, offset=5)
+  assert beyond['items'] == []
+  assert beyond['total'] == 2
+  second = history(client, limit=1, offset=1)
+  assert ids(second) == [a]
+  assert second['total'] == 2
+  # Every listed party must take part; an unknown one matches nothing.
+  assert ids(history(client, party_id=[PARTY_IDS[0], PARTY_IDS[1]])) == [b, a]
+  assert ids(history(client, party_id=[PARTY_IDS[0], 'nope'])) == []
+  # Cost ties keep the newest first; totals are exact decimals.
+  add_cost(client, a, '0.10')
+  add_cost(client, b, '0.10')
+  assert ids(history(client, sort='cost', order='asc')) == [b, a]
+  add_cost(client, a, '0.000000000000000001')
+  entry = next(i for i in history(client)['items'] if i['id'] == a)
+  assert entry['total_cost_eur'] == '0.100000000000000001'
+  inverted = history(client, created_from='2026-01-02', created_to='2026-01-01')
+  assert ids(inverted) == []
+
+
+def test_duplicate_of_a_failed_debate_and_title_validation(
+  client: TestClient,
+) -> None:
+  debate_id = create_debate(client)
+  for title in ('', '   ', 'x' * 201):
+    response = client.patch(f'/api/debates/{debate_id}', json={'title': title})
+    assert response.status_code == 422
+  response = client.patch(
+    f'/api/debates/{debate_id}', json={'title': 'A', 'x': 1}
+  )
+  assert response.status_code == 422
+  sql(client, "UPDATE debates SET status = 'failed' WHERE id = ?", (debate_id,))
+
+  response = client.post(f'/api/debates/{debate_id}/duplicate')
+
+  assert response.status_code == 201
+  assert response.json()['status'] == 'created'
+
+
+def test_a_stopped_debate_has_a_duration(client: TestClient) -> None:
+  debate_id = create_debate(client, pause_after_each_intervention=True)
+  _run_and_stop(client, debate_id)
+
+  entry = history(client)['items'][0]
+
+  assert entry['status'] == 'stopped'
+  assert entry['duration_seconds'] is not None
+  assert entry['duration_seconds'] >= 0
+  assert entry['completed_rounds'] == 0
+  assert entry['intervention_count'] >= 1
+
+
+@pytest.mark.parametrize('stored', ['', '   '])
+def test_listing_defaults_an_empty_title_like_the_detail(
+  client: TestClient, stored: str
+) -> None:
+  debate_id = create_debate(client)
+  sql(client, 'UPDATE debates SET title = ? WHERE id = ?', (stored, debate_id))
+
+  detail = client.get(f'/api/debates/{debate_id}').json()['debate']
+  entry = history(client)['items'][0]
+
+  created = datetime.fromisoformat(detail['created_at'])
+  assert detail['title'] == f'Debate {created.astimezone():%d/%m/%Y %H:%M}'
+  assert entry['title'] == detail['title']
+
+
+@pytest.fixture
+def kiritimati_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+  """UTC+14: the local day differs from the UTC day most of the time."""
+  monkeypatch.setenv('TZ', 'Pacific/Kiritimati')
+  time.tzset()
+  yield
+  monkeypatch.undo()
+  time.tzset()
+
+
+@pytest.mark.usefixtures('kiritimati_time')
+def test_history_filters_by_local_creation_day(client: TestClient) -> None:
+  # 2026-01-01 12:00 UTC is 2026-01-02 02:00 in Kiritimati.
+  debate_id = make(client, '2026-01-01T12:00:00+00:00')
+
+  assert ids(history(client, created_from='2026-01-02')) == [debate_id]
+  assert ids(history(client, created_to='2026-01-02')) == [debate_id]
+  assert ids(history(client, created_to='2026-01-01')) == []
+
+
+def test_a_start_during_a_delete_never_runs_the_deleted_debate(
+  client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  debate_id = create_debate(client)
+  app = cast(Any, client.app)
+  runner = app.state.runner
+  original = SqliteDebateRepository.delete
+  outcome: dict[str, Any] = {}
+
+  async def racing(self: Any, target: str, *, statuses: Any) -> bool:
+    # The moderator presses start after the DELETE checked the run.
+    outcome['task'] = asyncio.create_task(runner.start(target))
+    await asyncio.sleep(0.05)
+    return await original(self, target, statuses=statuses)
+
+  async def start_outcome() -> Any:
+    try:
+      await outcome['task']
+    except DebateNotFoundError as error:
+      return error
+    return 'started'
+
+  monkeypatch.setattr(SqliteDebateRepository, 'delete', racing)
+
+  response = client.delete(
+    f'/api/debates/{debate_id}', params={'confirm': 'true'}
+  )
+
+  portal = client.portal
+  assert portal is not None
+  outcome['start'] = portal.call(start_outcome)
+  portal.call(runner.wait, debate_id)
+  assert response.status_code == 204
+  assert isinstance(outcome['start'], DebateNotFoundError)
+  assert not runner.is_running(debate_id)
+  assert client.get(f'/api/debates/{debate_id}').status_code == 404
+  assert _owned(client, debate_id) == 0
+  assert _checkpoint_rows(settings, debate_id) == 0
+
+
+def test_a_delete_during_a_start_is_refused(
+  client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  debate_id = create_debate(client)
+  runner = cast(Any, client.app).state.runner
+  release = asyncio.Event()
+  original = runner._prepare
+
+  async def slow(*args: Any) -> Any:
+    await release.wait()
+    return await original(*args)
+
+  monkeypatch.setattr(runner, '_prepare', slow)
+  portal = client.portal
+  assert portal is not None
+  started = portal.start_task_soon(runner.start, debate_id)
+
+  response = client.delete(
+    f'/api/debates/{debate_id}', params={'confirm': 'true'}
+  )
+
+  portal.call(release.set)
+  started.result()
+  portal.call(runner.stop, debate_id)
+  assert response.status_code == 409
+  assert response.json()['detail'] == DELETE_NEEDS_STOP
+  assert client.get(f'/api/debates/{debate_id}').status_code == 200
+
+
+def test_a_failed_checkpoint_cleanup_still_deletes_the_debate(
+  client: TestClient,
+  settings: Settings,
+  monkeypatch: pytest.MonkeyPatch,
+  caplog: pytest.LogCaptureFixture,
+) -> None:
+  first = create_debate(client, pause_after_each_intervention=True)
+  second = create_debate(client, pause_after_each_intervention=True)
+  for debate_id in (first, second):
+    _run_and_stop(client, debate_id)
+  checkpointer = cast(Any, client.app).state.runner._checkpointer
+
+  async def locked(_: str) -> None:
+    raise RuntimeError('checkpoint db locked')
+
+  with monkeypatch.context() as patch:
+    patch.setattr(checkpointer, 'adelete_thread', locked)
+    with caplog.at_level(logging.WARNING, logger='agora.orchestration'):
+      response = client.delete(
+        f'/api/debates/{first}', params={'confirm': 'true'}
+      )
+
+  assert response.status_code == 204
+  assert client.get(f'/api/debates/{first}').status_code == 404
+  assert any(
+    first in r.getMessage() and 'checkpoint' in r.getMessage()
+    for r in caplog.records
+  )
+  assert _checkpoint_rows(settings, first) > 0
+  retry = client.delete(f'/api/debates/{first}', params={'confirm': 'true'})
+  assert retry.status_code == 404
+  # The next delete also drops the checkpoint left behind.
+  response = client.delete(f'/api/debates/{second}', params={'confirm': 'true'})
+  assert response.status_code == 204
+  assert _checkpoint_rows(settings, first) == 0
+  assert _checkpoint_rows(settings, second) == 0

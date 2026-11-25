@@ -21,6 +21,7 @@ from agora.knowledge.models import Document
 from agora.persistence.sqlite.analytics_repository import (
   SqliteAnalyticsRepository,
 )
+from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
 )
@@ -68,4 +69,5 @@ async def export_debate(
     documents=documents,
     debate_model=default_model,
     generated_at=generated_at,
+    cited=await SqliteDebateRepository(conn).cited_sources(debate_id),
   )

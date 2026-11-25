@@ -593,7 +593,7 @@ MIGRATIONS: tuple[str, ...] = (
   );
   """,
   # 24: Phase 6 debate titles. A moderator-editable name; new debates get
-  # `Debate DD/MM/YYYY HH:MM` of their UTC creation time
+  # `Debate DD/MM/YYYY HH:MM` of their local creation time
   # (`agora.debate.models.default_title`), and rows stored before get the
   # same title derived from their `created_at`.
   """
@@ -601,5 +601,22 @@ MIGRATIONS: tuple[str, ...] = (
   UPDATE debates
     SET title = 'Debate '
       || strftime('%d/%m/%Y %H:%M', created_at, 'localtime');
+  """,
+  # 25: Phase 6 citation traceability. Each citation snapshots the cited
+  # document's metadata when written, so exports stay meaningful after the
+  # document is removed; rows stored before take it from the documents
+  # that still exist (the others keep `NULL`).
+  """
+  ALTER TABLE intervention_citations ADD COLUMN source_title TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN effective_date TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN publication_date TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN document_version TEXT;
+  UPDATE intervention_citations
+    SET source_title = d.source_title,
+      effective_date = d.effective_date,
+      publication_date = d.publication_date,
+      document_version = d.document_version
+    FROM documents d
+    WHERE d.id = intervention_citations.document_id;
   """,
 )

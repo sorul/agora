@@ -118,7 +118,9 @@ async def test_delete_removes_every_owned_row_and_nothing_else(
       speaker_id, kind, content, addressed_to, citations, created_at)
       VALUES ('{d}-i', '{d}', 1, 2, 'pfn', 'reply', 'Sí', '[]', '[]',
       '2026-01-01');
-    INSERT INTO intervention_citations VALUES ('{d}-i', 0, 'doc', 'c1',
+    INSERT INTO intervention_citations (intervention_id, position,
+      document_id, chunk_id, filename, page, section, excerpt)
+      VALUES ('{d}-i', 0, 'doc', 'c1',
       'a.txt', NULL, NULL, 'x');
     INSERT INTO directed_questions (debate_id, moderator_intervention_id,
       target_party, status, response_intervention_id, created_at)

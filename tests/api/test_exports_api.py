@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 from agora.api.app import create_app
 from agora.config import Settings
 from tests.api.helpers import create_debate, is_final_status, read_until
+from tests.api.test_debate_history import sql
+from tests.api.test_documentary_debates import upload_programs
 from tests.api.test_historical_detail import LLMSpy, run_complete_debate
 
 DISCLAIMER = (
@@ -219,3 +221,90 @@ def test_export_rejects_an_unknown_format(
   client: TestClient, stopped: str
 ) -> None:
   assert export(client, stopped, 'pdf').status_code == 422
+
+
+METADATA = {
+  'source_title': 'Programa de movilidad A',
+  'effective_date': '2026-03-01',
+  'publication_date': '2026-02-01',
+  'document_version': 'v2',
+}
+CITATION_KEYS = {
+  'document_id',
+  'chunk_id',
+  'filename',
+  'page',
+  'section',
+  'excerpt',
+}
+
+
+def run_with_metadata(
+  client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str]:
+  """A stopped debate whose `programa_a.txt` carried `METADATA` while it
+  was cited; returns the debate and that document."""
+
+  def with_metadata(target: TestClient) -> None:
+    upload_programs(target)
+    for document in target.get('/api/documents').json():
+      if document['filename'] == 'programa_a.txt':
+        response = target.patch(
+          f'/api/documents/{document["id"]}/metadata', json=METADATA
+        )
+        assert response.status_code == 200, response.text
+
+  monkeypatch.setattr(
+    'tests.api.test_historical_detail.upload_programs', with_metadata
+  )
+  debate_id = run_complete_debate(client)
+  documents = {
+    d['filename']: d['id'] for d in client.get('/api/documents').json()
+  }
+  return debate_id, documents['programa_a.txt']
+
+
+def test_citations_snapshot_the_document_metadata_when_written(
+  client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  debate_id, cited = run_with_metadata(client, monkeypatch)
+
+  rows = sql(
+    client,
+    'SELECT DISTINCT c.source_title, c.effective_date, c.publication_date,'
+    ' c.document_version FROM intervention_citations c'
+    ' JOIN interventions i ON i.id = c.intervention_id'
+    ' WHERE i.debate_id = ? AND c.document_id = ?',
+    (debate_id, cited),
+  )
+
+  assert [tuple(r) for r in rows] == [tuple(METADATA.values())]
+
+
+def test_deleted_sources_keep_their_snapshot_in_the_export(
+  client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  debate_id, removed = run_with_metadata(client, monkeypatch)
+  assert client.delete(f'/api/documents/{removed}').status_code == 204
+
+  data = export(client, debate_id, 'json').json()
+
+  source = {s['document_id']: s for s in data['sources']}[removed]
+  assert source['available'] is False
+  assert source['filename'] == 'programa_a.txt'
+  assert {k: source[k] for k in METADATA} == METADATA
+  markdown = export(client, debate_id, 'markdown').text
+  assert (
+    'programa_a.txt (documento eliminado) — título: Programa de movilidad A;'
+    ' versión: v2; publicación: 2026-02-01; vigencia: 2026-03-01'
+  ) in markdown
+
+
+def test_rest_citations_keep_their_shape(client: TestClient) -> None:
+  debate_id = run_complete_debate(client)
+
+  detail = client.get(f'/api/debates/{debate_id}').json()
+
+  citations = [c for i in detail['interventions'] for c in i['citations']]
+  assert citations
+  assert all(set(c) == CITATION_KEYS for c in citations)

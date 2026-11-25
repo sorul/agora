@@ -604,3 +604,54 @@ async def test_v21_adds_memory_summaries_to_a_v20_database(
     'llm_call_id',
     'created_at',
   ]
+
+
+CITATION_SNAPSHOT_MIGRATION = 25
+
+
+async def test_v25_snapshots_document_metadata_into_citations(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(
+      MIGRATIONS[: CITATION_SNAPSHOT_MIGRATION - 1], start=1
+    ):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.executescript(
+      """
+      INSERT INTO documents (id, filename, source_type, format,
+        content_hash, status, ingested_at, updated_at, source_title,
+        effective_date, publication_date, document_version)
+        VALUES ('doc', 'ley.txt', 'law', 'txt', 'h', 'indexed', 't', 't',
+        'Ley de Movilidad', '2026-03-01', '2026-02-01', 'v2');
+      INSERT INTO debates (id, topic, config, status, created_at)
+        VALUES ('d', 'T', '{}', 'stopped', '2026-01-01T00:00:00+00:00');
+      INSERT INTO interventions (id, debate_id, round_number, sequence,
+        speaker_id, kind, content, addressed_to, citations, created_at)
+        VALUES ('i', 'd', 1, 1, 'pfn', 'opening', 'x', '[]', '[]', 't');
+      INSERT INTO intervention_citations VALUES
+        ('i', 0, 'doc', 'doc:0', 'ley.txt', 1, NULL, 'a'),
+        ('i', 1, 'gone', 'gone:0', 'viejo.txt', NULL, NULL, 'b');
+      """
+    )
+
+    await apply_migrations(conn)
+    async with conn.execute(
+      'SELECT document_id, source_title, effective_date, publication_date,'
+      ' document_version FROM intervention_citations ORDER BY position'
+    ) as cursor:
+      rows = [tuple(r) for r in await cursor.fetchall()]
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+  finally:
+    await conn.close()
+
+  assert rows == [
+    ('doc', 'Ley de Movilidad', '2026-03-01', '2026-02-01', 'v2'),
+    ('gone', None, None, None, None),
+  ]
+  assert user_version == (len(MIGRATIONS),)
+  assert len(MIGRATIONS) >= CITATION_SNAPSHOT_MIGRATION

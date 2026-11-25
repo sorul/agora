@@ -397,6 +397,12 @@ class DebateRunner:
       lambda: SqliteTraceRepository.open(self._connect)
     )
     self._runs: dict[str, _Run] = {}
+    # Debates being deleted: a launch waits for the deletion to end (then
+    # finds the debate gone), and a deletion refuses a debate with a run.
+    self._deleting: dict[str, asyncio.Event] = {}
+    # Checkpoint threads a failed cleanup left behind, retried on the next
+    # deletion (in memory only: a restart forgets them).
+    self._orphan_threads: set[str] = set()
 
   @property
   def max_budget_eur(self) -> Decimal:
@@ -910,14 +916,24 @@ class DebateRunner:
   async def _launch(
     self, debate_id: str, action: Action, *, end_round: bool = False
   ) -> None:
-    current = self._runs.get(debate_id)
-    if current is not None:
+    while True:
+      deleting = self._deleting.get(debate_id)
+      if deleting is not None:
+        # Mutually exclusive with `delete`: once it ends, the debate is
+        # either gone (`DebateNotFoundError` below) or still launchable.
+        await deleting.wait()
+        continue
+      current = self._runs.get(debate_id)
+      if current is None:
+        break
       if not current.settled:
         raise DebateAlreadyRunningError(debate_id)
       # A run that already recorded its outcome is only winding down.
       await self.wait(debate_id)
       if debate_id in self._runs:
         raise DebateAlreadyRunningError(debate_id)
+    # No await from the checks above to the registration: a concurrent
+    # `delete` sees either the deletion or the run, never neither.
     run = _Run()
     self._runs[debate_id] = run
     conn: aiosqlite.Connection | None = None
@@ -1035,10 +1051,51 @@ class DebateRunner:
       await conn.close()
     return True
 
+  async def delete(
+    self, debate_id: str, remove: Callable[[], Awaitable[bool]]
+  ) -> bool:
+    """Delete a debate without a run: `remove` deletes its rows (False
+    when it refused), then its checkpoint is dropped (`forget`).
+
+    False, without calling `remove`, while the debate has a run (being
+    prepared included) or another deletion. A launch arriving meanwhile
+    waits for the deletion, then raises `DebateNotFoundError`.
+    """
+    if debate_id in self._runs or debate_id in self._deleting:
+      return False
+    done = asyncio.Event()
+    self._deleting[debate_id] = done
+    try:
+      removed = await remove()
+    finally:
+      del self._deleting[debate_id]
+      done.set()
+    if removed:
+      await self.forget(debate_id)
+    return removed
+
   async def forget(self, debate_id: str) -> None:
     """Drop the LangGraph checkpoint of a deleted debate (thread id =
-    debate id). Only for a debate without a run."""
-    await self._checkpointer.adelete_thread(debate_id)
+    debate id), and those earlier failed cleanups left behind. Only for
+    debates without a run.
+
+    Best effort: the rows are already gone, so a failure is logged and
+    the thread retried on the next deletion (a restart forgets it: the
+    checkpoint then stays, unreachable, in the checkpoint database).
+    """
+    for thread_id in [debate_id, *sorted(self._orphan_threads)]:
+      try:
+        await self._checkpointer.adelete_thread(thread_id)
+      except Exception as error:
+        self._orphan_threads.add(thread_id)
+        logger.warning(
+          'Debate %s: could not delete its checkpoint (%s: %s)',
+          thread_id,
+          type(error).__name__,
+          error,
+        )
+      else:
+        self._orphan_threads.discard(thread_id)
 
   async def wait(self, debate_id: str) -> None:
     """Wait until the debate task ends (for any reason)."""

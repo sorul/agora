@@ -298,7 +298,9 @@ async def delete_debate(
 
   Needs `confirm=true`. Debates with a live task or a resumable state
   (running, pausing, paused, awaiting verification, interrupted) are
-  refused: the moderator stops them first.
+  refused: the moderator stops them first. A launch is exclusive with
+  the deletion (`DebateRunner.delete`); the checkpoint cleanup after the
+  commit is best effort.
   """
   if not confirm:
     raise HTTPException(status.HTTP_400_BAD_REQUEST, DELETE_NEEDS_CONFIRMATION)
@@ -306,11 +308,12 @@ async def delete_debate(
   async with write_lock:
     if await debates.get(debate_id) is None:
       raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND)
-    if runner.is_running(debate_id) or not await debates.delete(
-      debate_id, statuses=DELETABLE_STATUSES
-    ):
-      raise HTTPException(status.HTTP_409_CONFLICT, DELETE_NEEDS_STOP)
-  await runner.forget(debate_id)
+    deleted = await runner.delete(
+      debate_id,
+      lambda: debates.delete(debate_id, statuses=DELETABLE_STATUSES),
+    )
+  if not deleted:
+    raise HTTPException(status.HTTP_409_CONFLICT, DELETE_NEEDS_STOP)
 
 
 @router.post('/{debate_id}/duplicate', status_code=status.HTTP_201_CREATED)

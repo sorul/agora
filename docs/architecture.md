@@ -1398,6 +1398,7 @@ Phase 6:
 | # | Change |
 |---|--------|
 | 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their `created_at` in the machine's local time (see [Debate history](#debate-history)) |
+| 25 | `intervention_citations.source_title`, `effective_date`, `publication_date`, `document_version`: the cited document's metadata snapshotted when the citation is written; rows stored before take it from documents that still exist, the others stay `NULL` (see [Export](#export)) |
 
 ## Knowledge (local RAG)
 
@@ -1928,7 +1929,7 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
 | `GET` | `/api/debates` | History page (see [Debate history](#debate-history)): `q`, repeated `party_id` and `status`, `created_from`/`created_to` (`YYYY-MM-DD`), `sort` (`created_at`, `duration`, `cost`), `order` (`asc`, `desc`), `limit` (1–100, default 20), `offset` -> `200` `{items, total, limit, offset}`; `422` invalid parameter |
 | `PATCH` | `/api/debates/{id}` | `{title}` (trimmed, 1–200 characters; unknown fields rejected) -> `200` debate, any status; `404` unknown; `422` invalid title (Spanish message) |
-| `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns; `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification or interrupted (stop it first) |
+| `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns (its checkpoint best effort); `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification, interrupted or being launched (stop it first) |
 | `POST` | `/api/debates/{id}/duplicate` | `201` new `created` debate with the same question, parties and config; `404` unknown; `422` like `POST /api/debates` (for example no indexed document) |
 | `GET` | `/api/debates/{id}/export?format=markdown\|json` | Download (`Content-Disposition: attachment; filename="<title slug>.md\|.json"`) of an ended debate (see [Export](#export)); default `markdown`; `404` unknown; `409` not ended (`created`, running, pausing, paused, awaiting verification, interrupted, or a live run); `422` unknown format |
 
@@ -1945,14 +1946,16 @@ fixed number of queries:
 - `q`: substring of the title or the question, ignoring case
   (Unicode `casefold`, no wildcards). `party_id`: debates where every
   listed party takes part. `status`: any of the listed statuses.
-  `created_from`/`created_to`: inclusive UTC days.
+  `created_from`/`created_to`: inclusive days of `created_at` in the
+  machine's local time, like the default title.
 - Entry: `id`, `title`, `question`, `party_ids`, `parties` (`id`,
   `name`, `null` for a party no longer stored), `created_at`, `status`,
   `status_reason`, `completed_rounds` (`completed` rounds),
   `intervention_count` (party turns; moderator rows excluded),
   `total_cost_eur` (every ledger row, summed exactly, like
   `costs.total_eur`), `duration_seconds` and `model` (resolved: the
-  server default when the debate stored none).
+  server default when the debate stored none). A blank stored title
+  reads as the default title in the entry and in the detail.
 - `duration_seconds` is derived, never stored (same rule as the
   analytics): from the first round's `started_at` to the latest round
   `ended_at`; `null` before any round or while any round is open, and
@@ -1964,7 +1967,15 @@ claims and evidence, verifications and attempts, corrections, costs,
 budget changes, commands, questions, challenges, summaries, flags,
 retrieval logs, trace events) plus the `debate_event_sequences` high
 water, which has no foreign key; the LangGraph checkpoint (thread id =
-debate id) is deleted after the commit (`DebateRunner.forget`).
+debate id) is deleted after the commit (`DebateRunner.forget`), best
+effort: a failure is logged as a warning and the request still returns
+`204`; the thread is retried on the next deletion (in memory, so a
+restart in between leaves it unreachable in the checkpoint database).
+`DebateRunner.delete` makes deletion and launches (`start`, `resume`,
+verification decisions) mutually exclusive: a debate with a run (being
+prepared included) is refused with `409`, and a launch arriving during
+the deletion waits for it, then fails as `debate_not_found` when the
+debate is gone.
 Documents, parties, shared caches and other debates stay. Only
 `created`, `stopped`, `finished` and `failed` debates without a live
 run are deleted: paused, interrupted and awaiting-verification ones
@@ -2016,13 +2027,14 @@ debate with a live run is refused like any other status (`409`).
   are AI-simulated, not official party positions).
 - Traceability: citations persist `document_id`, `chunk_id`,
   `filename`, `page`, `section` and `excerpt`
-  (`intervention_citations`, no foreign key); verification evidence
-  also snapshots `party_id`, `publication_date` and `document_version`.
-  A source whose document was removed stays listed with
-  `available: false` (Markdown: `(documento eliminado)`) and that
-  persisted metadata; `source_title` and `effective_date` are only
-  known while the document exists, since citations do not snapshot
-  them.
+  (`intervention_citations`, no foreign key) plus a snapshot of the
+  document's `source_title`, `effective_date`, `publication_date` and
+  `document_version` taken in the insert statement (migration 25);
+  verification evidence also snapshots `party_id`, `publication_date`
+  and `document_version`. A source whose document was removed stays
+  listed with `available: false` (Markdown: `(documento eliminado)`)
+  and that persisted metadata. The REST citation shape
+  (`CitationOut`) is unchanged: the snapshot only feeds `sources`.
 - The filename is an ASCII slug of the title (`debate` when empty, at
   most 80 characters).
 

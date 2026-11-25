@@ -10,7 +10,7 @@ table holds no row for that intervention (rows written before Phase 2).
 import json
 import sqlite3
 from collections.abc import Collection
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -25,6 +25,7 @@ from agora.debate.errors import (
 )
 from agora.debate.lifecycle import sources_of
 from agora.debate.models import (
+  CitedSource,
   Debate,
   DebateConfig,
   DebateStatus,
@@ -84,6 +85,9 @@ _HISTORY_SORT = {
 _CITATION_COLUMNS = (
   'intervention_id, position, document_id, chunk_id, filename, page, '
   'section, excerpt'
+)
+_SNAPSHOT_COLUMNS = (
+  'source_title, effective_date, publication_date, document_version'
 )
 
 
@@ -355,9 +359,14 @@ class SqliteDebateRepository:
           intervention.refers_to_intervention_id,
         ),
       )
+      # The cited document's metadata is snapshotted in the same statement
+      # (migration 25): it outlives the document.
       await self._conn.executemany(
-        f'INSERT INTO intervention_citations ({_CITATION_COLUMNS})'
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        f'INSERT INTO intervention_citations ({_CITATION_COLUMNS},'
+        f' {_SNAPSHOT_COLUMNS}) SELECT ?, ?, ?, ?, ?, ?, ?, ?,'
+        ' d.source_title, d.effective_date, d.publication_date,'
+        ' d.document_version FROM (SELECT ? AS id) c'
+        ' LEFT JOIN documents d ON d.id = c.id',
         [
           (
             intervention.id,
@@ -368,6 +377,7 @@ class SqliteDebateRepository:
             c.page,
             c.section,
             c.excerpt,
+            c.document_id,
           )
           for position, c in enumerate(intervention.citations)
         ],
@@ -408,6 +418,30 @@ class SqliteDebateRepository:
     citations = await self._citations_for([row[0] for row in rows])
     return [_to_intervention(row, citations.get(row[0])) for row in rows]
 
+  async def cited_sources(self, debate_id: str) -> dict[str, CitedSource]:
+    """Per cited document, the latest snapshot its citations in the
+    debate hold (any field set), by document id."""
+    found: dict[str, CitedSource] = {}
+    async with self._conn.execute(
+      'SELECT c.document_id, c.source_title, c.effective_date,'
+      ' c.publication_date, c.document_version'
+      ' FROM intervention_citations c'
+      ' JOIN interventions i ON i.id = c.intervention_id'
+      ' WHERE i.debate_id = ? ORDER BY i.sequence, c.position',
+      (debate_id,),
+    ) as cursor:
+      for row in await cursor.fetchall():
+        if all(value is None for value in row[1:]):
+          continue
+        found[row[0]] = CitedSource(
+          document_id=row[0],
+          source_title=row[1],
+          effective_date=_date(row[2]),
+          publication_date=_date(row[3]),
+          document_version=row[4],
+        )
+    return found
+
   async def _citations_for(
     self, intervention_ids: list[str]
   ) -> dict[str, tuple[Citation, ...]]:
@@ -436,6 +470,10 @@ class SqliteDebateRepository:
     return {key: tuple(value) for key, value in found.items()}
 
 
+def _date(value: str | None) -> date | None:
+  return None if value is None else date.fromisoformat(value)
+
+
 def _casefold(value: str | None) -> str | None:
   return None if value is None else value.casefold()
 
@@ -459,13 +497,13 @@ def _history_filter(query: HistoryQuery) -> tuple[str, list[Any]]:
   if query.statuses:
     clauses.append(f'h.status IN ({", ".join("?" for _ in query.statuses)})')
     params += [s.value for s in query.statuses]
-  # `created_at` is stored as UTC ISO 8601: its first ten characters are
-  # the UTC day.
+  # `created_at` is stored as UTC ISO 8601; the filter compares its day
+  # in the machine's local time, like `default_title`.
   if query.created_from is not None:
-    clauses.append('substr(h.created_at, 1, 10) >= ?')
+    clauses.append("date(h.created_at, 'localtime') >= ?")
     params.append(query.created_from.isoformat())
   if query.created_to is not None:
-    clauses.append('substr(h.created_at, 1, 10) <= ?')
+    clauses.append("date(h.created_at, 'localtime') <= ?")
     params.append(query.created_to.isoformat())
   where = f'WHERE {" AND ".join(clauses)}' if clauses else ''
   return where, params

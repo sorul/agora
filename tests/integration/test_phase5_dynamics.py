@@ -370,6 +370,14 @@ def downgrade_to_v17(path: Path) -> None:
     conn.execute('ALTER TABLE cost_records DROP COLUMN latency_ms')
     # Phase 6 (migration 24) added the debate title after Phase 5.
     conn.execute('ALTER TABLE debates DROP COLUMN title')
+    # Migration 25 added the citation snapshot columns.
+    for column in (
+      'source_title',
+      'effective_date',
+      'publication_date',
+      'document_version',
+    ):
+      conn.execute(f'ALTER TABLE intervention_citations DROP COLUMN {column}')
     conn.execute(f'PRAGMA user_version = {PRE_PHASE5_VERSION}')
 
 

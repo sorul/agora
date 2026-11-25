@@ -27,6 +27,7 @@ from agora.api.schemas import (
   RoundVerificationOut,
 )
 from agora.billing.models import CostRecord
+from agora.debate.models import CitedSource
 from agora.knowledge.models import Document
 from agora.observability.llm import provider_of
 
@@ -67,8 +68,10 @@ class SourceOut(_Out):
   `filename` comes from the persisted citation / evidence rows, so it
   survives the document's removal (`available` `False`). The other
   metadata is the document's current one while it exists; once it is
-  removed, only what a verification evidence row snapshotted
-  (`publication_date`, `document_version`, `party_id`) remains."""
+  removed, what the citations snapshotted when written (`source_title`,
+  `effective_date`, `publication_date`, `document_version`) and what a
+  verification evidence row snapshotted (`publication_date`,
+  `document_version`, `party_id`) remain."""
 
   document_id: str
   filename: str
@@ -206,15 +209,25 @@ def cited_document_ids(detail: DebateDetailOut) -> list[str]:
 
 
 def _sources(
-  detail: DebateDetailOut, documents: Mapping[str, Document]
+  detail: DebateDetailOut,
+  documents: Mapping[str, Document],
+  cited: Mapping[str, CitedSource],
 ) -> list[SourceOut]:
   persisted: dict[str, SourceOut] = {}
   for item in detail.interventions:
     for c in item.citations:
+      snapshot = cited.get(c.document_id)
       persisted.setdefault(
         c.document_id,
         SourceOut(
-          document_id=c.document_id, filename=c.filename, available=False
+          document_id=c.document_id,
+          filename=c.filename,
+          available=False,
+          **(
+            {}
+            if snapshot is None
+            else snapshot.model_dump(exclude={'document_id'})
+          ),
         ),
       )
   for v in detail.verifications:
@@ -226,6 +239,8 @@ def _sources(
           filename=e.filename,
           available=False,
           party_id=(known and known.party_id) or e.party_id,
+          source_title=known.source_title if known else None,
+          effective_date=known.effective_date if known else None,
           document_version=(known and known.document_version)
           or e.document_version,
           publication_date=(known and known.publication_date)
@@ -259,9 +274,11 @@ def build_export(
   documents: Mapping[str, Document],
   debate_model: str,
   generated_at: datetime,
+  cited: Mapping[str, CitedSource] | None = None,
 ) -> DebateExport:
   """The export of `detail`; `documents` are the cited documents that
-  still exist (by id)."""
+  still exist (by id), `cited` the metadata the citations snapshotted
+  (by document id)."""
   timeline = sorted(detail.interventions, key=lambda i: i.sequence)
   rounds = detail.rounds
   ended = [r.ended_at for r in rounds if r.ended_at is not None]
@@ -280,7 +297,7 @@ def build_export(
     verifications=detail.verifications,
     corrections=_corrections(timeline),
     unresolved_contradictions=_contradictions(detail.verifications),
-    sources=_sources(detail, documents),
+    sources=_sources(detail, documents, cited or {}),
     costs=costs,
     timestamps=TimestampsOut(
       created_at=detail.debate.created_at,

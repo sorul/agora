@@ -142,6 +142,22 @@ def default_title(created_at: datetime) -> str:
   return f'Debate {created_at.astimezone():%d/%m/%Y %H:%M}'
 
 
+def with_default_title(data: Any) -> Any:
+  """`data` with `default_title` when its title is missing or blank
+  (before validation; shared by the debate and its history entry)."""
+  if not isinstance(data, dict):
+    return data
+  title = data.get('title')
+  if isinstance(title, str) and title.strip():
+    return data
+  created = data.get('created_at') or utc_now()
+  if isinstance(created, str):
+    created = datetime.fromisoformat(created)
+  if not isinstance(created, datetime) or created.tzinfo is None:
+    return data
+  return {**data, 'created_at': created, 'title': default_title(created)}
+
+
 class Debate(BaseModel):
   """A debate between at least two distinct parties.
 
@@ -166,14 +182,20 @@ class Debate(BaseModel):
   @model_validator(mode='before')
   @classmethod
   def _default_title(cls, data: Any) -> Any:
-    if not isinstance(data, dict) or data.get('title'):
-      return data
-    created = data.get('created_at') or utc_now()
-    if isinstance(created, str):
-      created = datetime.fromisoformat(created)
-    if not isinstance(created, datetime) or created.tzinfo is None:
-      return data
-    return {**data, 'created_at': created, 'title': default_title(created)}
+    return with_default_title(data)
+
+
+class CitedSource(BaseModel):
+  """The metadata a debate's citations snapshotted for one document when
+  they were written (migration 25): it outlives the document."""
+
+  model_config = ConfigDict(frozen=True)
+
+  document_id: str
+  source_title: str | None
+  effective_date: date | None
+  publication_date: date | None
+  document_version: str | None
 
 
 class HistorySort(StrEnum):
@@ -187,7 +209,8 @@ class HistoryQuery(BaseModel):
 
   `search` matches a substring of the title or the topic ignoring case;
   `party_ids` keeps debates where every listed party takes part;
-  `created_from` / `created_to` are inclusive UTC days. Debates without
+  `created_from` / `created_to` are inclusive days in the machine's
+  local time (like `default_title`). Debates without
   a duration (no round yet, or one still open) are listed last in both
   orders.
   """
@@ -220,7 +243,8 @@ class DebateSummary(BaseModel):
   every cost ledger row of the debate. `duration_seconds` is derived,
   never stored: from the first round's start to the latest round end;
   `None` before any round or while a round is open. `model` is the
-  stored config model (`None`: the server default).
+  stored config model (`None`: the server default). A blank stored
+  `title` reads as `default_title`, like `Debate`.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -237,6 +261,11 @@ class DebateSummary(BaseModel):
   total_cost_eur: Decimal
   duration_seconds: NonNegativeInt | None
   model: str | None
+
+  @model_validator(mode='before')
+  @classmethod
+  def _default_title(cls, data: Any) -> Any:
+    return with_default_title(data)
 
 
 class HistoryPage(BaseModel):
