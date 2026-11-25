@@ -101,7 +101,9 @@ parent context, so each unit goes to one bounded sequential writer
   (RED only at collection); backend 1461 passed. Risk: item 1 (delete,
   schema) → independent verifier: S1 PASS, no blockers (cascade,
   FK pragma, other rows byte-identical, migration 24 fresh and from 23).
-- [ ] **T2b** Verifier advisories: delete/start race (WS `runner.start`
+- [x] **T2b** (commit `93f38d3`; migration 25 citation snapshot
+  columns; runner delete marker; backend 1486 passed; Risk: items 1, 4
+  → verifier) Verifier advisories: delete/start race (WS `runner.start`
   outside the delete guard), `forget()` failure after commit returns
   500, stale migration comment, date filters in UTC vs local titles,
   listing does not default an empty title; add the verifier probes
@@ -123,8 +125,16 @@ parent context, so each unit goes to one bounded sequential writer
   Docs snippet pending in `odd/tasks/phase-6-pending-docs.md`. Risk: none.
 - [ ] **T5** Observability: trace events, diagnostic export, known
   limitations review (backend). S8. Route: delegated.
-- [ ] **T6** Application-level configuration (backend). S7. Route:
-  delegated.
+- [x] **T6** Application-level configuration (backend). S7. Route:
+  delegated (parallel with T5). Migration 26 `app_settings`; registry
+  of non-sensitive Settings/DebateConfig fields (bounds reused, secret
+  names refused); precedence env > override > default (parent
+  decision); application entries restart-only, debate defaults live;
+  `GET/PATCH /api/settings`, `DELETE /api/settings/{key}`;
+  `DebateConfigIn/Out` gain `memory_summary_enabled` (parent fixed the
+  output + two exact-dict tests). 27 tests RED → GREEN. Risk: none
+  (additive table and optional field; no existing data changed), no
+  verifier.
 - [ ] **T7** Web search core: port, fake provider, policy, URL/SSRF
   guard, sanitization, persistence, budget. S4, S6. Route: delegated.
 - [ ] **T8** Web search in spokespersons and fact-checker. S4, S5.
@@ -138,7 +148,12 @@ parent context, so each unit goes to one bounded sequential writer
   Route: delegated (research). Result: `odd/tasks/phase-6-search-
   providers.md` (recommend Perplexity Search API, runner-up Tavily).
   Real provider pending user authorization.
-- [ ] **T12** Reliability review. S9. Route: delegated.
+- [ ] **T12** Reliability review. S9. Route: delegated. Inputs: T2b
+  verifier (S1/S2 PASS) probes in scratchpad `test_probe_t2b.py` to add
+  as regression tests; notes: cancelled delete after commit skips the
+  orphan-checkpoint list; uncaught `DebateNotFoundError` from
+  `insert_pending` after a delete (pre-existing); known flaky
+  `test_moderator_rows_are_acked_announced_and_in_the_snapshot`.
 - [ ] **T13** E2E scenarios, docs, `.env.example` additions, close and
   final report. S11, S12, S13. Route: delegated.
 

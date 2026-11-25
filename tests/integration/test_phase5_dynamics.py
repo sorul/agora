@@ -378,6 +378,8 @@ def downgrade_to_v17(path: Path) -> None:
       'document_version',
     ):
       conn.execute(f'ALTER TABLE intervention_citations DROP COLUMN {column}')
+    # Migration 26 added the application setting overrides.
+    conn.execute('DROP TABLE app_settings')
     conn.execute(f'PRAGMA user_version = {PRE_PHASE5_VERSION}')
 
 

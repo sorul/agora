@@ -655,3 +655,38 @@ async def test_v25_snapshots_document_metadata_into_citations(
   ]
   assert user_version == (len(MIGRATIONS),)
   assert len(MIGRATIONS) >= CITATION_SNAPSHOT_MIGRATION
+
+
+APP_SETTINGS_MIGRATION = 26
+
+
+async def test_v26_adds_app_settings_to_a_v25_database(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(
+      MIGRATIONS[: APP_SETTINGS_MIGRATION - 1], start=1
+    ):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.executescript(
+      """
+      INSERT INTO debates (id, topic, config, status, created_at)
+        VALUES ('d', 'T', '{}', 'stopped', '2026-01-01T00:00:00+00:00');
+      """
+    )
+
+    await apply_migrations(conn)
+    columns = await _columns(conn, 'app_settings')
+    async with conn.execute('SELECT COUNT(*) FROM app_settings') as cursor:
+      settings_rows = await cursor.fetchone()
+    async with conn.execute('SELECT id FROM debates') as cursor:
+      debates = await cursor.fetchall()
+  finally:
+    await conn.close()
+
+  assert columns == {'key': 'TEXT', 'value': 'TEXT', 'updated_at': 'TEXT'}
+  assert settings_rows == (0,)
+  assert [tuple(r) for r in debates] == [('d',)]

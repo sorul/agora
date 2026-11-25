@@ -1399,6 +1399,7 @@ Phase 6:
 |---|--------|
 | 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their `created_at` in the machine's local time (see [Debate history](#debate-history)) |
 | 25 | `intervention_citations.source_title`, `effective_date`, `publication_date`, `document_version`: the cited document's metadata snapshotted when the citation is written; rows stored before take it from documents that still exist, the others stay `NULL` (see [Export](#export)) |
+| 26 | `app_settings (key PRIMARY KEY, value JSON, updated_at)`: only the moderator's explicit overrides of whitelisted settings (see [Application settings](#application-settings)) |
 
 ## Knowledge (local RAG)
 
@@ -1916,8 +1917,8 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/health` | `{"status":"ok"}` |
 | `GET` | `/api/parties` | Catalog parties in order, with `color` and their simulated spokesperson |
 | `GET` | `/api/models` | Offered models in order: `id`, `label`, `reasoning`, `min_words`, `max_words`, `default_words`, `price_in_eur_per_1k`, `price_out_eur_per_1k` (decimal strings, `null` when unknown), `default` |
-| `GET` | `/api/debates/defaults` | Default `DebateConfig`; `model` and `max_words_per_intervention` come from the default model's profile |
-| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, web search enabled, an unknown `config` key (such as the removed `grounding_mode`), or no indexed document |
+| `GET` | `/api/debates/defaults` | Default `DebateConfig`: the new-debate defaults of `/api/settings`; `model` and, unless overridden, `max_words_per_intervention` come from the default model's profile |
+| `POST` | `/api/debates` | `{question, party_ids, config?}` (omitted `config` fields take the new-debate defaults of `/api/settings`) -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, web search enabled, an unknown `config` key (such as the removed `grounding_mode`), or no indexed document |
 | `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
 | `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?`, `publication_date?`, `effective_date?`, `document_version?`, `source_title?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party or invalid metadata, `503` knowledge unavailable |
 | `PATCH` | `/api/documents/{id}/metadata` | JSON with any of the four metadata fields (`null` clears; unknown fields rejected) -> `200` document; `404` unknown; `422` invalid value (`loc ['body', field]`, Spanish message) |
@@ -1932,6 +1933,52 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns (its checkpoint best effort); `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification, interrupted or being launched (stop it first) |
 | `POST` | `/api/debates/{id}/duplicate` | `201` new `created` debate with the same question, parties and config; `404` unknown; `422` like `POST /api/debates` (for example no indexed document) |
 | `GET` | `/api/debates/{id}/export?format=markdown\|json` | Download (`Content-Disposition: attachment; filename="<title slug>.md\|.json"`) of an ended debate (see [Export](#export)); default `markdown`; `404` unknown; `409` not ended (`created`, running, pausing, paused, awaiting verification, interrupted, or a live run); `422` unknown format |
+| `GET` | `/api/settings` | `{application, debate_defaults}`: every whitelisted setting (see [Application settings](#application-settings)) |
+| `PATCH` | `/api/settings` | `{key: value, ...}`, all or none -> `200` like `GET`; `422` (`loc ['body', key]`, Spanish `msg`) for an unknown or non-whitelisted key (`unknown_setting`), an environment-locked key (`locked_by_env`) or an invalid value |
+| `DELETE` | `/api/settings/{key}` | Drop the stored override (back to the built-in default) -> `200` like `GET`; `404` unknown key; `409` set by the environment |
+
+### Application settings
+
+Phase 6 (`agora.settings_store`). The settings page overrides
+non-sensitive defaults without editing `.env`, through the same
+pydantic models: there is no second configuration system.
+
+- **Registry** (`settings_store.registry.REGISTRY`): a whitelist of
+  `Settings` fields (group `application`: default and role models,
+  coordinator, memory, repetition, parallel calls, retrieval, log level
+  and JSON console) and `DebateConfig` fields (group `debate_defaults`:
+  words, budget, fact-checking, recent memory, memory summaries,
+  parallel openings, pause after each intervention). Each entry has a
+  Spanish `label`/`description`, a `section`, and takes its type,
+  bounds and choices from the pydantic field itself (model ids from the
+  catalog). Credentials, paths, backends and secret-like keys (`key`,
+  `secret`, `token`, `password`, `credential`) are never registered.
+- **Precedence**, per entry (`source`): an explicit environment
+  variable or `.env` value wins (`env`, `locked_by_env`, read-only);
+  else the stored override (`override`, table `app_settings`, migration
+  26); else the built-in default (`default`). `.env` is never written.
+- **Application**: every `application` entry is read at startup
+  (`SettingsStore.load` builds the running `Settings` with the
+  overrides, validated as a whole, and logging is reconfigured if they
+  change it), so it is `requires_restart`; a change is stored and
+  reported as `pending_restart` until the next start. Stored overrides
+  that no longer validate are ignored at startup, never fatal.
+- **New-debate defaults** apply at once: `GET /api/debates/defaults`
+  and `POST /api/debates` use them for omitted fields. A words default
+  the chosen model does not allow falls back to that model's
+  `default_words`; a budget default is at most `AGORA_MAX_BUDGET_EUR`.
+- **Validation**: values go through the field's own constraints, plus
+  the cross-field checks of `Settings` and the default model's word
+  range; errors are Spanish (`Debe ser mayor o igual que 1.`).
+- **Entry** (`SettingEntryOut`): `key`, `group`, `section`, `label`,
+  `description`, `type` (`boolean`, `integer`, `number`, `decimal` as a
+  string, `choice`, `model`, `string`), `nullable`, `value`, `default`,
+  `source`, `locked_by_env`, `requires_restart`, `pending_restart`,
+  `minimum`/`maximum`/`exclusive_minimum`/`exclusive_maximum`,
+  `choices`.
+- **Extending** (e.g. web search provider settings): add the
+  constrained field to `Settings` and one `define(...)` entry to the
+  registry; secrets stay in `.env` only.
 
 ### Debate history
 

@@ -43,6 +43,7 @@ from agora.knowledge.models import (
 )
 from agora.observability.trace import TraceEvent
 from agora.personas.models import Participant
+from agora.settings_store.service import SettingEntry
 from agora.verification.models import (
   InterventionCorrection,
   RoundVerification,
@@ -109,6 +110,8 @@ class DebateConfigOut(_Out):
   memory_recent_interventions: int
   fact_check_enabled: bool = True
   model: str | None = None
+  # Additive (Phase 6): summaries of turns older than the recent window.
+  memory_summary_enabled: bool = True
   # Phase 5 (additive): round-1 openings stream at once.
   parallel_openings: bool = True
   # Additive: pause after every party intervention.
@@ -122,6 +125,7 @@ class DebateConfigOut(_Out):
       web_search_enabled=config.web_search_enabled,
       fact_check_enabled=config.fact_check_enabled,
       memory_recent_interventions=config.memory_recent_interventions,
+      memory_summary_enabled=config.memory_summary_enabled,
       model=config.model,
       parallel_openings=config.parallel_openings,
       pause_after_each_intervention=config.pause_after_each_intervention,
@@ -160,6 +164,7 @@ class DebateConfigIn(BaseModel):
   model: str | None = None
   parallel_openings: bool | None = None
   pause_after_each_intervention: bool | None = None
+  memory_summary_enabled: bool | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -1054,3 +1059,73 @@ class DebateDiagnosticsOut(_Out):
   decisions: list[CoordinatorDecisionOut]
   warnings: list[DiagnosticWarningOut]
   limit: int
+
+
+class SettingEntryOut(_Out):
+  """One overridable setting (`GET /api/settings`).
+
+  `source`: `env` (an explicit environment or `.env` value; read-only,
+  `locked_by_env`), `override` (stored from the UI) or `default`.
+  `value` is the configured value; for `requires_restart` entries
+  `pending_restart` says it differs from the one the running
+  application uses. `type`: `boolean`, `integer`, `number`, `decimal`
+  (a string), `choice`, `model` or `string`; `nullable` ones accept
+  `null` (use the documented fallback). Bounds are inclusive
+  (`minimum`/`maximum`) or exclusive (`exclusive_*`), `None` when
+  unbounded.
+  """
+
+  key: str
+  group: str
+  section: str
+  label: str
+  description: str
+  type: str
+  nullable: bool
+  value: Any
+  default: Any
+  source: str
+  locked_by_env: bool
+  requires_restart: bool
+  pending_restart: bool
+  minimum: Any = None
+  exclusive_minimum: Any = None
+  maximum: Any = None
+  exclusive_maximum: Any = None
+  choices: list[str] | None = None
+
+  @classmethod
+  def of(cls, entry: SettingEntry) -> 'SettingEntryOut':
+    definition = entry.definition
+    return cls(
+      key=definition.key,
+      group=definition.group.value,
+      section=definition.section,
+      label=definition.label,
+      description=definition.description,
+      type=entry.type,
+      nullable=entry.nullable,
+      value=entry.value,
+      default=entry.default,
+      source=entry.source.value,
+      locked_by_env=entry.locked_by_env,
+      requires_restart=definition.requires_restart,
+      pending_restart=entry.pending_restart,
+      choices=None if entry.choices is None else list(entry.choices),
+      **entry.bounds,
+    )
+
+
+class SettingsOut(_Out):
+  """Application settings and new-debate defaults, kept apart."""
+
+  application: list[SettingEntryOut]
+  debate_defaults: list[SettingEntryOut]
+
+  @classmethod
+  def of(cls, entries: Iterable[SettingEntry]) -> 'SettingsOut':
+    out = [SettingEntryOut.of(e) for e in entries]
+    return cls(
+      application=[e for e in out if e.group == 'application'],
+      debate_defaults=[e for e in out if e.group == 'debate_defaults'],
+    )

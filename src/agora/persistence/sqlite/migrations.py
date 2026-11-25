@@ -619,4 +619,15 @@ MIGRATIONS: tuple[str, ...] = (
     FROM documents d
     WHERE d.id = intervention_citations.document_id;
   """,
+  # 26: Phase 6 application settings. Only the moderator's explicit
+  # overrides of whitelisted, non-sensitive settings (`agora.settings_
+  # store`): key -> JSON value. Environment values and credentials are
+  # never stored here.
+  """
+  CREATE TABLE app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  """,
 )

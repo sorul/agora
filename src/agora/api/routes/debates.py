@@ -13,6 +13,7 @@ from agora.api.dependencies import (
   get_app_settings,
   get_database,
   get_runner,
+  get_settings_store,
   get_write_lock,
 )
 from agora.api.queries import (
@@ -50,12 +51,10 @@ from agora.persistence.sqlite.document_repository import (
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.errors import PartyNotFoundError
 from agora.personas.seed import active_party_ids
+from agora.settings_store.service import SettingsStore
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
 
-# New debates pause after each intervention so the moderator can read;
-# `DebateConfig` itself defaults to off for stored configs.
-NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION = True
 NO_INDEXED_DOCUMENTS = (
   'No hay documentos indexados: sube al menos un documento para crear un '
   'debate.'
@@ -95,26 +94,29 @@ def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
 async def debate_defaults(
   runner: Annotated[DebateRunner, Depends(get_runner)],
   settings: Annotated[Settings, Depends(get_app_settings)],
+  store: Annotated[SettingsStore, Depends(get_settings_store)],
 ) -> DebateDefaultsOut:
-  profile = default_profile(settings)
+  """The config a new debate gets for the fields it omits: the default
+  model and the new-debate defaults of `/api/settings`."""
   return DebateDefaultsOut.of(
     DebateConfig(
-      model=profile.id,
-      max_words_per_intervention=profile.default_words,
-      pause_after_each_intervention=NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION,
+      **store.new_debate_defaults(), model=default_profile(settings).id
     ),
     max_budget_cap_eur=runner.max_budget_eur,
   )
 
 
 def _model_overrides(
-  overrides: dict[str, Any], settings: Settings
+  overrides: dict[str, Any],
+  settings: Settings,
+  preferred_words: int | None = None,
 ) -> dict[str, Any]:
   """Resolve the debate's model and check the words against its range.
 
   The chosen (or default) model is stored explicitly, and omitted words
-  take its default. Done here, not in `DebateConfig`, so stored configs
-  outside a model's range keep loading.
+  take `preferred_words` (the stored new-debate default) when the model
+  allows it, else the model's default. Done here, not in `DebateConfig`,
+  so stored configs outside a model's range keep loading.
   """
   profile: ModelProfile | None
   if 'model' in overrides:
@@ -123,7 +125,10 @@ def _model_overrides(
       raise _unprocessable(['body', 'config', 'model'], UNAVAILABLE_MODEL)
   else:
     profile = default_profile(settings)
-  words = overrides.get('max_words_per_intervention', profile.default_words)
+  fallback = profile.default_words
+  if preferred_words is not None and profile.allows_words(preferred_words):
+    fallback = preferred_words
+  words = overrides.get('max_words_per_intervention', fallback)
   if not profile.allows_words(words):
     raise _unprocessable(
       ['body', 'config', 'max_words_per_intervention'],
@@ -146,13 +151,16 @@ async def create_debate(
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
   write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
   settings: Annotated[Settings, Depends(get_app_settings)],
+  store: Annotated[SettingsStore, Depends(get_settings_store)],
 ) -> DebateOut:
   """New debates only take catalog parties; stored debates with legacy
-  parties stay readable."""
+  parties stay readable. Omitted config fields take the new-debate
+  defaults of `/api/settings`."""
   return await _create(
     database,
     write_lock,
     settings,
+    store,
     question=body.question,
     party_ids=list(body.party_ids),
     overrides=body.config.overrides(),
@@ -163,6 +171,7 @@ async def _create(
   database: aiosqlite.Connection,
   write_lock: asyncio.Lock,
   settings: Settings,
+  store: SettingsStore,
   *,
   question: str,
   party_ids: list[str],
@@ -174,10 +183,12 @@ async def _create(
       ['body', 'config', 'web_search_enabled'],
       'La búsqueda web todavía no está disponible.',
     )
-  overrides = _model_overrides(overrides, settings)
-  overrides.setdefault(
-    'pause_after_each_intervention', NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION
+  overrides = _model_overrides(
+    overrides, settings, store.override('max_words_per_intervention')
   )
+  defaults = store.new_debate_defaults()
+  del defaults['max_words_per_intervention']
+  overrides = {**defaults, **overrides}
   try:
     config = DebateConfig(**overrides)
   except ValidationError as error:
@@ -322,6 +333,7 @@ async def duplicate_debate(
   database: Annotated[aiosqlite.Connection, Depends(get_database)],
   write_lock: Annotated[asyncio.Lock, Depends(get_write_lock)],
   settings: Annotated[Settings, Depends(get_app_settings)],
+  store: Annotated[SettingsStore, Depends(get_settings_store)],
 ) -> DebateOut:
   """A new `created` debate with the same question, parties and config
   (never its memory, interventions or verification results), validated
@@ -333,6 +345,7 @@ async def duplicate_debate(
     database,
     write_lock,
     settings,
+    store,
     question=source.topic,
     party_ids=list(source.party_ids),
     overrides=source.config.model_dump(exclude_none=True),

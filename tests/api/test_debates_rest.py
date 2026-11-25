@@ -35,6 +35,7 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'max_cost_eur': '1',
     'web_search_enabled': False,
     'memory_recent_interventions': 10,
+    'memory_summary_enabled': True,
     'fact_check_enabled': True,
     'model': 'fake/debate',
     'parallel_openings': True,
