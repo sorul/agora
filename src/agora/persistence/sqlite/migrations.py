@@ -599,6 +599,7 @@ MIGRATIONS: tuple[str, ...] = (
   """
   ALTER TABLE debates ADD COLUMN title TEXT NOT NULL DEFAULT '';
   UPDATE debates
-    SET title = 'Debate ' || strftime('%d/%m/%Y %H:%M', created_at);
+    SET title = 'Debate '
+      || strftime('%d/%m/%Y %H:%M', created_at, 'localtime');
   """,
 )

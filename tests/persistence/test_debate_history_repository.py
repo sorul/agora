@@ -1,7 +1,10 @@
+import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import aiosqlite
+import pytest
 
 from agora.debate.models import Debate, DebateStatus, default_title
 from agora.persistence.sqlite.database import apply_migrations, open_database
@@ -12,12 +15,22 @@ from tests.persistence.conftest import DEFAULT_PARTIES, seed_parties
 TITLE_MIGRATION = 24
 
 
-def test_default_title_is_the_utc_creation_date() -> None:
+@pytest.fixture(autouse=True)
+def madrid_time(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+  """Run under a fixed local zone: titles use the machine's local time."""
+  monkeypatch.setenv('TZ', 'Europe/Madrid')
+  time.tzset()
+  yield
+  monkeypatch.undo()
+  time.tzset()
+
+
+def test_default_title_is_the_local_creation_date() -> None:
   created = datetime(2026, 11, 25, 20, 15, 59, 999999, tzinfo=UTC)
 
-  assert default_title(created) == 'Debate 25/11/2026 20:15'
+  assert default_title(created) == 'Debate 25/11/2026 21:15'
   debate = Debate(id='d', topic='T', party_ids=('a', 'b'), created_at=created)
-  assert debate.title == 'Debate 25/11/2026 20:15'
+  assert debate.title == 'Debate 25/11/2026 21:15'
 
 
 async def test_title_migration_derives_titles_of_existing_rows(
@@ -42,7 +55,7 @@ async def test_title_migration_derives_titles_of_existing_rows(
   finally:
     await conn.close()
 
-  assert [tuple(r) for r in rows] == [('Debate 01/06/2026 09:05',)]
+  assert [tuple(r) for r in rows] == [('Debate 01/06/2026 11:05',)]
 
 
 async def test_new_debates_store_their_title(
@@ -58,7 +71,7 @@ async def test_new_debates_store_their_title(
   debate = await repository.get('d')
 
   assert debate is not None
-  assert debate.title == 'Debate 02/01/2026 03:04'
+  assert debate.title == 'Debate 02/01/2026 04:04'
 
 
 async def _owned_rows(conn: aiosqlite.Connection, debate_id: str) -> int:

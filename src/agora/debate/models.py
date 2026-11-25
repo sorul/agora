@@ -1,6 +1,6 @@
 """Debate domain models."""
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any
@@ -132,11 +132,14 @@ Title = Annotated[
 
 
 def default_title(created_at: datetime) -> str:
-  """`Debate DD/MM/YYYY HH:MM` of the creation time in UTC.
+  """`Debate DD/MM/YYYY HH:MM` of the creation time in local time.
+
+  Local time of the machine running Agora (a local, single-user app), so
+  the default name matches the moderator's clock.
 
   Migration 24 derives the same title for debates stored before.
   """
-  return f'Debate {created_at.astimezone(UTC):%d/%m/%Y %H:%M}'
+  return f'Debate {created_at.astimezone():%d/%m/%Y %H:%M}'
 
 
 class Debate(BaseModel):

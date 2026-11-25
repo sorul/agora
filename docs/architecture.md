@@ -1397,7 +1397,7 @@ Phase 6:
 
 | # | Change |
 |---|--------|
-| 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their UTC `created_at` (see [Debate history](#debate-history)) |
+| 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their `created_at` in the machine's local time (see [Debate history](#debate-history)) |
 
 ## Knowledge (local RAG)
 
@@ -1934,7 +1934,7 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 ### Debate history
 
 Phase 6. Every debate has a `title` (migration 24), returned by every
-REST debate (`DebateOut.title`): `Debate DD/MM/YYYY HH:MM` of its UTC
+REST debate (`DebateOut.title`): `Debate DD/MM/YYYY HH:MM` of its local
 creation time by default (`debate.models.default_title`), renamed with
 `PATCH`. `GET /api/debates` (`SqliteDebateRepository.list_history`)
 only reads: it and `GET /api/debates/{id}` never start or resume a

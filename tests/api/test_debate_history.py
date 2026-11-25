@@ -99,7 +99,7 @@ def test_debates_carry_a_default_title_from_their_creation_date(
   debate = body['debate']
 
   created = datetime.fromisoformat(debate['created_at'])
-  assert debate['title'] == f'Debate {created:%d/%m/%Y %H:%M}'
+  assert debate['title'] == f'Debate {created.astimezone():%d/%m/%Y %H:%M}'
   assert re.fullmatch(r'Debate \d\d/\d\d/\d{4} \d\d:\d\d', debate['title'])
   # Everything else of the detail keeps its shape.
   assert debate['status'] == 'created'
@@ -394,7 +394,7 @@ def test_duplicate_copies_the_configuration_only(client: TestClient) -> None:
   assert copy['party_ids'] == original['party_ids']
   assert copy['config'] == original['config']
   created = datetime.fromisoformat(copy['created_at'])
-  assert copy['title'] == f'Debate {created:%d/%m/%Y %H:%M}'
+  assert copy['title'] == f'Debate {created.astimezone():%d/%m/%Y %H:%M}'
   detail = client.get(f'/api/debates/{copy["id"]}').json()
   assert detail['interventions'] == []
   assert detail['rounds'] == []
