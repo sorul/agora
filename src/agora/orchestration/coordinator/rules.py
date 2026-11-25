@@ -1,8 +1,7 @@
 """Ordered selection rules. Each returns a decision or defers with `None`.
 
-All rules honour the per-agent cap (ineligible participants are never
-chosen) and avoid consecutive turns whenever an alternative exists, except
-an explicit moderator directive.
+All rules only choose eligible participants and avoid consecutive turns
+whenever an alternative exists, except an explicit moderator directive.
 """
 
 from typing import Protocol
@@ -21,7 +20,7 @@ class Rule(Protocol):
 
 
 class ModeratorPriorityRule:
-  """The moderator's target speaks next, if still under the cap."""
+  """The moderator's target speaks next, if eligible."""
 
   name = 'moderator_priority'
 

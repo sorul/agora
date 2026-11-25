@@ -28,6 +28,7 @@ from tests.orchestration.test_persistent_feedback import (
   ScriptedLLM,
   rectify,
 )
+from tests.orchestration.test_runner import run_until
 
 env = feedback.env
 
@@ -196,11 +197,11 @@ async def test_a_failure_before_the_turn_is_stored_writes_nothing(
   fault = SqlFault(INSERT_INTERVENTION)
   fault.when = correcting
   faults.append(fault)
-  await env.create(rounds=2)
+  await env.create()
   runner = env.runner(rectifying_llm(), env.provider)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   assert fault.hit.is_set()
   assert await status(env) is DebateStatus.FAILED
@@ -212,11 +213,11 @@ async def test_a_failure_between_the_turn_and_its_corrections_writes_nothing(
 ) -> None:
   fault = SqlFault(INSERT_CORRECTION)
   faults.append(fault)
-  await env.create(rounds=2)
+  await env.create()
   runner = env.runner(rectifying_llm(), env.provider)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   assert fault.hit.is_set()
   assert await status(env) is DebateStatus.FAILED
@@ -227,7 +228,7 @@ async def test_a_failure_between_the_turn_and_its_corrections_writes_nothing(
 async def test_a_failure_after_the_commit_keeps_turn_and_corrections(
   env: Env,
 ) -> None:
-  await env.create(rounds=2)
+  await env.create()
   runner = env.runner(rectifying_llm(), env.provider)
   publish = env.bus.publish
   failed: list[str] = []
@@ -243,7 +244,7 @@ async def test_a_failure_after_the_commit_keeps_turn_and_corrections(
   env.bus.publish = failing  # type: ignore[method-assign]
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   assert failed
   assert await status(env) is DebateStatus.FAILED
@@ -267,9 +268,9 @@ async def test_a_failure_after_the_commit_keeps_turn_and_corrections(
 
 
 async def test_corrections_are_announced_after_the_turn(env: Env) -> None:
-  await env.create(rounds=2)
+  await env.create()
 
-  await env.run(rectifying_llm(), env.provider)
+  await env.run(rectifying_llm(), env.provider, rounds=2)
 
   await assert_corrected_once(env)
   order = [
@@ -299,7 +300,7 @@ async def test_a_cancel_inside_the_transaction_keeps_nothing(
 ) -> None:
   fault = SqlFault(INSERT_CORRECTION, hang=True)
   faults.append(fault)
-  await env.create(rounds=2)
+  await env.create()
   runner = env.runner(rectifying_llm(), env.provider)
 
   await runner.start('d1')
@@ -317,7 +318,7 @@ async def test_a_cancel_inside_the_transaction_keeps_nothing(
 async def test_a_cancel_while_committing_announces_the_stored_turn(
   env: Env, held_commit: HeldCommit
 ) -> None:
-  await env.create(rounds=2)
+  await env.create()
   runner = env.runner(rectifying_llm(), env.provider)
 
   await runner.start('d1')
@@ -354,7 +355,7 @@ async def test_a_crash_inside_the_transaction_recovers_consistently(
 ) -> None:
   fault = SqlFault(INSERT_CORRECTION, hang=True)
   faults.append(fault)
-  await env.create(rounds=2)
+  await env.create()
   runner = env.runner(rectifying_llm(), env.provider)
 
   await runner.start('d1')
@@ -381,9 +382,9 @@ async def test_a_crash_inside_the_transaction_recovers_consistently(
 
   again = env.runner(rectifying_llm(), env.provider)
   await again.resume('d1')
-  await again.wait('d1')
+  await run_until(env, again, rounds=2)
 
-  assert await status(env) is DebateStatus.FINISHED
+  assert await status(env) is DebateStatus.STOPPED
   await assert_corrected_once(env)
 
 

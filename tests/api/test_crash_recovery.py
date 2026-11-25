@@ -29,7 +29,7 @@ async def leave_a_crashed_debate(settings: Settings) -> None:
         id='crashed',
         topic='Tema',
         party_ids=tuple(PARTY_IDS[:2]),
-        config=DebateConfig(rounds=1, max_words_per_intervention=20),
+        config=DebateConfig(max_words_per_intervention=20),
       )
     )
     await debates.update_status('crashed', DebateStatus.RUNNING)

@@ -31,7 +31,7 @@ from tests.orchestration import test_runner
 from tests.orchestration.test_directed_questions import paused_at
 from tests.orchestration.test_moderation import prompt, started, stored, turns
 from tests.orchestration.test_pause_resume import start_and_pause_mid_stream
-from tests.orchestration.test_runner import PARTY_IDS, Env
+from tests.orchestration.test_runner import PARTY_IDS, Env, run_until
 
 env = test_runner.env
 
@@ -77,8 +77,6 @@ async def test_a_direct_challenge_is_stored_and_answered_next(
 ) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=4,
     party_ids=(A, B, C),
   )
   prompts: list[str] = []
@@ -90,7 +88,7 @@ async def test_a_direct_challenge_is_stored_and_answered_next(
 
   runner = env.runner(scripted(script, prompts))
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   rows = turns(await stored(env))
   assert [r.speaker_id for r in rows[:2]] == [A, C]
@@ -131,8 +129,6 @@ async def test_a_direct_challenge_is_stored_and_answered_next(
 async def test_a_challenge_links_the_targets_latest_turn(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=3,
     party_ids=(A, B, C),
   )
 
@@ -143,7 +139,7 @@ async def test_a_challenge_links_the_targets_latest_turn(env: Env) -> None:
 
   runner = env.runner(scripted(script))
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   rows = turns(await stored(env))
   [row] = await challenges(env)
@@ -151,28 +147,22 @@ async def test_a_challenge_links_the_targets_latest_turn(env: Env) -> None:
   assert row.target_intervention_id == next(
     r.id for r in rows if r.speaker_id == B
   )
-  # The round was full: still pending at the end, then expired with
-  # the debate.
-  assert row.status is ChallengeStatus.EXPIRED
-  assert (row.reason, row.resolved_round) == ('debate_finished', 1)
-  # Announced after the final status, in the status change's commit.
-  final, last = env.bus.events[-2:]
-  assert (final.type, final.payload['status']) == ('debate.status', 'finished')
-  [expired] = events(env, 'challenge.resolved')
-  assert (expired['id'], expired['status']) == (row.id, 'expired')
-  assert expired['reason'] == 'debate_finished'
-  assert last.type == 'challenge.resolved'
+  # No turn limit: the challenged party answers within the round.
+  assert row.status is ChallengeStatus.ANSWERED
+  assert row.resolved_round == 1
+  [resolved] = events(env, 'challenge.resolved')
+  assert (resolved['id'], resolved['status']) == (row.id, 'answered')
 
 
 async def test_invalid_targets_are_ignored_and_traced(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2, party_ids=(A, B))
+  await env.create(party_ids=(A, B))
 
   def script(acronym: str, call: int) -> str:
     return f'Hablo yo, @{acronym}, y no @ZZZ.'
 
   runner = env.runner(scripted(script))
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert await challenges(env) == []
   trace = await SqliteTraceRepository(env.conn).list_for_debate('d1')
@@ -187,8 +177,6 @@ async def test_invalid_targets_are_ignored_and_traced(env: Env) -> None:
 async def test_a_reply_request_gives_the_floor_once(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=9,
     party_ids=(A, B, C),
   )
 
@@ -201,7 +189,7 @@ async def test_a_reply_request_gives_the_floor_once(env: Env) -> None:
 
   runner = env.runner(scripted(script))
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   reasons = [(p['party_id'], p['reason']) for p in started(env)]
   assert reasons.count((B, 'reply_request')) == 1
@@ -216,8 +204,6 @@ async def test_a_reply_request_gives_the_floor_once(env: Env) -> None:
 async def test_a_circular_exchange_is_capped(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=9,
     party_ids=(A, B, C),
   )
   other = {ACRONYMS[A]: B, ACRONYMS[B]: A}
@@ -229,7 +215,7 @@ async def test_a_circular_exchange_is_capped(env: Env) -> None:
 
   runner = env.runner(scripted(script))
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   sequence = [(p['party_id'], p['reason']) for p in started(env)]
   streak = longest = 0
@@ -244,8 +230,6 @@ async def test_a_circular_exchange_is_capped(env: Env) -> None:
 async def test_a_pending_challenge_survives_a_pause(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=4,
     party_ids=(A, B, C),
   )
 
@@ -260,7 +244,7 @@ async def test_a_pending_challenge_survives_a_pause(env: Env) -> None:
   assert pending.status is ChallengeStatus.PENDING
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   rows = turns(await stored(env))
   assert [r.speaker_id for r in rows[:2]] == [A, C]
@@ -290,12 +274,12 @@ async def test_a_restarted_run_rebuilds_challenges_from_storage(
 ) -> None:
   # Two parties, round 2 paused after A spoke (a run that crashed or was
   # paused): the challenge A made there lives only in the table.
-  await paused_at(env, (A,), rounds=2, number=2)
+  await paused_at(env, (A,), number=2)
   seeded = await seed_challenge(env, A, B, 2, 'seed3')
   runner = env.runner(scripted(lambda acronym, call: 'Respondo [hipotético].'))
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   first = started(env)[0]
   assert (first['party_id'], first['reason']) == (B, 'pending_reply')
@@ -304,15 +288,13 @@ async def test_a_restarted_run_rebuilds_challenges_from_storage(
 
 
 async def test_unanswered_challenges_expire(env: Env) -> None:
-  await paused_at(
-    env, (A, B), rounds=3, number=2, round_status=RoundStatus.COMPLETED
-  )
+  await paused_at(env, (A, B), number=2, round_status=RoundStatus.COMPLETED)
   old = await seed_challenge(env, A, B, 1, 'seed1')
   recent = await seed_challenge(env, B, A, 2, 'seed4')
   runner = env.runner(scripted(lambda acronym, call: 'Sigo [hipotético].'))
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   rows = {c.id: c for c in await challenges(env)}
   assert rows[old.id].status is ChallengeStatus.EXPIRED
@@ -323,7 +305,7 @@ async def test_unanswered_challenges_expire(env: Env) -> None:
 
 
 async def test_a_topic_change_drops_pending_challenges(env: Env) -> None:
-  await paused_at(env, (A,), rounds=1, number=1)
+  await paused_at(env, (A,), number=1)
   seeded = await seed_challenge(env, A, B, 1, 'seed1')
   runner = env.runner(scripted(lambda acronym, call: 'Sigo [hipotético].'))
 
@@ -344,7 +326,7 @@ async def test_a_topic_change_drops_pending_challenges(env: Env) -> None:
 async def test_the_fact_checker_model_is_resolved_by_role(
   env: Env, monkeypatch: Any
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2, party_ids=(A, B))
+  await env.create(party_ids=(A, B))
   calls: list[tuple[str, str]] = []
 
   def spy(role: Any, debate_model: str, settings: Any) -> Any:
@@ -354,6 +336,6 @@ async def test_the_fact_checker_model_is_resolved_by_role(
   monkeypatch.setattr(runner_module, 'resolve_role_model', spy)
   runner = env.runner(scripted(lambda acronym, call: 'Hola [hipotético].'))
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert ('fact_check', env.settings.default_model) in calls

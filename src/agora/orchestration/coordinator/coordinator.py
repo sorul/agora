@@ -47,8 +47,8 @@ class Explanation:
   """A decision with how it was reached: `rule` is the name of the rule
   that chose the speaker (`None` when a guard ended the round before the
   rules ran), `deferred` the rules that ran before it and deferred (all
-  of them for `no_rule_matched`) and `eligible` the participants under
-  their per-round cap."""
+  of them for `no_rule_matched`) and `eligible` the participants who may
+  speak."""
 
   decision: Decision
   rule: str | None
@@ -68,20 +68,17 @@ def explain(
 ) -> Explanation:
   """Pick the next speaker or end the round.
 
-  The round ends when it reached `max_interventions_per_round`, when every
-  participant has spoken and no reply is pending (or directed), or when
-  nobody is eligible. With challenge tracking, a reply is pending while a
-  challenge can still be answered or a reply request honored. Every
-  chosen turn adds one intervention, so a round always ends within
-  `max_interventions_per_round` decisions.
+  The round ends when every participant has spoken and no reply is
+  pending (or directed), or when nobody is eligible. With challenge
+  tracking, a reply is pending while a challenge can still be answered or
+  a reply request honored. There is no turn limit: a round that keeps
+  owing replies goes on until the moderator ends it (`end_round`).
   """
   eligible = state.eligible()
 
   def ended(reason: EndReason, deferred: tuple[str, ...] = ()) -> Explanation:
     return Explanation(EndRound(reason=reason), None, deferred, eligible)
 
-  if len(state.interventions) >= state.max_interventions_per_round:
-    return ended('max_interventions')
   if not eligible:
     return ended('no_eligible_speaker')
   everyone_spoke = all(state.count(p) > 0 for p in state.party_ids)

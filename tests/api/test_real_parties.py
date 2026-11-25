@@ -91,7 +91,7 @@ def test_real_debate_runs_with_the_fake_llm(client: TestClient) -> None:
     ws.send_json({'type': 'start'})
     messages = read_until(ws, is_final_status)
 
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
   speakers = {
     i['speaker_id']
     for i in client.get(f'/api/debates/{debate_id}').json()['interventions']
@@ -138,7 +138,7 @@ async def store_a_legacy_debate(settings: Settings) -> None:
         id='legacy',
         topic='¿Transporte?',
         party_ids=('pfn', 'psoe'),
-        config=DebateConfig(rounds=1, max_words_per_intervention=20),
+        config=DebateConfig(max_words_per_intervention=20),
       )
     )
   finally:

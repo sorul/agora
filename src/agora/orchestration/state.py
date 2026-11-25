@@ -24,7 +24,6 @@ class DebateGraphState(TypedDict):
   coordinator: dict[str, Any] | None
   decision: dict[str, Any] | None
   next_sequence: int
-  done: bool
   start_round: int
   resume_round: bool
 
@@ -41,7 +40,6 @@ def initial_state(
     'coordinator': None,
     'decision': None,
     'next_sequence': next_sequence,
-    'done': False,
     'start_round': start_round,
     'resume_round': resume_round,
   }

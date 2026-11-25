@@ -8,7 +8,7 @@ from agora.debate.models import DebateStatus
 from agora.llm.fake import FakeLLM
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import Env
+from tests.orchestration.test_runner import Env, run_until
 
 env = test_runner.env
 
@@ -16,12 +16,12 @@ WORDS = 'Una respuesta breve que el proveedor cortó'
 
 
 async def run(env: Env, finish_reason: str) -> None:
-  await env.create(rounds=1, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   runner = env.runner(
     FakeLLM(responder=lambda _: WORDS, finish_reason=finish_reason)
   )
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
 
 async def test_length_cut_turns_are_logged(
@@ -30,7 +30,7 @@ async def test_length_cut_turns_are_logged(
   with caplog.at_level(logging.WARNING, logger='agora.orchestration.graph'):
     await run(env, 'length')
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
   )

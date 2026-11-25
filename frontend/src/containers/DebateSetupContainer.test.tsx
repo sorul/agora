@@ -76,12 +76,11 @@ describe('DebateSetupContainer', () => {
 
     expect(screen.getByLabelText(/Bruno Beta/)).toBeDefined()
     expect(screen.getByText('@PGA')).toBeDefined()
-    expect(screen.getByLabelText<HTMLInputElement>('Rondas').value).toBe('3')
+    // The moderator ends rounds: no round or turn limits to set.
+    expect(screen.queryByLabelText('Rondas')).toBeNull()
     expect(
-      screen.getByLabelText<HTMLInputElement>(
-        'Máximo de intervenciones por ronda',
-      ).value,
-    ).toBe('10')
+      screen.queryByLabelText('Máximo de intervenciones por ronda'),
+    ).toBeNull()
     expect(
       screen.getByLabelText<HTMLInputElement>(
         'Máximo de palabras por intervención',
@@ -118,9 +117,6 @@ describe('DebateSetupContainer', () => {
     fillQuestion('  ¿Transporte público gratuito?  ')
     fireEvent.click(screen.getByLabelText(/Ana Alfa/))
     fireEvent.click(screen.getByLabelText(/Gema Gamma/))
-    fireEvent.change(screen.getByLabelText('Rondas'), {
-      target: { value: '2' },
-    })
     fireEvent.change(screen.getByLabelText('Presupuesto máximo (€)'), {
       target: { value: '0,5' },
     })
@@ -134,8 +130,6 @@ describe('DebateSetupContainer', () => {
       question: '¿Transporte público gratuito?',
       party_ids: ['p-alfa', 'p-gamma'],
       config: {
-        rounds: 2,
-        max_interventions_per_round: 10,
         max_words_per_intervention: 300,
         max_cost_eur: '0.5',
         grounding_mode: 'simulation',

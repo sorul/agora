@@ -32,6 +32,7 @@ interface ModeratorControlsProps {
   lastCommand: CommandOutcome | null
   onPause: () => void
   onResume: () => void
+  onEndRound: () => void
   onStop: () => void
   onMessage: (payload: ModeratorMessagePayload) => string | null
   onChangeTopic: (topic: string) => string | null
@@ -96,6 +97,7 @@ export function ModeratorControls({
   lastCommand,
   onPause,
   onResume,
+  onEndRound,
   onStop,
   onMessage,
   onChangeTopic,
@@ -112,6 +114,7 @@ export function ModeratorControls({
         autoPaused={autoPaused}
         onPause={onPause}
         onResume={onResume}
+        onEndRound={onEndRound}
         onStop={onStop}
       />
       <p className="command-feedback" role="status">
@@ -152,6 +155,7 @@ function Lifecycle({
   autoPaused,
   onPause,
   onResume,
+  onEndRound,
   onStop,
 }: {
   availability: ModeratorAvailability
@@ -159,6 +163,7 @@ function Lifecycle({
   autoPaused: boolean
   onPause: () => void
   onResume: () => void
+  onEndRound: () => void
   onStop: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
@@ -210,6 +215,13 @@ function Lifecycle({
         onClick={onResume}
       >
         Reanudar
+      </button>
+      <button
+        type="button"
+        disabled={!availability.endRound || busy}
+        onClick={onEndRound}
+      >
+        Terminar ronda
       </button>
       <button
         type="button"

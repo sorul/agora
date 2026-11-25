@@ -83,14 +83,12 @@ def measure(requests: list[LLMRequest]) -> dict[str, tuple[int, int, int]]:
 
 async def test_prompt_sizes_never_exceed_the_baseline(env: Env) -> None:
   await env.create(
-    rounds=3,
-    max_interventions_per_round=4,
     memory_recent_interventions=2,
     parallel_openings=False,
   )
   llm = grounded_llm()
 
-  transcript = await env.run(llm, env.provider)
+  transcript = await env.run(llm, env.provider, rounds=3)
 
   measured = measure(llm.requests)
   acronyms = {p.party.id: p.party.acronym for p in PERSONAS}

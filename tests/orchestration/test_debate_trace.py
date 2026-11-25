@@ -9,7 +9,13 @@ from agora.observability import TraceEvent, current_log_context
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
-from tests.orchestration.test_runner import Env, FailingLLM, env, fake_llm
+from tests.orchestration.test_runner import (
+  Env,
+  FailingLLM,
+  env,
+  fake_llm,
+  run_until,
+)
 
 __all__ = ['env']
 
@@ -27,14 +33,12 @@ def runner_with(env: Env, inner: object, **kwargs: object) -> DebateRunner:
 async def test_speaker_selection_is_traced_in_order(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=4,
     max_words_per_intervention=30,
   )
   runner = env.runner(fake_llm())
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   trace = await SqliteTraceRepository(env.conn).list_for_debate('d1')
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
@@ -51,13 +55,11 @@ async def test_budget_pause_is_traced(env: Env) -> None:
   env.settings = env.settings.model_copy(
     update={'fake_price_usd_per_1k_tokens': Decimal('1')}
   )
-  await env.create(
-    rounds=3, max_cost_eur=Decimal('1.0'), max_words_per_intervention=30
-  )
+  await env.create(max_cost_eur=Decimal('1.0'), max_words_per_intervention=30)
   runner = env.runner(fake_llm())
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   trace = await SqliteTraceRepository(env.conn).list_for_debate('d1')
   assert trace[-1].kind == 'budget_paused'
@@ -89,7 +91,7 @@ async def test_llm_failure_is_traced_and_logged_with_debate_id(
   agora_logger.setLevel(logging.INFO)
   try:
     await runner.start('d1')
-    await runner.wait('d1')
+    await run_until(env, runner, rounds=3)
   finally:
     agora_logger.removeHandler(capture)
     agora_logger.setLevel(level)
@@ -117,9 +119,7 @@ class BrokenStore:
 
 
 async def test_trace_failures_never_stop_a_debate(env: Env) -> None:
-  await env.create(
-    rounds=2, max_interventions_per_round=4, max_words_per_intervention=30
-  )
+  await env.create(max_words_per_intervention=30)
   store = BrokenStore()
 
   async def open_trace() -> BrokenStore:
@@ -128,15 +128,15 @@ async def test_trace_failures_never_stop_a_debate(env: Env) -> None:
   runner = runner_with(env, fake_llm(), open_trace=open_trace)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   debate = await env.debate()
-  assert debate.status is DebateStatus.FINISHED
+  assert debate.status is DebateStatus.STOPPED
   assert store.attempts > 0
 
 
 async def test_unopenable_trace_store_never_stops_a_debate(env: Env) -> None:
-  await env.create(rounds=1, max_words_per_intervention=30)
+  await env.create(max_words_per_intervention=30)
 
   async def open_trace() -> BrokenStore:
     raise sqlite3.OperationalError('unable to open database file')
@@ -144,6 +144,6 @@ async def test_unopenable_trace_store_never_stops_a_debate(env: Env) -> None:
   runner = runner_with(env, fake_llm(), open_trace=open_trace)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED

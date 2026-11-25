@@ -6,7 +6,7 @@ export type DebateStatus =
   | 'running'
   // A moderator pause is cancelling the active generation.
   | 'pausing'
-  // Reasons: `moderator_pause`, `auto_pause`, `budget_exhausted`, `pricing_unavailable`.
+  // Reasons: `moderator_pause`, `auto_pause`, `moderator_ended`, `budget_exhausted`, `pricing_unavailable`.
   | 'paused'
   | 'stopped'
   | 'finished'
@@ -80,8 +80,6 @@ export interface Party {
 }
 
 export interface DebateConfig {
-  rounds: number
-  max_interventions_per_round: number
   max_words_per_intervention: number
   max_cost_eur: string
   web_search_enabled: boolean
@@ -121,8 +119,6 @@ export interface DebateDefaults extends DebateConfig {
 }
 
 export interface DebateConfigInput {
-  rounds?: number
-  max_interventions_per_round?: number
   max_words_per_intervention?: number
   max_cost_eur?: string
   grounding_mode?: GroundingMode

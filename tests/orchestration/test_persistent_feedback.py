@@ -32,6 +32,7 @@ from agora.verification.models import (
 from tests.orchestration import test_documentary_debate as documentary
 from tests.orchestration.test_documentary_debate import PROGRAM_A, Env
 from tests.orchestration.test_round_fact_check import speaker_requests
+from tests.orchestration.test_runner import run_until
 
 env = documentary.env
 
@@ -194,10 +195,10 @@ def prompts_of(llm: FakeLLM, round_number: int, speaker: str) -> list[str]:
 async def test_an_uncorrected_contradiction_stays_in_later_prompts(
   env: Env,
 ) -> None:
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1})
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=3)
 
   for item in await contradicted(env, 1):
     speaker = item.claim.speaker_id
@@ -213,10 +214,10 @@ async def test_an_uncorrected_contradiction_stays_in_later_prompts(
 async def test_a_structured_rectification_resolves_the_claim(
   env: Env,
 ) -> None:
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=rectify)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=3)
 
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
@@ -285,10 +286,10 @@ async def test_an_acknowledgement_keeps_the_claim_visible(env: Env) -> None:
     refs = [f'v-{r[2:].upper()}' for r in _OWN_LINE.findall(prompt)]
     return f'Tomo nota de ese reparo.{block(refs, "reconoce")}' if refs else ''
 
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=acknowledge)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=3)
 
   for item in await contradicted(env, 1):
     assert item.resolution is ClaimResolution.ACKNOWLEDGED
@@ -308,10 +309,10 @@ async def test_every_recorded_correction_is_announced(env: Env) -> None:
     refs = _OWN_LINE.findall(prompt)
     return f'Tomo nota de ese reparo.{block(refs, "reconoce")}' if refs else ''
 
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=acknowledge)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=3)
 
   rows = await repo(env).list_corrections('d1')
   recorded = env.bus.of_type('correction.recorded')
@@ -353,10 +354,10 @@ async def test_entries_for_others_or_unknown_claims_are_ignored(
     refs = [*_OTHER_LINE.findall(prompt), 'V-000000']
     return f'{RECTIFICATION}{block(refs)}'
 
-  await env.create(rounds=2)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=hijack)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=2)
 
   assert any(
     _OTHER_LINE.search(p)
@@ -375,12 +376,12 @@ async def test_insufficient_evidence_is_never_a_resolvable_contradiction(
     refs = _INSUFFICIENT_LINE.findall(prompt)
     return f'{RECTIFICATION}{block(refs)}' if refs else ''
 
-  await env.create(rounds=2)
+  await env.create()
   llm = ScriptedLLM(
     contradict=set(), insufficient=frozenset({1}), mark=rectify_all
   )
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=2)
 
   claims = await repo(env).list_claims('d1', round_number=1)
   insufficient = [
@@ -407,10 +408,10 @@ async def test_a_legacy_inline_marker_resolves_nothing(env: Env) -> None:
       f'[RECTIFICO {ref}] Rectifico mi afirmación anterior.' for ref in refs
     )
 
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=legacy)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=3)
 
   assert env.bus.of_type('claim.resolved') == []
   detail = await load_debate_detail(env.conn, 'd1')
@@ -429,12 +430,12 @@ async def test_a_legacy_inline_marker_resolves_nothing(env: Env) -> None:
 
 
 async def test_feedback_survives_a_restart_through_a_retry(env: Env) -> None:
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1})
   llm.failing = {2}
   first = env.runner(llm, env.provider)
   await first.start('d1')
-  await first.wait('d1')
+  await run_until(env, first, rounds=3)
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
   assert debate.status is DebateStatus.AWAITING_VERIFICATION
@@ -443,11 +444,11 @@ async def test_feedback_survives_a_restart_through_a_retry(env: Env) -> None:
   fresh = ScriptedLLM(contradict={1})
   second = env.runner(fresh, env.provider)
   await second.retry_verification('d1')
-  await second.wait('d1')
+  await run_until(env, second, rounds=3)
 
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
-  assert debate.status is DebateStatus.FINISHED
+  assert debate.status is DebateStatus.STOPPED
   for item in await contradicted(env, 1):
     prompts = prompts_of(fresh, 3, item.claim.speaker_id)
     assert prompts
@@ -472,10 +473,10 @@ async def test_an_invalid_block_resolves_nothing_and_keeps_the_text(
       return ''
     return f'{RECTIFICATION}\n{SENTINEL}{tail.replace("REF", refs[0])}'
 
-  await env.create(rounds=2)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=broken)
 
-  interventions = await env.run(llm, env.provider)
+  interventions = await env.run(llm, env.provider, rounds=2)
 
   assert env.bus.of_type('claim.resolved') == []
   assert await repo(env).list_corrections('d1') == []
@@ -492,10 +493,10 @@ async def test_duplicate_entries_resolve_a_claim_once(env: Env) -> None:
     refs = _OWN_LINE.findall(prompt)
     return f'{RECTIFICATION}{block(refs * 2)}' if refs else ''
 
-  await env.create(rounds=2)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=twice)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=2)
 
   resolved = await contradicted(env, 1)
   assert all(c.resolution is ClaimResolution.CORRECTED for c in resolved)
@@ -515,10 +516,10 @@ async def test_the_block_is_read_after_the_visible_word_limit(
     refs = _OWN_LINE.findall(prompt)
     return f'{long_text}{block(refs)}' if refs else ''
 
-  await env.create(rounds=2, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   llm = ScriptedLLM(contradict={1}, mark=verbose)
 
-  interventions = await env.run(llm, env.provider)
+  interventions = await env.run(llm, env.provider, rounds=2)
 
   resolved = await contradicted(env, 1)
   assert all(c.resolution is ClaimResolution.CORRECTED for c in resolved)
@@ -531,12 +532,12 @@ async def test_the_block_is_read_after_the_visible_word_limit(
 
 
 async def test_corrections_survive_a_restart_through_a_retry(env: Env) -> None:
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=rectify)
   llm.failing = {2}
   first = env.runner(llm, env.provider)
   await first.start('d1')
-  await first.wait('d1')
+  await run_until(env, first, rounds=3)
   debate = await SqliteDebateRepository(env.conn).get('d1')
   assert debate is not None
   assert debate.status is DebateStatus.AWAITING_VERIFICATION
@@ -547,7 +548,7 @@ async def test_corrections_survive_a_restart_through_a_retry(env: Env) -> None:
   fresh = ScriptedLLM(contradict={1})
   second = env.runner(fresh, env.provider)
   await second.retry_verification('d1')
-  await second.wait('d1')
+  await run_until(env, second, rounds=3)
 
   assert await repo(env).list_corrections('d1') == rows_before
   for item in await contradicted(env, 1):
@@ -567,10 +568,10 @@ def max_tokens_of(llm: FakeLLM, round_number: int) -> dict[str, list[int]]:
 async def test_the_token_allowance_covers_only_correctable_claims(
   env: Env,
 ) -> None:
-  await env.create(rounds=3)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=rectify)
 
-  await env.run(llm, env.provider)
+  await env.run(llm, env.provider, rounds=3)
 
   resolved = await contradicted(env, 1)
   assert all(c.resolution is ClaimResolution.CORRECTED for c in resolved)
@@ -598,10 +599,10 @@ async def test_an_overflowing_block_ends_the_turn_without_corrections(
     # Valid JSON padded past the block size limit.
     return f'{RECTIFICATION}{block(refs)}' + ' ' * 3000 + '\n'
 
-  await env.create(rounds=2)
+  await env.create()
   llm = ScriptedLLM(contradict={1}, mark=overflowing)
 
-  interventions = await env.run(llm, env.provider)
+  interventions = await env.run(llm, env.provider, rounds=2)
 
   for item in await contradicted(env, 1):
     assert item.resolution is ClaimResolution.OPEN

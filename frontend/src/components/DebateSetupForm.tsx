@@ -35,8 +35,6 @@ interface DebateSetupFormProps {
 }
 
 interface Limits {
-  rounds: string
-  maxInterventions: string
   maxWords: string
   maxCost: string
 }
@@ -44,15 +42,6 @@ interface Limits {
 type Errors = Partial<
   Record<'question' | 'parties' | 'limits' | 'words', string>
 >
-
-const LIMIT_FIELDS: { key: keyof Limits; label: string; min: number }[] = [
-  { key: 'rounds', label: 'Rondas', min: 1 },
-  {
-    key: 'maxInterventions',
-    label: 'Máximo de intervenciones por ronda',
-    min: 1,
-  },
-]
 
 const MODEL_FIELD = 'config.model'
 const WORDS_FIELD = 'config.max_words_per_intervention'
@@ -64,11 +53,6 @@ const MODE_ORDER: GroundingMode[] = ['documentary', 'simulation']
 const NO_DOCUMENTS_HINT =
   'Sube y indexa al menos un documento en la sección de documentos, o ' +
   'elige el modo Simulación.'
-
-function isInteger(value: string, min: number): boolean {
-  const n = Number(value)
-  return Number.isInteger(n) && n >= min
-}
 
 function validate(
   question: string,
@@ -85,14 +69,9 @@ function validate(
   }
   const cost = Number(parseEurInput(limits.maxCost))
   const valid =
-    isInteger(limits.rounds, 1) &&
-    isInteger(limits.maxInterventions, 1) &&
-    Number.isFinite(cost) &&
-    cost > 0
+    Number.isFinite(cost) && cost > 0
   if (!valid) {
-    errors.limits =
-      'Revisa los límites: rondas e intervenciones deben ser enteros ' +
-      'positivos y el presupuesto mayor que 0.'
+    errors.limits = 'Revisa el límite: el presupuesto debe ser mayor que 0.'
   }
   if (!isWithinWords(limits.maxWords, profile)) {
     errors.words = wordsRangeMessage(profile)
@@ -116,8 +95,6 @@ export function DebateSetupForm({
   const [question, setQuestion] = useState('')
   const [partyIds, setPartyIds] = useState<string[]>([])
   const [limits, setLimits] = useState<Limits>({
-    rounds: String(defaults.rounds),
-    maxInterventions: String(defaults.max_interventions_per_round),
     maxWords: String(defaults.max_words_per_intervention),
     maxCost: defaults.max_cost_eur,
   })
@@ -161,8 +138,6 @@ export function DebateSetupForm({
       question: question.trim(),
       party_ids: partyIds,
       config: {
-        rounds: Number(limits.rounds),
-        max_interventions_per_round: Number(limits.maxInterventions),
         max_words_per_intervention: Number(limits.maxWords),
         max_cost_eur: parseEurInput(limits.maxCost),
         grounding_mode: mode,
@@ -300,21 +275,6 @@ export function DebateSetupForm({
 
       <fieldset className="field limits">
         <legend>Límites</legend>
-        {LIMIT_FIELDS.map(({ key, label, min }) => (
-          <div key={key}>
-            <label htmlFor={key}>{label}</label>
-            <input
-              id={key}
-              type="number"
-              min={min}
-              step={1}
-              value={limits[key]}
-              onChange={(e) =>
-                setLimits({ ...limits, [key]: e.target.value })
-              }
-            />
-          </div>
-        ))}
         <div>
           <label htmlFor="maxWords">Máximo de palabras por intervención</label>
           <input

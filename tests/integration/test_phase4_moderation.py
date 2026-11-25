@@ -117,7 +117,6 @@ def documentary(client: TestClient, **config: Any) -> str:
     party_ids=PARTIES,
     grounding_mode='documentary',
     max_words_per_intervention=40,
-    max_interventions_per_round=2,
     **config,
   )
 
@@ -254,7 +253,7 @@ def test_documentary_debate_runs_every_round_with_verification(
 
   with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
     snapshot = ws.receive_json()
-    ack, messages = exchange(ws, command('start', 'c-start'), until='finished')
+    ack, messages = exchange(ws, command('start', 'c-start'), until='stopped')
 
   assert ack['type'] == 'command.accepted'
   assert_seq_monotonic(snapshot['seq'], messages)
@@ -264,7 +263,7 @@ def test_documentary_debate_runs_every_round_with_verification(
     (2, 'completed'),
   ]
   data = detail(client, debate_id)
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
   assert data['verifications'] == verified
   turns = party_turns(data)
   assert {t['round_number'] for t in turns} == {1, 2}
@@ -292,7 +291,7 @@ def test_pause_mid_turn_then_resume_finishes_without_regenerating(
     resumed_ack, resumed_messages = exchange(
       ws,
       command('resume', 'c-resume', expected_status='paused'),
-      until='finished',
+      until='stopped',
     )
 
   assert ack['type'] == 'command.accepted'
@@ -315,8 +314,9 @@ def test_pause_mid_turn_then_resume_finishes_without_regenerating(
     for m in resumed_messages
   )
   data = detail(client, debate_id)
-  assert [r['status'] for r in data['rounds']] == ['completed']
-  assert len(party_turns(data)) == 2
+  # The helper stops the debate as the next round starts.
+  assert [r['status'] for r in data['rounds']] == ['completed', 'cancelled']
+  assert len(party_turns(data)) >= 2
   assert [v['status'] for v in data['verifications']] == ['completed']
   assert_transcript_consistent(data)
   assert [
@@ -358,7 +358,7 @@ def test_moderator_message_between_rounds_reaches_the_next_round(
     )
     assert len(llm.turn_requests()) == turns_before
     llm.hold_checks.clear()
-    read_until(ws, lambda m: is_status(m, 'finished'))
+    read_until(ws, lambda m: is_status(m, 'stopped'))
 
   assert ack['type'] == 'command.accepted'
   assert not any(m['type'] == 'intervention.cancelled' for m in messages)
@@ -414,7 +414,7 @@ def test_directed_question_makes_the_addressed_party_speak_next(
       ),
     )
     llm.hold_turns.clear()
-    messages += read_until(ws, lambda m: is_status(m, 'finished'))
+    messages += read_until(ws, lambda m: is_status(m, 'stopped'))
 
   assert ack['type'] == 'command.accepted'
   assert any(
@@ -451,21 +451,20 @@ def test_topic_change_moves_the_retrieval_query_to_the_new_topic(
       ws, command('change_topic', 't-1', {'topic': NEW_TOPIC})
     )
     llm.hold_turns.clear()
-    messages += read_until(ws, lambda m: is_status(m, 'finished'))
+    messages += read_until(ws, lambda m: is_status(m, 'stopped'))
 
   assert ack['type'] == 'command.accepted'
   assert not any(m['type'] == 'intervention.cancelled' for m in messages)
   data = detail(client, debate_id)
   assert data['current_topic'] == NEW_TOPIC
   kinds = [(i['speaker_id'], i['kind']) for i in data['interventions']]
-  assert len(kinds) == 3
+  assert len(kinds) >= 3
   assert kinds[1] == (MODERATOR, 'topic_change')
-  # First turn: the question; the turn after the change: the new topic
-  # (no post-change turn yet to add).
-  assert retrieval_hashes(client_settings(client), debate_id) == [
-    sha256(QUESTION),
-    sha256(NEW_TOPIC),
-  ]
+  # First turn: the question; every turn after the change: the new topic.
+  hashes = retrieval_hashes(client_settings(client), debate_id)
+  assert hashes[0] == sha256(QUESTION)
+  assert len(hashes) >= 2
+  assert hashes[1] == sha256(NEW_TOPIC)
   last_prompt = llm.turn_requests()[-1].messages[-1].content
   assert 'Tema actual del debate (fijado por el moderador)' in last_prompt
   assert NEW_TOPIC in last_prompt
@@ -484,7 +483,6 @@ def test_budget_exhaustion_then_set_budget_and_resume(
       client,
       party_ids=PARTIES,
       rounds=2,
-      max_interventions_per_round=2,
       max_cost_eur='1',
     )
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
@@ -503,7 +501,7 @@ def test_budget_exhaustion_then_set_budget_and_resume(
       resumed, _ = exchange(
         ws,
         command('resume', 'r-1', expected_status='paused'),
-        until='finished',
+        until='stopped',
       )
     data = detail(client, debate_id)
 
@@ -520,12 +518,12 @@ def test_budget_exhaustion_then_set_budget_and_resume(
     'budget_exhausted',
   )
   assert resumed['type'] == 'command.accepted'
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
   assert (
     data['interventions'][: len(exhausted['interventions'])]
     == (exhausted['interventions'])
   )
-  assert len(data['interventions']) == 4
+  assert len(data['interventions']) >= 4
   [change] = data['budget_changes']
   assert (change['previous_eur'], change['new_eur']) == ('1', '50')
   assert change['committed_eur'] == committed
@@ -557,7 +555,7 @@ def test_failed_verification_then_retry_keeps_claims_once(
     retry = command(
       'retry_verification', 'v-1', expected_status='awaiting_verification'
     )
-    ack, messages = exchange(ws, retry, until='finished')
+    ack, messages = exchange(ws, retry, until='stopped')
     replay, _ = exchange(ws, retry)
   with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
     again = ws.receive_json()['payload']
@@ -598,12 +596,13 @@ def test_failed_verification_then_skip_continues_unverified(
       command(
         'skip_verification', 'v-1', expected_status='awaiting_verification'
       ),
-      until='finished',
+      until='stopped',
     )
 
   assert ack['type'] == 'command.accepted'
   data = detail(client, debate_id)
-  first, second = data['verifications']
+  # The debate may already be in a third round when the stop lands.
+  first, second, *_ = data['verifications']
   assert (first['status'], first['findings']) == ('skipped', [])
   assert second['status'] == 'completed'
   assert_transcript_consistent(data)
@@ -629,7 +628,7 @@ def test_reconnect_mid_debate_rebuilds_the_state_from_the_snapshot(
   with client.websocket_connect(f'/ws/debates/{debate_id}') as second:
     snapshot = second.receive_json()
     llm.hold_turns.clear()
-    messages = read_until(second, lambda m: is_status(m, 'finished'))
+    messages = read_until(second, lambda m: is_status(m, 'stopped'))
 
   assert ack['type'] == 'command.accepted'
   payload = snapshot['payload']
@@ -681,7 +680,7 @@ def test_duplicate_command_ids_are_applied_once(
       if is_ack(received) and received['payload']['command_id'] != ('c-start'):
         acks.append(received)
     llm.hold_turns.clear()
-    read_until(ws, lambda m: is_status(m, 'finished'))
+    read_until(ws, lambda m: is_status(m, 'stopped'))
     replay, _ = exchange(ws, message)
 
   by_id: dict[str, list[dict[str, Any]]] = {}
@@ -727,7 +726,7 @@ def test_a_restart_never_resumes_a_paused_debate(
       time.sleep(0.2)
       assert len(llm.turn_requests()) == calls
       still = detail(second, debate_id)
-      ack, _ = exchange(ws, command('resume', 'r-1'), until='finished')
+      ack, _ = exchange(ws, command('resume', 'r-1'), until='stopped')
     data = detail(second, debate_id)
 
   assert (
@@ -738,6 +737,6 @@ def test_a_restart_never_resumes_a_paused_debate(
   assert still['debate']['status'] == 'paused'
   assert still['interventions'] == []
   assert ack['type'] == 'command.accepted'
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
   assert len(party_turns(data)) == 2
   assert_transcript_consistent(data)

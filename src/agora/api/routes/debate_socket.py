@@ -37,9 +37,8 @@ answer without applying the command again.
 (payload `topic`) add a moderator row to the transcript, announced as
 `intervention.completed` and included in later snapshots (see
 `DebateRunner.moderate`); rejections: `invalid_payload`,
-`invalid_recipient`, `invalid_reference`, `not_running`, and
-`question_unanswerable` for a message to one party that has no possible
-turn left under the current limits. A message to one party is a
+`invalid_recipient`, `invalid_reference` and `not_running`. A message
+to one party is a
 directed question: snapshots list them (`directed_questions`) and every
 change is broadcast as `question.updated`.
 
@@ -52,6 +51,18 @@ also carry `committed_eur` (the lower bound, live reservations included)
 and `max_budget_cap_eur` (the upper bound). Rejections:
 `invalid_payload`, `budget_below_committed` (the message states the
 committed amount), `not_running` (terminal debate).
+
+`end_round` (no payload) closes the current round (the question) on
+demand, valid only while the debate is `running` or `paused` (else
+`not_running`). Running: the turn in progress is cut and discarded, the
+round completes with reason `moderator_ended`, its verification runs and
+the next round starts. Paused: the open round completes at once
+(`round.completed` with the same reason), its verification runs right
+away (`round.verified`) and the debate stays paused (reason
+`moderator_ended`) without starting the next round: the moderator may
+send `change_topic` and then `resume` starts the next round directly (see
+`DebateRunner.end_round`). A round already ending or closed is accepted
+without any change.
 
 A malformed message with a valid id is rejected with `invalid_message`
 and not recorded. Messages

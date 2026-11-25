@@ -118,7 +118,7 @@ def run(
   client: TestClient,
   debate_id: str,
   command: str = 'start',
-  until: str = 'finished',
+  until: str = 'stopped',
 ) -> list[dict[str, Any]]:
   """Send `command` and read until its ack and a `debate.status` of
   `until` arrived (in either order)."""
@@ -209,7 +209,6 @@ def test_the_speaking_party_retrieves_its_own_programme(
     party_ids=[PARTY_A, PARTY_B],
     grounding_mode='documentary',
     max_words_per_intervention=40,
-    max_interventions_per_round=2,
     fact_check_enabled=False,
   )
 
@@ -285,9 +284,7 @@ def test_a_historical_config_without_a_model_still_runs(
   app: AppFactory, llm: ScriptedLLM
 ) -> None:
   client = app()
-  debate_id = create_debate(
-    client, party_ids=[PARTY_A, PARTY_B], max_interventions_per_round=2
-  )
+  debate_id = create_debate(client, party_ids=[PARTY_A, PARTY_B])
   # As stored before Phase 4.2: no `model` key at all.
   with sqlite3.connect(database(client)) as conn:
     conn.execute(
@@ -298,7 +295,7 @@ def test_a_historical_config_without_a_model_still_runs(
 
   run(client, debate_id)
 
-  assert detail(client, debate_id)['debate']['status'] == 'finished'
+  assert detail(client, debate_id)['debate']['status'] == 'stopped'
   turns = [r for r in llm.requests if r.metadata['purpose'] == 'intervention']
   assert turns
   assert {r.model for r in turns} == {'fake/debate'}
@@ -314,7 +311,6 @@ def documentary_debate(client: TestClient) -> str:
     party_ids=[PARTY_A, PARTY_B],
     grounding_mode='documentary',
     max_words_per_intervention=40,
-    max_interventions_per_round=2,
   )
 
 
@@ -361,7 +357,7 @@ def test_cut_twice_awaits_the_moderator_then_retry_verifies(
   run(client, debate_id, command='retry_verification')
 
   data = detail(client, debate_id)
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
   [verification] = data['verifications']
   assert verification['status'] == 'completed'
   assert [a['status'] for a in verification['attempts']] == [

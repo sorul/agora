@@ -1,9 +1,9 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import aiosqlite
 import pytest
@@ -42,6 +42,8 @@ class RecordingBus(EventBus):
   def __init__(self, **kwargs: Any) -> None:
     super().__init__(**kwargs)
     self.events: list[DebateEvent] = []
+    # Called synchronously after each published event.
+    self.hooks: list[Callable[[DebateEvent], None]] = []
 
   async def publish(
     self,
@@ -55,6 +57,8 @@ class RecordingBus(EventBus):
       type, debate_id, payload, intervention_id=intervention_id
     )
     self.events.append(event)
+    for hook in list(self.hooks):
+      hook(event)
     return event
 
   def of_type(self, type: EventType) -> list[DebateEvent]:
@@ -112,18 +116,16 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   # parallel variant is in test_parallel_openings).
   await env.create(
     parallel_openings=False,
-    rounds=2,
-    max_interventions_per_round=6,
     max_words_per_intervention=30,
   )
   llm = fake_llm()
   runner = env.runner(llm)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   debate = await env.debate()
-  assert debate.status is DebateStatus.FINISHED
+  assert debate.status is DebateStatus.STOPPED
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
   )
@@ -135,7 +137,10 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   assert all(len(i.content.split()) <= 30 for i in interventions)
   assert all(i.citations == () for i in interventions)
   rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
-  assert [r.status for r in rounds] == [RoundStatus.COMPLETED] * 2
+  assert [r.status for r in rounds] == [
+    *[RoundStatus.COMPLETED] * 2,
+    RoundStatus.CANCELLED,
+  ]
 
   started = env.bus.of_type('intervention.started')
   assert any(e.payload['reason'] == 'pending_reply' for e in started)
@@ -146,7 +151,7 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   assert seqs == sorted(set(seqs))
   assert_no_interleaving(env.bus.events)
   assert env.bus.events[-1].type == 'debate.status'
-  assert env.bus.events[-1].payload['status'] == 'finished'
+  assert env.bus.events[-1].payload['status'] == 'stopped'
 
   all_costs = await SqliteCostRepository(env.conn).list_for_debate('d1')
   assert len(env.bus.of_type('cost.updated')) == len(all_costs)
@@ -172,6 +177,79 @@ async def test_full_debate_runs_to_completion(env: Env) -> None:
   checkpoint = await env.saver.aget_tuple({'configurable': {'thread_id': 'd1'}})
   assert checkpoint is not None
   assert not runner.is_running('d1')
+
+
+class HasBus(Protocol):
+  @property
+  def bus(self) -> RecordingBus: ...
+
+
+async def run_until(
+  env: HasBus,
+  runner: DebateRunner,
+  debate_id: str = 'd1',
+  *,
+  rounds: int = 1,
+  timeout: float = 60.0,
+) -> None:
+  """Wait for the run to end by itself (pause, budget, verification
+  decision, failure) or, as a debate never finishes by itself, until the
+  round after `rounds` starts (so `rounds` rounds are closed and verified
+  and the next one is left `cancelled`); then stop it (`stopped`)."""
+
+  async def verified() -> None:
+    while not any(
+      e.type == 'round.started'
+      and e.debate_id == debate_id
+      and e.payload['round_number'] > rounds
+      for e in env.bus.events
+    ):
+      await asyncio.sleep(0.005)
+
+  async def valve() -> None:
+    # No turn limit: end a round that goes on and on, like a moderator.
+    while True:
+      await asyncio.sleep(0.005)
+      since = 0
+      for e in env.bus.events:
+        if e.debate_id != debate_id:
+          continue
+        if e.type == 'round.started':
+          since = 0
+        elif e.type == 'intervention.completed':
+          since += 1
+      if since >= 12:
+        await runner.end_round(debate_id)
+        await asyncio.sleep(0.2)
+
+  stopper: list[asyncio.Future[bool]] = []
+
+  def stop_when_next_round_starts(event: DebateEvent) -> None:
+    # Stopping from the event hook lands before the new round's first
+    # turn, so the extra round holds no intervention.
+    if (
+      event.type == 'round.started'
+      and event.debate_id == debate_id
+      and event.payload['round_number'] > rounds
+      and not stopper
+    ):
+      stopper.append(asyncio.ensure_future(runner.stop(debate_id)))
+
+  env.bus.hooks.append(stop_when_next_round_starts)
+  ended = asyncio.ensure_future(runner.wait(debate_id))
+  reached = asyncio.ensure_future(verified())
+  guard = asyncio.ensure_future(valve())
+  try:
+    await asyncio.wait(
+      {ended, reached}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+    )
+  finally:
+    reached.cancel()
+    guard.cancel()
+    env.bus.hooks.remove(stop_when_next_round_starts)
+  if not ended.done():
+    await runner.stop(debate_id)
+    await ended
 
 
 def assert_no_interleaving(events: list[DebateEvent]) -> None:
@@ -239,14 +317,12 @@ async def test_budget_exhaustion_pauses_without_exceeding_it(
   env.settings = env.settings.model_copy(
     update={'fake_price_usd_per_1k_tokens': Decimal('1')}
   )
-  await env.create(
-    rounds=3, max_cost_eur=Decimal('1.0'), max_words_per_intervention=30
-  )
+  await env.create(max_cost_eur=Decimal('1.0'), max_words_per_intervention=30)
   llm = fake_llm()
   runner = env.runner(llm)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   debate = await env.debate()
   assert debate.status is DebateStatus.PAUSED
@@ -274,7 +350,7 @@ async def test_unknown_model_price_pauses_before_any_call(env: Env) -> None:
   runner = env.runner(llm)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   debate = await env.debate()
   assert debate.status is DebateStatus.PAUSED
@@ -299,7 +375,7 @@ async def test_llm_error_fails_the_debate(env: Env) -> None:
   runner = env.runner(FailingLLM())
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
 
   debate = await env.debate()
   assert debate.status is DebateStatus.FAILED
@@ -341,52 +417,6 @@ async def test_shutdown_stops_every_debate(env: Env) -> None:
     assert not runner.is_running(debate_id)
 
 
-class HangAfterFinishBus(RecordingBus):
-  """Blocks the run right after the `finished` status is published."""
-
-  def __init__(self, **kwargs: Any) -> None:
-    super().__init__(**kwargs)
-    self.finished = asyncio.Event()
-
-  async def publish(
-    self,
-    type: EventType,
-    debate_id: str,
-    payload: dict[str, Any],
-    *,
-    intervention_id: str | None = None,
-  ) -> DebateEvent:
-    event = await super().publish(
-      type, debate_id, payload, intervention_id=intervention_id
-    )
-    if type == 'debate.status' and payload['status'] == 'finished':
-      self.finished.set()
-      await asyncio.Event().wait()
-    return event
-
-
-async def test_shutdown_after_finish_keeps_the_debate_finished(
-  env: Env,
-) -> None:
-  await env.create(max_words_per_intervention=20)
-  bus = HangAfterFinishBus()
-  runner = DebateRunner(
-    settings=env.settings,
-    inner_llm=fake_llm(),
-    sink=bus,
-    checkpointer=env.saver,
-  )
-  await runner.start('d1')
-  await asyncio.wait_for(bus.finished.wait(), timeout=5)
-
-  await runner.shutdown()
-
-  debate = await env.debate()
-  assert debate.status is DebateStatus.FINISHED
-  assert debate.status_reason is None
-  assert not runner.is_running('d1')
-
-
 async def test_stop_of_an_idle_debate_returns_false(env: Env) -> None:
   await env.create()
   assert await env.runner(fake_llm()).stop('d1') is False
@@ -402,13 +432,13 @@ def verbose_llm(*, chunk_chars: int | None = None) -> FakeLLM:
 async def test_interventions_are_cut_at_the_word_limit(
   env: Env, chunk_chars: int | None
 ) -> None:
-  await env.create(rounds=1, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   runner = env.runner(verbose_llm(chunk_chars=chunk_chars))
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
   )
@@ -431,12 +461,12 @@ async def test_interventions_are_cut_at_the_word_limit(
 
 
 async def test_an_answer_within_the_limit_is_not_truncated(env: Env) -> None:
-  await env.create(rounds=1, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   words = ' '.join(['palabra'] * 20) + '\n'
   runner = env.runner(FakeLLM(responder=lambda _: words))
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
@@ -461,7 +491,7 @@ async def test_live_text_matches_the_cursor_while_seq_blocks_load(
 ) -> None:
   # One reservation per event: every publish suspends before emitting.
   env.bus = RecordingBus(sequence_store=SuspendingStore(), block_size=1)
-  await env.create(rounds=1, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   runner = env.runner(fake_llm())
   samples: list[tuple[int, str, str]] = []
 
@@ -474,8 +504,9 @@ async def test_live_text_matches_the_cursor_while_seq_blocks_load(
       await asyncio.sleep(0)
 
   await runner.start('d1')
-  await sample()
-  await runner.wait('d1')
+  sampler = asyncio.ensure_future(sample())
+  await run_until(env, runner, rounds=1)
+  await sampler
 
   assert samples
   for cursor, intervention_id, text in samples:
@@ -496,11 +527,11 @@ async def test_live_text_matches_the_cursor_while_seq_blocks_load(
 async def test_interventions_store_the_seq_of_their_completed_event(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   runner = env.runner(fake_llm())
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
@@ -521,12 +552,10 @@ async def test_stop_of_a_paused_debate_persists_stopped(env: Env) -> None:
   env.settings = env.settings.model_copy(
     update={'fake_price_usd_per_1k_tokens': Decimal('1')}
   )
-  await env.create(
-    rounds=3, max_cost_eur=Decimal('1.0'), max_words_per_intervention=30
-  )
+  await env.create(max_cost_eur=Decimal('1.0'), max_words_per_intervention=30)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=3)
   assert (await env.debate()).status is DebateStatus.PAUSED
 
   assert await runner.stop('d1') is True
@@ -545,10 +574,10 @@ async def test_stop_of_a_paused_debate_persists_stopped(env: Env) -> None:
 
 
 async def test_stop_of_a_finished_debate_returns_false(env: Env) -> None:
-  await env.create(rounds=1, max_words_per_intervention=20)
+  await env.create(max_words_per_intervention=20)
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert await runner.stop('d1') is False
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED

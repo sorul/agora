@@ -23,6 +23,7 @@ from tests.orchestration.test_round_fact_check import (
   fact_check_requests,
   speaker_requests,
 )
+from tests.orchestration.test_runner import run_until
 
 env = documentary.env
 
@@ -71,12 +72,12 @@ async def test_raise_budget_then_retry_verifies_without_regenerating(
       },
     }
   )
-  await env.create(rounds=1)
+  await env.create()
   llm = documentary.fake_llm()
   runner = env.runner(llm, env.provider)
   service = service_for(env, runner)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   assert await status_of(env) == (
     DebateStatus.AWAITING_VERIFICATION,
     'verification_failed',
@@ -95,12 +96,12 @@ async def test_raise_budget_then_retry_verifies_without_regenerating(
   assert (await status_of(env))[0] is DebateStatus.AWAITING_VERIFICATION
   assert fact_check_requests(llm) == []
   retried = await service.handle('d1', command('retry_verification', 'v-1'))
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   replay = await service.handle('d1', command('retry_verification', 'v-1'))
 
   assert retried.status == 'accepted'
   assert replay == retried
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   [verification] = await SqliteVerificationRepository(env.conn).list_rounds(
     'd1'
   )
@@ -125,7 +126,7 @@ async def test_a_lowered_live_limit_refuses_the_verifier(env: Env) -> None:
   env.runner_args['settings'] = settings.model_copy(
     update={'fake_price_usd_per_1k_tokens': Decimal('0.01')}
   )
-  await env.create(rounds=2)
+  await env.create()
   bus = GatedBus('round.completed')
   env.runner_args['sink'] = bus
   env.bus = bus
@@ -138,7 +139,7 @@ async def test_a_lowered_live_limit_refuses_the_verifier(env: Env) -> None:
   committed = await SqliteCostRepository(env.conn).total_for_debate('d1')
   await runner.set_budget('d1', committed)
   bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   assert await status_of(env) == (
     DebateStatus.AWAITING_VERIFICATION,
@@ -155,8 +156,8 @@ async def test_a_lowered_live_limit_refuses_the_verifier(env: Env) -> None:
 
   await runner.set_budget('d1', Decimal('50'))
   await runner.retry_verification('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   rounds = await SqliteVerificationRepository(env.conn).list_rounds('d1')
   assert [r.status for r in rounds] == [COMPLETED, COMPLETED]

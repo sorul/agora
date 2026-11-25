@@ -207,7 +207,6 @@ describe('party badges elsewhere', () => {
         reason={null}
         message={null}
         currentRound={1}
-        totalRounds={3}
         costs={null}
         participants={[psoe, frenteAmplio]}
       />,

@@ -29,8 +29,8 @@ def make_debate(**overrides: object) -> Debate:
 def test_debate_config_defaults() -> None:
   config = DebateConfig()
 
-  assert config.rounds == 3
-  assert config.max_interventions_per_round == 10
+  assert not hasattr(config, 'rounds')
+  assert not hasattr(config, 'max_interventions_per_round')
   assert config.max_words_per_intervention == 300
   assert config.grounding_mode == 'simulation'
   assert config.parallel_openings is True
@@ -43,8 +43,6 @@ def test_debate_config_defaults() -> None:
 @pytest.mark.parametrize(
   ('field', 'value'),
   [
-    ('rounds', 0),
-    ('max_interventions_per_round', 0),
     ('max_words_per_intervention', 19),
     ('max_words_per_intervention', 2001),
     ('grounding_mode', 'documental'),
@@ -151,11 +149,23 @@ def test_intervention_rejects_negative_positions(
 
 def test_old_config_json_with_token_limit_is_ignored() -> None:
   config = DebateConfig.model_validate_json(
-    '{"rounds": 2, "max_intervention_tokens": 400}'
+    '{"max_words_per_intervention": 120, "max_intervention_tokens": 400}'
   )
 
-  assert config.rounds == 2
-  assert config.max_words_per_intervention == 300
+  assert config.max_words_per_intervention == 120
+
+
+def test_stored_configs_with_the_retired_round_limits_still_load() -> None:
+  # `rounds` and `max_interventions_per_round` were removed: the
+  # moderator ends rounds now. Stored configs keep both keys.
+  config = DebateConfig.model_validate_json(
+    '{"rounds": 2, "max_interventions_per_round": 6,'
+    ' "max_words_per_intervention": 120}'
+  )
+
+  assert config.max_words_per_intervention == 120
+  assert 'rounds' not in config.model_dump()
+  assert 'max_interventions_per_round' not in config.model_dump()
 
 
 def test_debate_status_includes_failed_and_reason() -> None:

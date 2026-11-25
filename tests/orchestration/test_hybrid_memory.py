@@ -18,7 +18,7 @@ from agora.persistence.sqlite.memory_summary_repository import (
 from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from tests.orchestration import test_documentary_debate as documentary
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import PARTY_IDS, Env
+from tests.orchestration.test_runner import PARTY_IDS, Env, run_until
 
 env = test_runner.env
 doc_env = documentary.env
@@ -41,14 +41,12 @@ def batch_ids(request: LLMRequest) -> list[str]:
 async def run(env: Env, llm: FakeLLM, **config: Any) -> None:
   await env.create(
     party_ids=(A, B),
-    rounds=4,
-    max_interventions_per_round=4,
     memory_recent_interventions=2,
     **config,
   )
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=4)
 
 
 async def test_older_turns_are_summarized_incrementally(env: Env) -> None:
@@ -127,7 +125,7 @@ async def test_a_failing_summarizer_never_stops_the_debate(env: Env) -> None:
   await run(env, llm)
 
   debate = await env.debate()
-  assert debate.status.value == 'finished'
+  assert debate.status.value == 'stopped'
   stored = await SqliteMemorySummaryRepository(env.conn).list_for_debate('d1')
   assert stored and all(r.status is SummaryStatus.REJECTED for r in stored)
   # Without a valid summary, older turns fall back to excerpts.
@@ -138,12 +136,10 @@ async def test_a_failing_summarizer_never_stops_the_debate(env: Env) -> None:
 async def test_summaries_never_reach_the_fact_checker_or_the_evidence(
   doc_env: documentary.Env,
 ) -> None:
-  await doc_env.create(
-    rounds=3, max_interventions_per_round=4, memory_recent_interventions=2
-  )
+  await doc_env.create(memory_recent_interventions=2)
   llm = documentary.fake_llm()
 
-  await doc_env.run(llm, doc_env.provider)
+  await doc_env.run(llm, doc_env.provider, rounds=3)
 
   summaries = of_purpose(llm, 'summary')
   assert summaries

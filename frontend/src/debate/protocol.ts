@@ -226,6 +226,9 @@ export type CommandRequest =
   | { type: 'stop' }
   | { type: 'pause' }
   | { type: 'resume' }
+  // Closes the current round (valid while running or paused); its
+  // verification runs and the next round starts.
+  | { type: 'end_round' }
   // Only valid while the debate is `awaiting_verification`.
   | { type: 'retry_verification' }
   | { type: 'skip_verification' }

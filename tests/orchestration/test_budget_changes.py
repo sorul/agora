@@ -26,7 +26,7 @@ from tests.orchestration.test_pause_resume import (
   start_and_pause_mid_stream,
   status_of,
 )
-from tests.orchestration.test_runner import Env, fake_llm
+from tests.orchestration.test_runner import Env, fake_llm, run_until
 
 env = test_runner.env
 
@@ -60,7 +60,7 @@ async def history(env: Env) -> list[tuple[Decimal, Decimal, str | None]]:
 
 
 async def test_below_committed_is_rejected_with_the_amount(env: Env) -> None:
-  await env.create(rounds=1, max_cost_eur=Decimal('1'))
+  await env.create(max_cost_eur=Decimal('1'))
   costs = SqliteCostRepository(env.conn)
   await costs.save(spent('d1', Decimal('0.02')))
   pending = spent('d1', Decimal('0.01')).model_copy(
@@ -85,7 +85,7 @@ async def test_below_committed_is_rejected_with_the_amount(env: Env) -> None:
 async def test_increase_is_persisted_announced_and_never_resumes(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_cost_eur=Decimal('0.01'))
+  await env.create(max_cost_eur=Decimal('0.01'))
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
   await SqliteCostRepository(env.conn).save(spent('d1', Decimal('0.004')))
@@ -111,7 +111,7 @@ async def test_increase_is_persisted_announced_and_never_resumes(
 
 
 async def test_duplicate_set_budget_is_applied_once(env: Env) -> None:
-  await env.create(rounds=1)
+  await env.create()
   service = service_for(env, env.runner(fake_llm()))
 
   first, second = await asyncio.gather(
@@ -130,7 +130,7 @@ async def test_duplicate_set_budget_is_applied_once(env: Env) -> None:
   'amount', [float('nan'), -1, 0, '5', True, None, 1.23456, 100.5]
 )
 async def test_invalid_payloads_are_rejected(env: Env, amount: Any) -> None:
-  await env.create(rounds=1)
+  await env.create()
   service = service_for(env, env.runner(fake_llm()))
 
   record = await service.handle('d1', set_budget(amount))
@@ -141,11 +141,11 @@ async def test_invalid_payloads_are_rejected(env: Env, amount: Any) -> None:
 
 
 async def test_a_terminal_debate_rejects_set_budget(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2)
+  await env.create()
   runner = env.runner(fake_llm())
   await runner.start('d1')
-  await runner.wait('d1')
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  await run_until(env, runner, rounds=1)
+  assert (await env.debate()).status is DebateStatus.STOPPED
 
   record = await service_for(env, runner).handle('d1', set_budget(5))
 
@@ -158,20 +158,18 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
 ) -> None:
   priced(env)
   await env.create(
-    rounds=1,
     max_cost_eur=Decimal('1.0'),
     max_words_per_intervention=30,
-    max_interventions_per_round=4,
   )
   runner = env.runner(fake_llm())
   service = service_for(env, runner)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   assert await status_of(env) == (DebateStatus.PAUSED, 'budget_exhausted')
   before = await interventions(env)
   # Without a new limit a resume pauses again before any new turn.
   await service.handle('d1', ModeratorCommand(type='resume', command_id='r-0'))
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   assert await status_of(env) == (DebateStatus.PAUSED, 'budget_exhausted')
   assert await interventions(env) == before
 
@@ -180,21 +178,21 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
   resumed = await service.handle(
     'd1', ModeratorCommand(type='resume', command_id='r-1')
   )
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert resumed.status == 'accepted'
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   stored = await interventions(env)
   assert stored[: len(before)] == before
   assert len(stored) == 4
-  assert_turns_valid(stored, max_per_round=4, parties=4)
+  assert_turns_valid(stored)
   total = await SqliteCostRepository(env.conn).total_for_debate('d1')
   assert Decimal('1.0') < total <= Decimal('100')
 
 
 async def test_a_live_run_applies_a_lower_limit_at_once(env: Env) -> None:
   priced(env, '0.01')
-  await env.create(parallel_openings=False, rounds=1, max_cost_eur=Decimal('5'))
+  await env.create(parallel_openings=False, max_cost_eur=Decimal('5'))
   bus = GatedBus('intervention.completed')
   env.bus = bus
   runner = env.runner(fake_llm())
@@ -213,7 +211,7 @@ async def test_a_live_run_applies_a_lower_limit_at_once(env: Env) -> None:
   assert guard.max_cost_eur == committed
   assert change.committed_eur == committed
   bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   # The next call was refused against the new limit.
   assert await status_of(env) == (DebateStatus.PAUSED, 'budget_exhausted')
@@ -227,7 +225,7 @@ async def test_live_committed_amount_is_exposed(env: Env) -> None:
   """Reservations in flight count: snapshot/detail `costs.committed_eur`
   and `cost.updated.committed_eur` give the `set_budget` lower bound."""
   priced(env, '0.01')
-  await env.create(parallel_openings=False, rounds=1, max_cost_eur=Decimal('5'))
+  await env.create(parallel_openings=False, max_cost_eur=Decimal('5'))
   bus = GatedBus('intervention.completed')
   env.bus = bus
   runner = env.runner(fake_llm())
@@ -259,7 +257,7 @@ async def test_live_committed_amount_is_exposed(env: Env) -> None:
   finally:
     guard.release(Decimal('0.25'))
   bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert runner.committed_eur('d1') is None
   updates = [e.payload for e in bus.of_type('cost.updated')]
@@ -276,10 +274,8 @@ async def test_live_committed_amount_is_exposed(env: Env) -> None:
 async def test_a_live_run_applies_a_higher_limit_at_once(env: Env) -> None:
   priced(env)
   await env.create(
-    rounds=1,
     max_cost_eur=Decimal('1.0'),
     max_words_per_intervention=30,
-    max_interventions_per_round=4,
   )
   bus = GatedBus('intervention.completed')
   env.bus = bus
@@ -293,11 +289,11 @@ async def test_a_live_run_applies_a_higher_limit_at_once(env: Env) -> None:
   assert ctx.budget.max_cost_eur == Decimal('100')
   assert ctx.debate.config.max_cost_eur == Decimal('100')
   bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   # Without the change the same debate pauses after its first turns
   # (see `test_exhausted_budget_then_set_budget_and_resume_finishes`).
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   assert len(await interventions(env)) == 4
   costs = env.bus.of_type('cost.updated')
   assert costs[-1].payload['max_cost_eur'] == '100'

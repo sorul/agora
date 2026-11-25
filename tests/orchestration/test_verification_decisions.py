@@ -39,7 +39,7 @@ from tests.orchestration.test_round_fact_check import (
   fact_check_requests,
   speaker_requests,
 )
-from tests.orchestration.test_runner import RecordingBus
+from tests.orchestration.test_runner import RecordingBus, run_until
 
 env = documentary.env
 
@@ -77,16 +77,24 @@ async def status_of(env: Env) -> tuple[DebateStatus, str | None]:
   return debate.status, debate.status_reason
 
 
-async def act(runner: DebateRunner, action: str) -> None:
+async def act(env: Env, runner: DebateRunner, action: str) -> None:
   await getattr(runner, action)('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=ROUNDS['target'])
 
 
-async def awaiting(env: Env, llm: FakeLLM, **config: Any) -> DebateRunner:
+# The debate never finishes by itself: `act` stops it once the round
+# after this one starts (set by `awaiting`, default one round).
+ROUNDS = {'target': 1}
+
+
+async def awaiting(
+  env: Env, llm: FakeLLM, rounds: int = 1, **config: Any
+) -> DebateRunner:
   """A debate whose round 1 verification failed."""
+  ROUNDS['target'] = rounds
   await env.create(**config)
   runner = env.runner(llm, env.provider)
-  await act(runner, 'start')
+  await act(env, runner, 'start')
   assert await status_of(env) == (
     DebateStatus.AWAITING_VERIFICATION,
     'verification_failed',
@@ -114,9 +122,9 @@ async def test_retry_after_failure_continues_and_completes(env: Env) -> None:
   round_one_turns = len(speaker_requests(llm, 1))
 
   llm.failing = False
-  await act(runner, 'retry_verification')
+  await act(env, runner, 'retry_verification')
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   rounds = await repo(env).list_rounds('d1')
   assert [(r.round_number, r.status, r.attempt) for r in rounds] == [
     (1, COMPLETED, 2),
@@ -137,6 +145,7 @@ async def test_retry_after_failure_continues_and_completes(env: Env) -> None:
   assert [(r.number, r.status) for r in played] == [
     (1, RoundStatus.COMPLETED),
     (2, RoundStatus.COMPLETED),
+    (3, RoundStatus.CANCELLED),
   ]
   # The retried round's findings reach round 2 as feedback.
   assert all(
@@ -162,12 +171,12 @@ async def test_repeated_retries_keep_history_without_duplicates(
   llm = FlakyVerifier()
   runner = await awaiting(env, llm, max_cost_eur=Decimal('5'))
 
-  await act(runner, 'retry_verification')
+  await act(env, runner, 'retry_verification')
   assert (await status_of(env))[0] is DebateStatus.AWAITING_VERIFICATION
   llm.failing = False
-  await act(runner, 'retry_verification')
+  await act(env, runner, 'retry_verification')
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   [verification] = await repo(env).list_rounds('d1')
   attempts = await repo(env).list_attempts('d1')
   assert [(a.attempt, a.status) for a in attempts] == [
@@ -199,9 +208,9 @@ async def test_skip_continues_without_verification(env: Env) -> None:
   runner = await awaiting(env, llm, rounds=2)
   llm.failing = False
 
-  await act(runner, 'skip_verification')
+  await act(env, runner, 'skip_verification')
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   rounds = await repo(env).list_rounds('d1')
   assert [(r.status, r.error) for r in rounds] == [
     (RoundVerificationStatus.SKIPPED, LLM_ERROR),
@@ -223,7 +232,7 @@ async def test_skip_continues_without_verification(env: Env) -> None:
     ('retry_verification', COMPLETED),
   ],
 )
-async def test_a_failed_final_round_waits_then_finishes(
+async def test_a_failed_round_waits_then_the_next_round_starts(
   env: Env, action: str, outcome: RoundVerificationStatus
 ) -> None:
   llm = FlakyVerifier()
@@ -233,13 +242,18 @@ async def test_a_failed_final_round_waits_then_finishes(
   )
   llm.failing = False
 
-  await act(runner, action)
+  await act(env, runner, action)
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   [verification] = await repo(env).list_rounds('d1')
   assert verification.status is outcome
-  # No new round and no new turn after the last one.
-  assert len(await SqliteRoundRepository(env.conn).list_rounds('d1')) == 1
+  # No round limit: the next round started (the helper stopped the debate
+  # as it did, before any turn).
+  rounds = await SqliteRoundRepository(env.conn).list_rounds('d1')
+  assert [r.status for r in rounds] == [
+    RoundStatus.COMPLETED,
+    RoundStatus.CANCELLED,
+  ]
   assert (
     len([r for r in llm.requests if r.metadata['purpose'] == 'intervention'])
     == turns
@@ -278,7 +292,7 @@ async def test_decisions_require_an_awaiting_debate(env: Env) -> None:
       await getattr(runner, action)('d1')
     assert caught.value.status is DebateStatus.CREATED
 
-  await act(runner, 'start')
+  await act(env, runner, 'start')
   with pytest.raises(DebateNotAwaitingVerificationError):
     await runner.retry_verification('d1')
 
@@ -313,10 +327,10 @@ async def test_an_awaiting_debate_survives_a_restart(env: Env) -> None:
   recovered = await reconcile(env)
   # A fresh runner (a new process) takes the decision.
   runner = env.runner(documentary.fake_llm(), env.provider)
-  await act(runner, 'retry_verification')
+  await act(env, runner, 'retry_verification')
 
   assert recovered == []
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
 
 
 async def test_a_crash_during_a_retry_keeps_the_debate_awaiting(
@@ -350,9 +364,9 @@ async def test_a_crash_during_a_retry_keeps_the_debate_awaiting(
   assert all(r.accounting_status != 'pending' for r in records)
 
   runner = env.runner(documentary.fake_llm(), env.provider)
-  await act(runner, 'retry_verification')
+  await act(env, runner, 'retry_verification')
 
-  assert (await status_of(env))[0] is DebateStatus.FINISHED
+  assert (await status_of(env))[0] is DebateStatus.STOPPED
   rounds = await repo(env).list_rounds('d1')
   assert [(r.round_number, r.status, r.attempt) for r in rounds] == [
     (1, COMPLETED, 3),

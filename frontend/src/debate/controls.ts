@@ -4,6 +4,8 @@
 // rejected there.
 //
 // - pause: only `running` (pausing / paused would be an accepted no-op).
+// - end round: `running` and `paused` (a paused round is closed at once and
+//   the debate stays paused; running cuts the turn in progress).
 // - resume: `paused` (any reason; the budget is re-checked by the server)
 //   and `interrupted` unless the reason contains `checkpoint_mismatch`.
 // - stop, messages and topic changes: every non-terminal status except
@@ -18,6 +20,7 @@ import type { CommandType } from './protocol.ts'
 
 export interface ModeratorAvailability {
   pause: boolean
+  endRound: boolean
   resume: boolean
   stop: boolean
   message: boolean
@@ -42,6 +45,7 @@ export function moderatorAvailability(
   const live = !TERMINAL.has(status) && status !== 'created'
   return {
     pause: status === 'running',
+    endRound: status === 'running' || status === 'paused',
     resume:
       status === 'paused' ||
       (status === 'interrupted' &&
@@ -55,7 +59,7 @@ export function moderatorAvailability(
 
 // Pending commands grouped by the control that sent them.
 export interface PendingControls {
-  // A lifecycle command (start, pause, resume, stop) waiting for its ack:
+  // A lifecycle command (start, pause, resume, end round, stop) waiting for its ack:
   // the other lifecycle buttons wait too.
   lifecycle: CommandType | null
   message: boolean
@@ -68,6 +72,7 @@ const LIFECYCLE: ReadonlySet<CommandType> = new Set([
   'start',
   'pause',
   'resume',
+  'end_round',
   'stop',
 ])
 

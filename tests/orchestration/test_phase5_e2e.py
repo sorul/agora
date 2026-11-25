@@ -45,7 +45,7 @@ from tests.orchestration.test_pause_resume import (
   service_for,
 )
 from tests.orchestration.test_repetition_runs import Scripted, with_settings
-from tests.orchestration.test_runner import PARTY_IDS, Env
+from tests.orchestration.test_runner import PARTY_IDS, Env, run_until
 
 env = test_runner.env
 
@@ -86,15 +86,13 @@ class Circular:
 
 async def run_circular(env: Env) -> FakeLLM:
   await env.create(
-    rounds=2,
-    max_interventions_per_round=6,
     party_ids=(A, B, C),
     parallel_openings=False,
   )
   llm = FakeLLM(responder=Circular())
   runner = env.runner(llm)
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
   return llm
 
 
@@ -194,8 +192,6 @@ async def test_a_resumed_round_rebuilds_the_circular_pair(env: Env) -> None:
   # Held at B2's first flag (every flag row of B2 is already stored).
   env.bus = GatedBus('intervention.flagged', nth=3)
   await env.create(
-    rounds=2,
-    max_interventions_per_round=6,
     party_ids=(A, B, C),
     parallel_openings=False,
   )
@@ -211,9 +207,9 @@ async def test_a_resumed_round_rebuilds_the_circular_pair(env: Env) -> None:
   assert not any(s.get('circular_pairs') for s in before)
 
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   resumed = [
     CoordinatorState.model_validate(s)
     for s in (await coordinators(env))[len(before) :]
@@ -239,8 +235,6 @@ async def test_a_resumed_debate_keeps_the_flagged_party_last(
   env = with_settings(env, hybrid_coordination_enabled=False)
   env.bus = GatedBus('round.verified', nth=2)
   await env.create(
-    rounds=3,
-    max_interventions_per_round=4,
     party_ids=(A, B, C),
     parallel_openings=False,
   )
@@ -265,12 +259,12 @@ async def test_a_resumed_debate_keeps_the_flagged_party_last(
         checkpointer=saver,
       )
       await second.resume('d1')
-      await second.wait('d1')
+      await run_until(env, second, rounds=3)
   else:
     await runner.resume('d1')
-    await runner.wait('d1')
+    await run_until(env, runner, rounds=3)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   after = await SqliteDebateRepository(env.conn).list_interventions('d1')
   round_three = [t for t in after if t.round_number == 3]
   assert round_three[0].speaker_id == B
@@ -336,8 +330,6 @@ async def test_moderator_controls_work_on_top_of_phase5_features(
   bus = HoldingBus()
   env.bus = bus
   await env.create(
-    rounds=2,
-    max_interventions_per_round=6,
     party_ids=(A, B, C),
     max_cost_eur=Decimal('5'),
   )
@@ -401,7 +393,7 @@ async def test_moderator_controls_work_on_top_of_phase5_features(
   limit = math.ceil(guard.committed * 100) / 100
   await accepted(order('set_budget', 'c-budget', max_cost_eur=limit))
   bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
   assert await status() == (DebateStatus.PAUSED, 'budget_exhausted')
   total = await SqliteCostRepository(env.conn).total_for_debate('d1')
   assert total <= Decimal(str(limit))

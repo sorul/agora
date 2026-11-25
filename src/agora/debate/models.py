@@ -76,8 +76,11 @@ class EvidenceStatus(StrEnum):
 class DebateConfig(BaseModel):
   """Tunable limits of a debate, validated on construction.
 
-  Unknown keys (such as the retired `max_intervention_tokens`) are ignored
-  so older stored configurations keep loading; missing ones (such as
+  Unknown keys (such as the retired `max_intervention_tokens`, `rounds`
+  and `max_interventions_per_round`) are ignored so older stored
+  configurations keep loading; a debate has no round or turn limit, the
+  moderator ends rounds (`end_round`) and the debate (`stop`); missing
+  ones (such as
   `fact_check_enabled` in configurations stored before Phase 3) take
   their default. `fact_check_enabled` only has an effect in documentary
   mode: simulation rounds are never fact-checked.
@@ -91,8 +94,6 @@ class DebateConfig(BaseModel):
 
   model_config = ConfigDict(frozen=True)
 
-  rounds: Annotated[int, Field(ge=1)] = 3
-  max_interventions_per_round: Annotated[int, Field(ge=1)] = 10
   max_words_per_intervention: Annotated[int, Field(ge=20, le=2000)] = 300
   grounding_mode: GroundingMode = 'simulation'
   parallel_openings: bool = True

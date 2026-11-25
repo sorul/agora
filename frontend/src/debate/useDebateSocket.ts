@@ -96,6 +96,7 @@ const STATE_CHANGES: ReadonlySet<CommandRequest['type']> = new Set([
   'stop',
   'pause',
   'resume',
+  'end_round',
   'retry_verification',
   'skip_verification',
 ])
@@ -263,6 +264,7 @@ export function useDebateSocket(debateId: string) {
   const stop = useCallback(() => send({ type: 'stop' }), [send])
   const pause = useCallback(() => send({ type: 'pause' }), [send])
   const resume = useCallback(() => send({ type: 'resume' }), [send])
+  const endRound = useCallback(() => send({ type: 'end_round' }), [send])
   const retryVerification = useCallback(
     () => send({ type: 'retry_verification' }),
     [send],
@@ -302,6 +304,7 @@ export function useDebateSocket(debateId: string) {
     stop,
     pause,
     resume,
+    endRound,
     retryVerification,
     skipVerification,
     sendModeratorMessage,

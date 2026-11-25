@@ -14,7 +14,6 @@ interface DebateStatusBarProps {
   reason: string | null
   message: string | null
   currentRound: number | null
-  totalRounds: number
   costs: Costs | null
   participants?: Party[]
   // Shown only when the moderator changed it (it differs from the
@@ -50,7 +49,6 @@ export function DebateStatusBar({
   reason,
   message,
   currentRound,
-  totalRounds,
   costs,
   participants = [],
   currentTopic = null,
@@ -74,7 +72,7 @@ export function DebateStatusBar({
         <div>
           <dt>Ronda actual</dt>
           <dd>
-            {currentRound === null ? '—' : `${currentRound} de ${totalRounds}`}
+            {currentRound === null ? '—' : String(currentRound)}
           </dd>
         </div>
         <div>

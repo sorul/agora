@@ -379,6 +379,21 @@ describe('useDebateSocket commands', () => {
     })
   })
 
+  it('sends end_round conditional on the status, with no payload', () => {
+    const { hook, socket } = connected('paused')
+    let id: string | null = null
+    act(() => {
+      id = hook.result.current.endRound()
+    })
+
+    expect(socket.sent).toEqual([
+      { type: 'end_round', command_id: id, expected_status: 'paused' },
+    ])
+    expect(hook.result.current.state.pendingCommands).toEqual({
+      [id!]: 'end_round',
+    })
+  })
+
   it('resolves a pending command on its ack', () => {
     const { hook, socket } = connected('paused')
     let id: string | null = null

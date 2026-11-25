@@ -3,7 +3,6 @@ under `tmp_path`): persisted as moderator rows, directing the next turn,
 cutting the turn in progress, and changing the topic of later turns."""
 
 import asyncio
-from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,7 +25,6 @@ from agora.knowledge.retrieval import RetrievalService
 from agora.llm.fake import FakeLLM
 from agora.llm.ports import LLMRequest
 from agora.orchestration.commands import ModeratorCommandService
-from agora.orchestration.coordinator.state import per_agent_cap
 from agora.orchestration.events import DebateEvent
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
@@ -39,7 +37,7 @@ from tests.orchestration.test_pause_resume import (
   start_and_pause_mid_stream,
   until,
 )
-from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm
+from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm, run_until
 
 env = test_runner.env
 
@@ -76,18 +74,11 @@ def started(env: Env) -> list[dict[str, Any]]:
   return [e.payload for e in env.bus.of_type('intervention.started')]
 
 
-def assert_unique_turns(
-  rows: list[Intervention], *, max_per_round: int
-) -> None:
+def assert_unique_turns(rows: list[Intervention]) -> None:
   sequences = [i.sequence for i in rows]
   assert sequences == sorted(set(sequences))
   party = turns(rows)
   assert len({i.id for i in party}) == len(party)
-  for number in {i.round_number for i in party}:
-    in_round = [i for i in party if i.round_number == number]
-    assert len(in_round) <= max_per_round
-    counts = Counter(i.speaker_id for i in in_round)
-    assert max(counts.values()) <= per_agent_cap(max_per_round, len(PARTY_IDS))
 
 
 def service(env: Env, runner: DebateRunner) -> ModeratorCommandService:
@@ -97,7 +88,7 @@ def service(env: Env, runner: DebateRunner) -> ModeratorCommandService:
 
 
 async def test_message_to_all_while_paused_is_persisted_only(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   await start_and_pause_mid_stream(env, runner)
@@ -129,9 +120,9 @@ async def test_message_to_all_while_paused_is_persisted_only(env: Env) -> None:
 
   requests = len(llm.requests)
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   first = prompt(llm.requests[requests])
   assert 'Mensajes del moderador' in first
   assert (
@@ -145,7 +136,7 @@ async def test_message_to_all_while_paused_is_persisted_only(env: Env) -> None:
 async def test_directed_question_is_answered_next_then_dynamic(
   env: Env,
 ) -> None:
-  await env.create(rounds=2, max_interventions_per_round=4)
+  await env.create()
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   await start_and_pause_mid_stream(env, runner, completed=2)
@@ -157,10 +148,10 @@ async def test_directed_question_is_answered_next_then_dynamic(
 
   await runner.moderate('d1', ask('¿Cómo lo financiaría?', target))
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   after = await stored(env)
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   resumed = started(env)[turns_before:]
   assert resumed[0]['party_id'] == target
   assert resumed[0]['reason'] == 'moderator_priority'
@@ -172,13 +163,13 @@ async def test_directed_question_is_answered_next_then_dynamic(
   assert 'Pregunta dirigida a ti: «¿Cómo lo financiaría?»' in answer
   later = prompt(llm.requests[requests + 1])
   assert 'El moderador se ha dirigido a ti' not in later
-  assert_unique_turns(after, max_per_round=4)
+  assert_unique_turns(after)
 
 
 async def test_invalid_recipients_and_references_are_rejected(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
   before = await stored(env)
@@ -218,9 +209,7 @@ async def test_invalid_recipients_and_references_are_rejected(
 async def test_message_mid_generation_cuts_the_turn_and_continues(
   env: Env,
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=4
-  )
+  await env.create(parallel_openings=False)
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   done = 0
@@ -240,7 +229,7 @@ async def test_message_mid_generation_cuts_the_turn_and_continues(
 
   # Acknowledged once persisted and relaunched: still running.
   assert runner.is_running('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   after = await stored(env)
   [cancelled] = env.bus.of_type('intervention.cancelled')
   assert cancelled.payload == {'reason': 'moderator_message'}
@@ -252,19 +241,19 @@ async def test_message_mid_generation_cuts_the_turn_and_continues(
   ).list_for_debate('d1')
   [cut] = [c for c in costs if c.intervention_id == cancelled.intervention_id]
   assert cut.accounting_status == 'incomplete'
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   assert 'pausing' not in statuses(env)
   assert 'paused' not in statuses(env)
-  assert_unique_turns(after, max_per_round=4)
+  assert_unique_turns(after)
   # The addressed party answers right after the message.
   following = [i for i in after if i.sequence > row.sequence]
   assert following[0].speaker_id == target
-  assert len(turns(after)) == 4
+  assert len(turns(after)) >= 4
 
 
 async def test_message_between_rounds_cancels_nothing(env: Env) -> None:
   env.bus = GatedBus('round.verified')
-  await env.create(rounds=2, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm())
   await runner.start('d1')
   await asyncio.wait_for(env.bus.reached.wait(), 30)
@@ -273,12 +262,12 @@ async def test_message_between_rounds_cancels_nothing(env: Env) -> None:
   # The run waits inside its round verification: no turn in progress.
   row = await runner.moderate('d1', ask('¿Y usted?', target))
   env.bus.release.set()
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=2)
 
   assert env.bus.of_type('intervention.cancelled') == []
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   after = await stored(env)
-  assert_unique_turns(after, max_per_round=4)
+  assert_unique_turns(after)
   second = [i for i in turns(after) if i.round_number == 2]
   assert second[0].speaker_id == target
   assert second[0].sequence > row.sequence
@@ -287,24 +276,24 @@ async def test_message_between_rounds_cancels_nothing(env: Env) -> None:
 
 
 async def test_moderator_messages_count_against_no_cap(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
 
   for n in range(3):
     await runner.moderate('d1', ask(f'Pregunta {n}'))
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   after = await stored(env)
   assert len(moderator_rows(after)) == 3
-  # The round still ends at four party turns, as without messages.
-  assert len(turns(after)) == 4
+  # Messages add no party turn of their own: everyone still spoke.
+  assert len(turns(after)) >= 4
   assert {i.speaker_id for i in turns(after)} == set(PARTY_IDS)
 
 
 async def test_duplicate_and_stale_messages_apply_once(env: Env) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
   commands = service(env, runner)
@@ -337,7 +326,7 @@ async def test_duplicate_and_stale_messages_apply_once(env: Env) -> None:
 async def test_created_and_finished_debates_reject_moderator_input(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=2)
+  await env.create()
   runner = env.runner(fake_llm())
 
   async def rejected() -> None:
@@ -348,8 +337,8 @@ async def test_created_and_finished_debates_reject_moderator_input(
 
   await rejected()
   await runner.start('d1')
-  await runner.wait('d1')
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  await run_until(env, runner, rounds=1)
+  assert (await env.debate()).status is DebateStatus.STOPPED
   await rejected()
 
   assert moderator_rows(await stored(env)) == []
@@ -387,8 +376,6 @@ def documentary_runner(
 
 async def test_topic_change_steers_retrieval_and_prompts(env: Env) -> None:
   await env.create(
-    rounds=1,
-    max_interventions_per_round=4,
     grounding_mode='documentary',
     fact_check_enabled=False,
   )
@@ -402,7 +389,7 @@ async def test_topic_change_steers_retrieval_and_prompts(env: Env) -> None:
 
   row = await runner.moderate('d1', parse_topic_change({'topic': NEW_TOPIC}))
   await runner.resume('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   assert row.kind is InterventionKind.TOPIC_CHANGE
   assert row.content == NEW_TOPIC
@@ -418,15 +405,13 @@ async def test_topic_change_steers_retrieval_and_prompts(env: Env) -> None:
   )
   assert f'Tema anterior: «{initial}»' in text
   assert 'Pregunta inicial del debate' not in text
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
 
 
 async def test_topic_change_while_streaming_applies_from_the_next_turn(
   env: Env,
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=4
-  )
+  await env.create(parallel_openings=False)
   llm = fake_llm(delay=0.005)
   runner = env.runner(llm)
   done = 0
@@ -442,18 +427,19 @@ async def test_topic_change_while_streaming_applies_from_the_next_turn(
     live = runner.live('d1')
     assert live is not None
     row = await runner.moderate('d1', parse_topic_change({'topic': NEW_TOPIC}))
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   after = await stored(env)
   assert env.bus.of_type('intervention.cancelled') == []
-  assert (await env.debate()).status is DebateStatus.FINISHED
+  assert (await env.debate()).status is DebateStatus.STOPPED
   # Placed after the turn in progress, which keeps its sequence.
   [in_flight] = [i for i in after if i.id == live.intervention_id]
   assert row.sequence == in_flight.sequence + 1
-  assert_unique_turns(after, max_per_round=4)
-  assert len(turns(after)) == 4
+  assert_unique_turns(after)
+  assert len(turns(after)) >= 4
   topics = [
     'Tema actual del debate (fijado por el moderador)' in prompt(r)
     for r in llm.requests
   ]
-  assert topics == [False, False, True, True]
+  assert topics[:2] == [False, False]
+  assert all(topics[2:])

@@ -1,4 +1,3 @@
-import math
 import random
 from itertools import pairwise
 
@@ -14,7 +13,6 @@ from agora.orchestration.coordinator import (
   apply_intervention,
   decide,
   default_rules,
-  per_agent_cap,
   start_round,
 )
 
@@ -23,13 +21,9 @@ def participants(*acronyms: str) -> tuple[ParticipantRef, ...]:
   return tuple(ParticipantRef(party_id=a.lower(), acronym=a) for a in acronyms)
 
 
-def new_state(
-  *acronyms: str, round_number: int = 1, max_per_round: int = 10
-) -> CoordinatorState:
+def new_state(*acronyms: str, round_number: int = 1) -> CoordinatorState:
   return CoordinatorState(
-    participants=participants(*acronyms),
-    round_number=round_number,
-    max_interventions_per_round=max_per_round,
+    participants=participants(*acronyms), round_number=round_number
   )
 
 
@@ -51,6 +45,21 @@ def run_round(
     content = lines.pop(0) if len(lines) > 1 else lines[0]
     state = apply_intervention(state, decision.party_id, content)
   raise AssertionError('round did not terminate')
+
+
+def take_turns(
+  state: CoordinatorState, say: dict[str, str], count: int
+) -> list[tuple[str, str]]:
+  """The next `count` turns of a round that never ends by itself."""
+  turns: list[tuple[str, str]] = []
+  for _ in range(count):
+    decision = decide(state)
+    assert isinstance(decision, SpeakerSelected)
+    turns.append((decision.party_id, decision.reason))
+    state = apply_intervention(
+      state, decision.party_id, say.get(decision.party_id, '')
+    )
+  return turns
 
 
 def speakers(turns: list[tuple[str, str]]) -> list[str]:
@@ -88,7 +97,6 @@ def test_real_handles_route_replies_within_the_debate() -> None:
       ParticipantRef(party_id='democracia21', acronym='D21'),
     ),
     round_number=1,
-    max_interventions_per_round=10,
   )
 
   turns, _, _ = run_round(
@@ -130,7 +138,7 @@ def test_no_consecutive_turns_when_alternatives_exist() -> None:
   # Last speaker of the previous round must not open this round.
   state = state.model_copy(update={'last_speaker': 'pfn'})
 
-  turns, _, _ = run_round(state, {'ufs': ['@PFN'], 'pfn': ['@UFS']})
+  turns = take_turns(state, {'ufs': '@PFN', 'pfn': '@UFS'}, 12)
 
   order = speakers(turns)
   assert order[0] != 'pfn'
@@ -153,45 +161,43 @@ def test_pending_reply_for_last_speaker_waits_for_alternative() -> None:
   assert decision.party_id != 'ufs'
 
 
-def test_round_ends_at_max_interventions() -> None:
-  turns, end, _ = run_round(
-    new_state('PFN', 'UFS', round_number=2, max_per_round=3),
-    {'pfn': ['@UFS'], 'ufs': ['@PFN']},
-  )
+def test_a_round_has_no_turn_limit() -> None:
+  # Mutual mentions keep the exchange going: only the moderator ends it.
+  state = new_state('PFN', 'UFS', round_number=2)
 
-  assert len(turns) == 3
-  assert end.reason == 'max_interventions'
+  for _ in range(60):
+    decision = decide(state)
+    assert isinstance(decision, SpeakerSelected)
+    state = apply_intervention(
+      state, decision.party_id, '@UFS' if decision.party_id == 'pfn' else '@PFN'
+    )
 
-
-def test_per_agent_cap_formula() -> None:
-  assert per_agent_cap(10, 2) == 6
-  assert per_agent_cap(10, 3) == 5
-  assert per_agent_cap(1, 4) == 2
+  assert len(state.interventions) == 60
 
 
-def test_monopoly_guard_limits_each_agent_per_round() -> None:
-  # Everyone keeps mentioning PFN; PFN must stop at its cap.
+def test_a_party_may_speak_again_and_again_when_it_is_always_addressed() -> (
+  None
+):
+  # Everyone keeps mentioning PFN: there is no per-agent cap, so it keeps
+  # replying (never twice in a row while another party can speak).
   state = new_state('PFN', 'UFS', 'MFC', 'AFL', round_number=2)
-  cap = per_agent_cap(10, 4)
+  script = {
+    'ufs': ['@PFN'],
+    'mfc': ['@PFN'],
+    'afl': ['@PFN'],
+    'pfn': ['@UFS @MFC'],
+  }
+  turns: list[str] = []
+  for _ in range(40):
+    decision = decide(state)
+    assert isinstance(decision, SpeakerSelected)
+    turns.append(decision.party_id)
+    state = apply_intervention(
+      state, decision.party_id, script.get(decision.party_id, [''])[0]
+    )
 
-  turns, _, _ = run_round(
-    state,
-    {'ufs': ['@PFN'], 'mfc': ['@PFN'], 'afl': ['@PFN'], 'pfn': ['@UFS @MFC']},
-  )
-
-  counts = {p: speakers(turns).count(p) for p in set(speakers(turns))}
-  assert max(counts.values()) <= cap
-  assert counts['pfn'] == cap
-
-
-def test_ping_pong_between_two_parties_terminates() -> None:
-  turns, end, _ = run_round(
-    new_state('PFN', 'UFS', 'MFC', round_number=2, max_per_round=10),
-    {'pfn': ['@UFS'], 'ufs': ['@PFN']},
-  )
-
-  assert len(turns) <= 10
-  assert isinstance(end, EndRound)
+  assert turns.count('pfn') > 6
+  assert all(a != b for a, b in pairwise(turns))
 
 
 def test_balance_prefers_fewest_then_least_recent_then_order() -> None:
@@ -216,20 +222,6 @@ def test_moderator_directive_has_priority_and_is_consumed() -> None:
   assert decide(state) == SpeakerSelected(party_id='pfn', reason='opening')
 
 
-def test_moderator_directive_ignored_when_target_at_cap() -> None:
-  state = new_state('PFN', 'UFS', round_number=2, max_per_round=10)
-  # cap for (10, 2) is 6: pfn reaches it while the round is still open.
-  for speaker in ['pfn', 'ufs', 'pfn', 'ufs', 'pfn', 'pfn', 'pfn', 'pfn']:
-    state = apply_intervention(state, speaker, '')
-  state = state.model_copy(update={'moderator_directive': 'pfn'})
-
-  decision = decide(state)
-
-  # The capped target cannot take the directive; everyone has spoken.
-  assert state.count('pfn') == state.cap == 6
-  assert decision == EndRound(reason='all_spoke')
-
-
 def test_start_round_resets_round_but_keeps_last_speaker() -> None:
   state = new_state('PFN', 'UFS')
   state = apply_intervention(state, 'pfn', '@UFS')
@@ -241,21 +233,6 @@ def test_start_round_resets_round_but_keeps_last_speaker() -> None:
   assert next_round.pending_replies == ()
   assert next_round.last_speaker == 'pfn'
   assert decide(next_round) == SpeakerSelected(party_id='ufs', reason='balance')
-
-
-@pytest.mark.parametrize('max_per_round', [1, 2, 3, 7])
-def test_two_participant_edge_cases(max_per_round: int) -> None:
-  state = new_state('PFN', 'UFS', round_number=1, max_per_round=max_per_round)
-
-  turns, end, _ = run_round(state, {'pfn': ['@UFS'], 'ufs': ['@PFN']})
-
-  order = speakers(turns)
-  # Mutual mentions keep the exchange going until the round limit.
-  assert len(order) == max_per_round
-  assert end.reason == 'max_interventions'
-  assert all(a != b for a, b in pairwise(order))
-  assert order[0] == 'pfn'
-  assert isinstance(end, EndRound)
 
 
 def test_state_is_json_round_trippable() -> None:
@@ -276,7 +253,6 @@ def test_state_requires_two_unique_participants() -> None:
         ParticipantRef(party_id='a', acronym='BB'),
       ),
       round_number=1,
-      max_interventions_per_round=3,
     )
 
 
@@ -295,39 +271,26 @@ def test_default_rules_order() -> None:
   ]
 
 
-def test_always_terminates_under_random_mentions() -> None:
+def test_random_mentions_never_repeat_a_turn_while_others_can_speak() -> None:
   rng = random.Random(20260601)
   acronym_pool = ['PFN', 'UFS', 'MFC', 'AFL', 'BCD']
-  for _ in range(500):
+  for _ in range(200):
     n = rng.randint(2, 5)
     acronyms = acronym_pool[:n]
-    max_per_round = rng.randint(1, 15)
-    cap = math.ceil(max_per_round / n) + 1
-    state = new_state(
-      *acronyms,
-      round_number=rng.randint(1, 3),
-      max_per_round=max_per_round,
-    ).model_copy(update={'last_speaker': rng.choice([None, 'pfn'])})
-    counts: dict[str, int] = {}
+    state = new_state(*acronyms, round_number=rng.randint(1, 3)).model_copy(
+      update={'last_speaker': rng.choice([None, 'pfn'])}
+    )
     last = state.last_speaker
-    for _step in range(max_per_round + 1):
+    for _step in range(30):
       decision: Decision = decide(state)
       if isinstance(decision, EndRound):
+        assert decision.reason == 'all_spoke'
         break
       speaker = decision.party_id
-      counts[speaker] = counts.get(speaker, 0) + 1
-      assert counts[speaker] <= cap
       if last is not None and speaker == last:
-        others = [
-          a.lower()
-          for a in acronyms
-          if a.lower() != last and counts.get(a.lower(), 0) < cap
-        ]
+        others = [a.lower() for a in acronyms if a.lower() != last]
         assert not others, 'consecutive turn despite alternatives'
       mentioned = rng.sample(acronyms, rng.randint(0, n))
       content = ' '.join(f'@{a}' for a in mentioned)
       state = apply_intervention(state, speaker, content)
       last = speaker
-    else:
-      raise AssertionError('coordinator exceeded max interventions')
-    assert sum(counts.values()) <= max_per_round

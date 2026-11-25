@@ -20,15 +20,12 @@ from agora.orchestration.coordinator import (
 NO_SIGNALS = SignalContext()
 
 
-def state(
-  *, round_number: int = 2, max_per_round: int = 9, **update: object
-) -> CoordinatorState:
+def state(*, round_number: int = 2, **update: object) -> CoordinatorState:
   base = CoordinatorState(
     participants=tuple(
       ParticipantRef(party_id=a.lower(), acronym=a) for a in ('AA', 'BB', 'CC')
     ),
     round_number=round_number,
-    max_interventions_per_round=max_per_round,
     challenge_tracking=True,
   )
   return base.model_copy(update=update)
@@ -157,14 +154,7 @@ def test_a_capped_pair_exchange_is_not_offered() -> None:
   assert detect_ambiguity(s, explain(s), NO_SIGNALS) is None
 
 
-def test_ineligible_and_consecutive_speakers_are_not_offered() -> None:
-  # Cap: ceil(3 / 3) + 1 = 2 turns per party in a 3-turn round.
-  s = state(max_per_round=3)
-  s = record_turn(record_turn(s, 'aa', ()), 'bb', ())
-  s = record_turn(s, 'aa', ())
-  assert not s.is_eligible('aa')
-  assert tied_candidates(s) == ('cc',)
-
+def test_consecutive_speakers_are_not_offered() -> None:
   t = record_turn(record_turn(state(), 'aa', ()), 'bb', ())
   t = record_turn(record_turn(t, 'cc', ()), 'aa', ())
   # bb and cc tie on one turn; aa has two and spoke last.

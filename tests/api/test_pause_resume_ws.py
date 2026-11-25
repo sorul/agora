@@ -13,7 +13,7 @@ from tests.api.test_moderator_commands import is_ack, stored_commands
 
 # Long turns: the debate cannot finish before a pause is handled, even
 # on a loaded machine.
-SLOW = {'max_words_per_intervention': 200, 'max_interventions_per_round': 3}
+SLOW = {'max_words_per_intervention': 200}
 
 
 def is_token(message: dict[str, Any]) -> bool:
@@ -68,7 +68,7 @@ def test_pause_and_resume_are_acknowledged_after_persisting(
     ack = next(m for m in resumed if is_ack(m))
     assert ack['type'] == 'command.accepted'
     assert statuses(resumed)[0] == 'running'
-    assert statuses(resumed)[-1] == 'finished'
+    assert statuses(resumed)[-1] == 'stopped'
     assert stored_commands(slow_settings, debate_id) == [
       ('c-start', 'start', 'accepted', None),
       ('c-pause', 'pause', 'accepted', None),
@@ -146,4 +146,4 @@ def test_a_paused_debate_is_not_resumed_by_a_restart_or_reconnect(
 
   ack = next(m for m in messages if is_ack(m))
   assert ack['type'] == 'command.accepted'
-  assert statuses(messages)[-1] == 'finished'
+  assert statuses(messages)[-1] == 'stopped'

@@ -15,8 +15,8 @@ status moves forward only, once:
 
 The terminal outcomes are written with the terminal debate status (see
 `TERMINAL_OUTCOMES`); pausing, resuming or restarting leaves pending
-questions untouched. A question the target could no longer answer is
-refused when asked (`QUESTION_UNANSWERABLE`), so nothing pending is ever
+questions untouched. A question is never refused for lack of
+turns (a debate has no round or turn limit), so nothing pending is ever
 silently left behind.
 """
 
@@ -34,13 +34,6 @@ class DirectedQuestionStatus(StrEnum):
   CANCELLED = 'cancelled'
   UNANSWERABLE = 'unanswerable'
 
-
-QUESTION_UNANSWERABLE = 'question_unanswerable'
-QUESTION_UNANSWERABLE_MESSAGE = (
-  'La pregunta no se puede programar: con los límites actuales del debate'
-  ' (rondas e intervenciones por ronda) el partido destinatario ya no'
-  ' tiene ningún turno posible.'
-)
 
 # The outcome of a question still pending when the debate reaches each
 # terminal status: `(status, reason)`.

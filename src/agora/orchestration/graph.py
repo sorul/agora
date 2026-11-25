@@ -1,7 +1,8 @@
 """Dynamic debate graph.
 
 `initialize → select_speaker → (speak → select_speaker)* → end_round →
-fact_check → (select_speaker … | finish)`. The deterministic coordinator
+fact_check → select_speaker …`: the graph has no finish node, the debate
+ends only through `stop` or its budget. The deterministic coordinator
 decides each turn; only a real balance tie may be broken by the hybrid
 coordinator's LLM, asked outside the transcript lock (see
 `orchestration.hybrid_coordinator`). Nodes close over a `DebateContext`
@@ -42,7 +43,7 @@ intervention is persisted; retrieval failures mean "no evidence", never
 a failed debate.
 
 The `fact_check` node verifies every finished round, the last one
-included, before the next round starts or the debate finishes (see
+included, before the next round starts (see
 `orchestration.fact_check`). A failed verification raises
 `VerificationAwaitingDecision` out of the graph instead of advancing: the
 runner leaves the debate `awaiting_verification`, and once the moderator
@@ -97,7 +98,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import uuid4
 
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import START, StateGraph
 
 from agora.billing.budget import BudgetExceededError, BudgetGuard
 from agora.debate.challenges import Challenge, ChallengeStatus
@@ -339,6 +340,10 @@ class DebateContext:
   # Set (under `transcript_lock`) once the coordinator decided to end the
   # open round; cleared when the next round starts or one is reopened.
   round_ending: bool = False
+  # Set by a moderator `end_round` that cut this run: the next speaker
+  # selection of the open round ends it (reason `moderator_ended`) and
+  # clears it. Never persisted; a new round clears it.
+  end_round_requested: bool = False
   # Diagnostic trace (fail-safe, its own connection); `None` records none.
   trace: TraceRecorder | None = None
   # Repetition detection after each turn (`orchestration.repetition`);
@@ -575,6 +580,7 @@ class DebateContext:
 
   async def begin_round(self, number: int) -> None:
     self.round_ending = False
+    self.end_round_requested = False
     await self.rounds.start_round(self.debate_id, number)
     self.open_round = number
     expired = await self.expire_challenges(number)
@@ -595,10 +601,10 @@ class DebateContext:
     )
 
 
-def recursion_limit(rounds: int, max_interventions_per_round: int) -> int:
-  """Super-step budget: two steps per turn plus round (select, end,
-  fact check) and debate overhead."""
-  return rounds * (max_interventions_per_round * 2 + 5) + 10
+# A debate has no round or turn limit (the moderator ends rounds with
+# `end_round` and the debate with `stop`), so the super-step budget is
+# effectively unbounded instead of derived from a configured size.
+RECURSION_LIMIT = 1_000_000_000
 
 
 def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
@@ -619,7 +625,6 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         for p in ctx.participants
       ),
       round_number=1,
-      max_interventions_per_round=config.max_interventions_per_round,
       challenge_tracking=ctx.challenges is not None,
       max_pair_exchanges=ctx.max_pair_exchanges,
     )
@@ -648,6 +653,14 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         max((i.sequence for i in transcript), default=0) + 1,
       )
       explanation = explain(coordinator)
+      if ctx.end_round_requested:
+        ctx.end_round_requested = False
+        explanation = Explanation(
+          EndRound(reason='moderator_ended'),
+          None,
+          (),
+          explanation.eligible,
+        )
       decision = explanation.decision
       ctx.turn_sequence = (
         next_sequence if isinstance(decision, SpeakerSelected) else None
@@ -776,7 +789,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         'reason': decision.reason,
       },
     )
-    return {'decision': None, 'done': number >= config.rounds}
+    return {'decision': None}
 
   async def fact_check(state: DebateGraphState) -> dict[str, Any]:
     coordinator = _coordinator(state)
@@ -789,8 +802,6 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         round_number=number,
         interventions=interventions,
       )
-    if state['done']:
-      return {}
     await ctx.begin_round(number + 1)
     return {
       'coordinator': start_round(coordinator, number + 1).model_dump(
@@ -798,20 +809,11 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
       ),
     }
 
-  async def finish(state: DebateGraphState) -> dict[str, Any]:
-    await ctx.set_status(DebateStatus.FINISHED)
-    return {}
-
   def after_select(state: DebateGraphState) -> Literal['speak', 'end_round']:
     decision = state['decision'] or {}
     return (
       'speak' if decision.get('kind') == 'speaker_selected' else 'end_round'
     )
-
-  def after_round(
-    state: DebateGraphState,
-  ) -> Literal['select_speaker', 'finish']:
-    return 'finish' if state['done'] else 'select_speaker'
 
   graph = StateGraph(DebateGraphState)
   graph.add_node('initialize', initialize)
@@ -819,7 +821,6 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   graph.add_node('speak', speak)
   graph.add_node('end_round', end_round)
   graph.add_node('fact_check', fact_check)
-  graph.add_node('finish', finish)
   graph.add_edge(START, 'initialize')
   graph.add_edge('initialize', 'select_speaker')
   graph.add_conditional_edges(
@@ -827,10 +828,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
   )
   graph.add_edge('speak', 'select_speaker')
   graph.add_edge('end_round', 'fact_check')
-  graph.add_conditional_edges(
-    'fact_check', after_round, ['select_speaker', 'finish']
-  )
-  graph.add_edge('finish', END)
+  graph.add_edge('fact_check', 'select_speaker')
   return graph
 
 

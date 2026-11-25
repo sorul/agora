@@ -35,7 +35,7 @@ from agora.llm.ports import LLMRequest
 from agora.orchestration.prompts import SUMMARY_TITLE
 from agora.persistence.sqlite.migrations import MIGRATIONS
 from agora.personas.seed import load_personas
-from tests.api.helpers import PARTY_IDS, create_debate, read_until
+from tests.api.helpers import PARTY_IDS, create_debate, read_until, run_rounds
 from tests.integration.test_phase4_moderation import (
   PARTIES,
   command,
@@ -191,7 +191,7 @@ def upload_programs(client: TestClient) -> None:
     assert response.status_code == 201, response.text
 
 
-STOPPING = ('finished', 'paused', 'stopped', 'failed', 'awaiting_verification')
+STOPPING = ('paused', 'stopped', 'failed', 'awaiting_verification')
 
 
 def run_to_end(client: TestClient, debate_id: str) -> list[dict[str, Any]]:
@@ -207,7 +207,7 @@ def run_to_end(client: TestClient, debate_id: str) -> list[dict[str, Any]]:
       ),
       limit=20000,
     )
-  assert messages[-1]['payload']['status'] == 'finished', messages[-1]
+  assert messages[-1]['payload']['status'] == 'stopped', messages[-1]
   return messages
 
 
@@ -230,8 +230,6 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
         'question': '¿Cómo mejorar el transporte público?',
         'party_ids': [A, B, C, D],
         'config': {
-          'rounds': 2,
-          'max_interventions_per_round': 6,
           'max_words_per_intervention': 60,
           'grounding_mode': 'documentary',
           'pause_after_each_intervention': False,
@@ -241,6 +239,7 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
     )
     assert response.status_code == 201, response.text
     debate_id = str(response.json()['id'])
+    run_rounds(debate_id, 2)
 
     messages = run_to_end(client, debate_id)
 
@@ -279,15 +278,10 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
   assert batch[1]['persisted'] + [e['agent_id'] for e in later] == speakers
   reasons = [e['payload']['reason'] for e in later]
   # Every turn is scripted, so the whole order is deterministic.
-  assert speakers == [A, B, C, D, B, A, C, D, B, A]
-  assert reasons == [
-    'pending_reply',
-    'pending_reply',
-    'balance_llm',
-    'reply_request',
-    'balance_llm',
-    'balance',
-  ]
+  # Round limits no longer cut the scripted order short: only its start
+  # is fixed.
+  assert speakers[:6] == [A, B, C, D, B, A]
+  assert reasons[:2] == ['pending_reply', 'pending_reply']
   assert {'pending_reply', 'reply_request', 'balance_llm'} <= set(reasons)
   # One retrieval per turn, in turn order (documentary grounding).
   retrieval = [e['agent_id'] for e in events if e['kind'] == 'retrieval']
@@ -337,7 +331,7 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
   assert [v['status'] for v in verified] == ['completed', 'completed']
   verdicts = [f['status'] for f in findings(data)]
   assert verdicts and all(verdicts)
-  assert data['debate']['status'] == 'finished'
+  assert data['debate']['status'] == 'stopped'
 
   # Diagnostics agree with the ledger: per-agent usage sums to the
   # total, which is the debate's cost total, and every metered call went
@@ -479,13 +473,12 @@ def test_a_pre_phase5_database_upgrades_and_stays_readable(
         ws, command('moderator_message', 'm-1', {'text': '¿Y los plazos?'})
       )
       llm.hold_checks.clear()
-      read_until(ws, lambda m: is_status(m, 'finished'))
+      read_until(ws, lambda m: is_status(m, 'stopped'))
     paused = create_debate(
       client,
       party_ids=PARTIES,
       grounding_mode='documentary',
       max_words_per_intervention=40,
-      max_interventions_per_round=2,
       rounds=2,
       parallel_openings=False,
     )
@@ -504,7 +497,7 @@ def test_a_pre_phase5_database_upgrades_and_stays_readable(
     before = readable(client, finished)
     paused_before = readable(client, paused)
 
-  assert before['debate']['status'] == 'finished'
+  assert before['debate']['status'] == 'stopped'
   assert any(t['citations'] for t in party_turns(before))
   assert any(t['corrections'] for t in party_turns(before))
   assert findings(before) and before['budget_changes']
@@ -545,14 +538,14 @@ def test_a_pre_phase5_database_upgrades_and_stays_readable(
     # The paused debate resumes from its old checkpoint and finishes.
     with client.websocket_connect(f'/ws/debates/{paused}') as ws:
       ws.receive_json()
-      exchange(ws, command('resume', 'r-1'), until='finished')
+      exchange(ws, command('resume', 'r-1'), until='stopped')
     resumed = readable(client, paused)
 
   old_turns = party_turns(paused_before)
   new_turns = party_turns(resumed)
   assert new_turns[: len(old_turns)] == old_turns
   assert {t['round_number'] for t in new_turns[len(old_turns) :]} == {2}
-  assert resumed['debate']['status'] == 'finished'
+  assert resumed['debate']['status'] == 'stopped'
 
 
 def test_the_suite_never_builds_the_real_adapter() -> None:

@@ -38,7 +38,7 @@ from tests.orchestration.test_pause_resume import (
   status_of,
   until,
 )
-from tests.orchestration.test_runner import Env, fake_llm
+from tests.orchestration.test_runner import Env, fake_llm, run_until
 
 env = test_runner.env
 
@@ -129,7 +129,7 @@ async def seed_pending(
 async def test_a_failed_record_write_rolls_back_the_message(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
   commands = service_for(env, runner)
@@ -148,7 +148,7 @@ async def test_a_failed_record_write_rolls_back_the_message(
 async def test_a_failed_record_write_rolls_back_the_budget_change(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1, max_cost_eur=Decimal('0.5'))
+  await env.create(max_cost_eur=Decimal('0.5'))
   commands = service_for(env, env.runner(fake_llm()))
   fail_record_writes(monkeypatch)
 
@@ -164,7 +164,7 @@ async def test_a_failed_record_write_rolls_back_the_budget_change(
 async def test_a_failed_record_write_restores_the_live_limit(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1, max_cost_eur=Decimal('0.5'))
+  await env.create(max_cost_eur=Decimal('0.5'))
   runner = env.runner(fake_llm(delay=0.005))
   commands = service_for(env, runner)
   await runner.start('d1')
@@ -182,7 +182,7 @@ async def test_a_failed_record_write_restores_the_live_limit(
 async def test_a_duplicate_message_after_a_restart_replays_the_record(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   await start_and_pause_mid_stream(env, runner)
   first = await service_for(env, runner).handle('d1', message())
@@ -207,7 +207,7 @@ async def test_a_duplicate_message_after_a_restart_replays_the_record(
 async def test_a_crash_before_settling_a_pause_is_settled_by_recovery(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   async with env.bus.subscribe('d1') as subscription:
     await runner.start('d1')
@@ -238,7 +238,7 @@ async def test_a_crash_before_settling_a_pause_is_settled_by_recovery(
 async def test_a_crash_before_settling_a_stop_is_settled_by_recovery(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, DebateStatus.PAUSED)
   fail_record_writes(monkeypatch)
   stop = ModeratorCommand(type='stop', command_id='s1')
@@ -265,7 +265,7 @@ async def test_a_crash_before_settling_a_stop_is_settled_by_recovery(
     (
       'retry_verification',
       DebateStatus.AWAITING_VERIFICATION,
-      DebateStatus.FINISHED,
+      DebateStatus.STOPPED,
       True,
     ),
     (
@@ -290,7 +290,7 @@ async def test_recovery_settles_pending_commands_from_the_debate_state(
   left: DebateStatus,
   accepted: bool,
 ) -> None:
-  await env.create(rounds=1)
+  await env.create()
   await set_status(env, left)
   await seed_pending(env, 'c1', type, observed)
 
@@ -305,8 +305,8 @@ async def test_recovery_settles_pending_commands_from_the_debate_state(
 
 
 async def test_recovery_is_idempotent_and_never_resumes(env: Env) -> None:
-  await env.create(rounds=1)
-  await env.create('d2', rounds=1)
+  await env.create()
+  await env.create('d2')
   await set_status(env, DebateStatus.PAUSED)
   await seed_pending(env, 'c1', 'resume', DebateStatus.PAUSED)
   await seed_pending(env, 'c2', 'stop', DebateStatus.PAUSED)
@@ -332,7 +332,7 @@ async def test_recovery_is_idempotent_and_never_resumes(env: Env) -> None:
 async def test_concurrent_duplicate_budget_changes_apply_once(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_cost_eur=Decimal('0.5'))
+  await env.create(max_cost_eur=Decimal('0.5'))
   commands = service_for(env, env.runner(fake_llm()))
 
   first, second = await asyncio.gather(
@@ -348,8 +348,8 @@ async def test_concurrent_duplicate_budget_changes_apply_once(
 async def test_commands_on_other_debates_proceed_independently(
   env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-  await env.create(rounds=1)
-  await env.create('d2', rounds=1)
+  await env.create()
+  await env.create('d2')
   runner = env.runner(fake_llm())
   commands = service_for(env, runner)
   release = asyncio.Event()
@@ -377,7 +377,7 @@ async def test_commands_on_other_debates_proceed_independently(
 async def test_a_message_that_cuts_a_turn_settles_its_pending_record(
   env: Env,
 ) -> None:
-  await env.create(rounds=1, max_interventions_per_round=4)
+  await env.create()
   runner = env.runner(fake_llm(delay=0.005))
   async with env.bus.subscribe('d1') as subscription:
     await runner.start('d1')
@@ -390,5 +390,5 @@ async def test_a_message_that_cuts_a_turn_settles_its_pending_record(
   assert outcome == await stored(env, 'm1')
   assert await commands.pending_commands() == []
   assert env.bus.of_type('intervention.cancelled') != []
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
   assert await moderator_rows(env) == ['¿Y la vivienda?']

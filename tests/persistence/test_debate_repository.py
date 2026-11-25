@@ -35,7 +35,7 @@ def make_debate() -> Debate:
     id='debate-1',
     topic='Política de vivienda',
     party_ids=('mfc', 'pfn', 'ufs'),
-    config=DebateConfig(rounds=2, max_cost_eur=Decimal('0.123456789')),
+    config=DebateConfig(max_cost_eur=Decimal('0.123456789')),
     created_at=datetime(2026, 6, 1, 10, 30, 15, 123456, tzinfo=UTC),
   )
 

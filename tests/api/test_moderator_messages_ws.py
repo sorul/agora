@@ -17,7 +17,7 @@ from tests.api.helpers import (
 )
 from tests.api.test_moderator_commands import is_ack, stored_commands
 
-SLOW = {'max_words_per_intervention': 200, 'max_interventions_per_round': 3}
+SLOW = {'max_words_per_intervention': 200}
 
 
 def is_token(message: dict[str, Any]) -> bool:
@@ -167,7 +167,40 @@ def test_message_while_streaming_keeps_the_debate_running(
   ]
   assert 'paused' not in statuses
   assert 'pausing' not in statuses
-  assert statuses[-1] == 'finished'
+  assert statuses[-1] == 'stopped'
   started = [m for m in messages if m['type'] == 'intervention.started']
   assert started[0]['payload']['party_id'] == PARTY_IDS[2]
   assert started[0]['payload']['reason'] == 'moderator_priority'
+
+
+def test_end_round_while_paused_completes_the_round_and_stays_paused(
+  slow_settings: Settings,
+) -> None:
+  with TestClient(create_app(slow_settings)) as client:
+    debate_id = create_debate(client, **SLOW)
+    with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
+      ws.receive_json()
+      ws.send_json({'type': 'start', 'command_id': 'c-start'})
+      read_until(ws, is_token)
+      ws.send_json({'type': 'pause', 'command_id': 'c-pause'})
+      read_until(ws, is_ack)
+      ws.send_json(
+        {
+          'type': 'end_round',
+          'command_id': 'c-end',
+          'expected_status': 'paused',
+        }
+      )
+      messages = read_until(ws, is_ack)
+      ws.send_json({'type': 'stop', 'command_id': 'c-stop'})
+      read_until(ws, is_final_status)
+    rounds = client.get(f'/api/debates/{debate_id}').json()['rounds']
+
+  assert messages[-1]['type'] == 'command.accepted'
+  assert messages[-1]['payload'] == {
+    'command_id': 'c-end',
+    'type': 'end_round',
+  }
+  completed = [m for m in messages if m['type'] == 'round.completed']
+  assert [m['payload']['reason'] for m in completed] == ['moderator_ended']
+  assert rounds[0]['status'] == 'completed'

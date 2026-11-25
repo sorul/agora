@@ -39,7 +39,7 @@ def test_start_streams_events_in_order_until_finished(
   assert {'actual_eur', 'estimated_eur', 'has_incomplete'} <= set(
     cost['payload']
   )
-  assert messages[-1]['payload']['status'] == 'finished'
+  assert messages[-1]['payload']['status'] == 'stopped'
   completed = [m for m in messages if m['type'] == 'intervention.completed']
   started = [m for m in messages if m['type'] == 'intervention.started']
   assert len(completed) == len(started) >= 3
@@ -98,11 +98,11 @@ def test_disconnect_keeps_the_debate_running_and_reconnect_replays(
     payload = snapshot['payload']
     assert len(payload['interventions']) >= 1
     known = {i['id'] for i in payload['interventions']}
-    if payload['debate']['status'] == 'finished':
+    if payload['debate']['status'] == 'stopped':
       messages: list[dict[str, Any]] = []
     else:
       messages = read_until(ws, is_final_status)
-      assert messages[-1]['payload']['status'] == 'finished'
+      assert messages[-1]['payload']['status'] == 'stopped'
 
   for message in messages:
     assert message['seq'] > snapshot['seq']
@@ -124,7 +124,7 @@ def test_disconnect_keeps_the_debate_running_and_reconnect_replays(
     )
     assert live['text'] + tail == done['content']
   body = slow_client.get(f'/api/debates/{debate_id}').json()
-  assert body['debate']['status'] == 'finished'
+  assert body['debate']['status'] == 'stopped'
 
 
 def test_invalid_messages_get_an_error_and_keep_the_socket(

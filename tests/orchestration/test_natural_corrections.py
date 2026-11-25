@@ -10,7 +10,7 @@ from agora.llm.fake import FakeLLM
 from agora.llm.ports import LLMRequest, StreamEvent, TextDelta
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from tests.orchestration import test_runner
-from tests.orchestration.test_runner import Env
+from tests.orchestration.test_runner import Env, run_until
 
 env = test_runner.env
 
@@ -39,19 +39,17 @@ def tokens_by_intervention(env: Env) -> dict[str, str]:
 async def test_streamed_and_persisted_text_match_without_markers(
   env: Env,
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=2
-  )
+  await env.create(parallel_openings=False)
   # Three-character chunks split every marker across deltas.
   llm = FakeLLM(responder=lambda request: TURN, chunk_chars=3)
   runner = env.runner(llm)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   stored = await SqliteDebateRepository(env.conn).list_interventions('d1')
   streamed = tokens_by_intervention(env)
-  assert len(stored) == 2
+  assert len(stored) >= 2
   for intervention in stored:
     assert intervention.content == VISIBLE
     assert streamed[intervention.id] == intervention.content
@@ -62,8 +60,6 @@ async def test_streamed_and_persisted_text_match_without_markers(
 async def test_the_word_limit_counts_visible_words(env: Env) -> None:
   await env.create(
     parallel_openings=False,
-    rounds=1,
-    max_interventions_per_round=2,
     max_words_per_intervention=20,
   )
   words = [f'p{n}' for n in range(25)]
@@ -76,14 +72,12 @@ async def test_the_word_limit_counts_visible_words(env: Env) -> None:
   runner = env.runner(llm)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   stored = await SqliteDebateRepository(env.conn).list_interventions('d1')
   visible = ' '.join(words[:20])
-  assert [(i.content, i.truncated) for i in stored] == [
-    (visible, True),
-    (visible, True),
-  ]
+  assert len(stored) >= 2
+  assert {(i.content, i.truncated) for i in stored} == {(visible, True)}
 
 
 class HangingLLM(FakeLLM):
@@ -103,9 +97,7 @@ class HangingLLM(FakeLLM):
 
 
 async def test_cancelling_mid_marker_discards_the_buffer(env: Env) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=2
-  )
+  await env.create(parallel_openings=False)
   llm = HangingLLM()
   runner = env.runner(llm)
 
@@ -127,20 +119,18 @@ BLOCK = '{"correcciones":[{"ref":"V-abcdef","tipo":"rectifica"}]}'
 async def test_the_metadata_block_is_never_streamed_nor_persisted(
   env: Env,
 ) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=2
-  )
+  await env.create(parallel_openings=False)
   turn = f'Vuelvo sobre aquel dato ⟦raro⟧.\n{SENTINEL}{BLOCK}'
   # Three-character chunks split the sentinel across deltas.
   llm = FakeLLM(responder=lambda request: turn, chunk_chars=3)
   runner = env.runner(llm)
 
   await runner.start('d1')
-  await runner.wait('d1')
+  await run_until(env, runner, rounds=1)
 
   stored = await SqliteDebateRepository(env.conn).list_interventions('d1')
   streamed = tokens_by_intervention(env)
-  assert len(stored) == 2
+  assert len(stored) >= 2
   for intervention in stored:
     assert intervention.content == 'Vuelvo sobre aquel dato ⟦raro⟧.'
     assert streamed[intervention.id] == intervention.content
@@ -163,9 +153,7 @@ class HangingBlockLLM(FakeLLM):
 
 
 async def test_cancelling_mid_block_creates_nothing(env: Env) -> None:
-  await env.create(
-    parallel_openings=False, rounds=1, max_interventions_per_round=2
-  )
+  await env.create(parallel_openings=False)
   llm = HangingBlockLLM()
   runner = env.runner(llm)
 

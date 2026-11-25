@@ -53,6 +53,9 @@ const REASON_LABELS: Record<string, string> = {
   moderator_pause: 'Debate en pausa por el moderador.',
   auto_pause:
     'Pausa automática tras la intervención. Pulsa Reanudar para continuar.',
+  moderator_ended:
+    'Ronda cerrada y verificada. Fija la siguiente pregunta o pulsa ' +
+    'Reanudar para empezar la siguiente ronda.',
   server_shutdown: 'El servidor se ha detenido y el debate se interrumpió.',
   budget_exhausted: 'Debate en pausa: se ha alcanzado el presupuesto máximo.',
   pricing_unavailable:
@@ -302,6 +305,7 @@ export const COMMAND_LABELS: Record<CommandType, string> = {
   stop: 'Detener el debate',
   pause: 'Pausar',
   resume: 'Reanudar',
+  end_round: 'Terminar la ronda',
   retry_verification: 'Reintentar verificación',
   skip_verification: 'Continuar sin verificar',
   moderator_message: 'Mensaje del moderador',
