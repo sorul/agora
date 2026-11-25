@@ -99,9 +99,22 @@ parent context, so each unit goes to one bounded sequential writer
   ?confirm=true` (409 unless created/stopped/finished/failed; cascades,
   forgets checkpoint); `POST /{id}/duplicate`. 35 new tests GREEN
   (RED only at collection); backend 1461 passed. Risk: item 1 (delete,
-  schema) → independent verifier.
-- [ ] **T3** Historical detail and Markdown/JSON export (backend). S1,
-  S2. Route: delegated.
+  schema) → independent verifier: S1 PASS, no blockers (cascade,
+  FK pragma, other rows byte-identical, migration 24 fresh and from 23).
+- [ ] **T2b** Verifier advisories: delete/start race (WS `runner.start`
+  outside the delete guard), `forget()` failure after commit returns
+  500, stale migration comment, date filters in UTC vs local titles,
+  listing does not default an empty title; add the verifier probes
+  (`/tmp/tmp.hQsLRvGSDJ/ws/tests/api/test_probe_t2.py`) as regression
+  tests. S1. Route: delegated after T3 (shared `routes/debates.py`).
+- [x] **T3** Historical detail and Markdown/JSON export (backend). S1,
+  S2. Route: delegated. Detail: existing REST already covers every
+  brief item (pinned by a zero-LLM-call test). `GET /api/debates/{id}/
+  export?format=markdown|json` (409 unless stopped/finished/failed;
+  `schema_version: 1`; costs = analytics; deleted documents marked
+  `available: false`). RED 9 → GREEN 10. Gap: citations do not snapshot
+  `source_title`/`effective_date` (→ T2b). Risk: item 3 additive and
+  requested, no verifier.
 - [x] **T4** Analytics (backend). S3. Route: delegated (parallel with
   T2, disjoint surfaces). Commit `5de1f77`. `GET /api/analytics`,
   `GET /api/debates/{id}/analytics`; unavailable: provider-billed cost,

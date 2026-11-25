@@ -1930,6 +1930,7 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `PATCH` | `/api/debates/{id}` | `{title}` (trimmed, 1–200 characters; unknown fields rejected) -> `200` debate, any status; `404` unknown; `422` invalid title (Spanish message) |
 | `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns; `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification or interrupted (stop it first) |
 | `POST` | `/api/debates/{id}/duplicate` | `201` new `created` debate with the same question, parties and config; `404` unknown; `422` like `POST /api/debates` (for example no indexed document) |
+| `GET` | `/api/debates/{id}/export?format=markdown\|json` | Download (`Content-Disposition: attachment; filename="<title slug>.md\|.json"`) of an ended debate (see [Export](#export)); default `markdown`; `404` unknown; `409` not ended (`created`, running, pausing, paused, awaiting verification, interrupted, or a live run); `422` unknown format |
 
 ### Debate history
 
@@ -1973,6 +1974,57 @@ keep a resumable checkpoint and must be stopped first.
 stored config (never memory, interventions, verifications or costs)
 through the same validation as `POST /api/debates`, with a new default
 title.
+
+### Historical detail
+
+A stopped debate is inspected with read-only endpoints that never call
+an LLM nor resume it (`tests/api/test_historical_detail.py`): the
+transcript, moderator messages and topic changes (`kind`) with their
+citations, corrections and repetition flags in `GET /api/debates/{id}`
+`interventions`; fact-checking results (`verifications[].findings`,
+whose `status` / `resolution` give corrections and the unresolved
+contradictions), directed questions and budget changes in the same
+detail; challenges and responses in `…/challenges`; the cost breakdown
+in `costs`, `…/analytics`; operational diagnostics in `…/diagnostics`.
+
+### Export
+
+`GET /api/debates/{id}/export` (`api.routes.exports`, `agora.export`)
+builds the document from the same read models, with no LLM call and no
+write: `export.service.export_debate` reads `load_debate_detail`,
+`load_challenges`, the debate analytics (`analytics.debate_analytics`) and
+the cited documents still stored; `export.document.build_export` and
+`export.markdown.render_markdown` are pure. Only ended debates export:
+`stopped` (D2), legacy `finished` and `failed` (none can resume); a
+debate with a live run is refused like any other status (`409`).
+
+- JSON (`DebateExport`, English identifiers): `schema_version` (`1`),
+  `generated_at`, `disclaimer`, `debate` (`DebateOut`, its stored
+  config only: no settings, environment value or credential is read),
+  `debate_model`, `parties`, `models` (role, model, provider and calls
+  per ledger `purpose`), `rounds`, `timeline` (every intervention in
+  `sequence` order, same shape as the detail), `challenges`,
+  `directed_questions`, `budget_changes`, `verifications`,
+  `corrections`, `unresolved_contradictions` (`contradicted` and not
+  `corrected`, in completed verifications), `sources`, `costs`
+  (exactly `GET /api/debates/{id}/analytics`) and `timestamps`.
+- Markdown: the same content with Spanish headings (`Configuración`,
+  `Partidos participantes`, `Modelos utilizados`, `Transcripción`,
+  `Retos y respuestas`, `Verificación de hechos`, `Correcciones`,
+  `Contradicciones sin resolver`, `Fuentes`, `Uso de tokens y costes`,
+  `Marcas de tiempo`) under the `DebateNotice` disclaimer (spokespersons
+  are AI-simulated, not official party positions).
+- Traceability: citations persist `document_id`, `chunk_id`,
+  `filename`, `page`, `section` and `excerpt`
+  (`intervention_citations`, no foreign key); verification evidence
+  also snapshots `party_id`, `publication_date` and `document_version`.
+  A source whose document was removed stays listed with
+  `available: false` (Markdown: `(documento eliminado)`) and that
+  persisted metadata; `source_title` and `effective_date` are only
+  known while the document exists, since citations do not snapshot
+  them.
+- The filename is an ASCII slug of the title (`debate` when empty, at
+  most 80 characters).
 
 ### Moderator diagnostics
 

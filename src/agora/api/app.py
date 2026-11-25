@@ -11,6 +11,7 @@ from agora.api.routes import (
   debate_socket,
   debates,
   documents,
+  exports,
   health,
   models,
   parties,
@@ -129,4 +130,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   app.include_router(documents.router)
   app.include_router(debate_socket.router)
   app.include_router(analytics.router)
+  app.include_router(exports.router)
   return app
