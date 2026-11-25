@@ -104,6 +104,13 @@ class SqliteCostRepository:
     )
     return [_to_record(row) for row in rows]
 
+  async def list_all(self) -> list[CostRecord]:
+    """Every ledger row of every debate, in insertion order."""
+    rows = await self._rows(
+      f'SELECT {_COLUMNS} FROM cost_records ORDER BY id', ()
+    )
+    return [_to_record(row) for row in rows]
+
   async def total_for_debate(self, debate_id: str) -> Decimal:
     totals = await self.totals_by_agent(debate_id)
     return sum(totals.values(), Decimal('0'))

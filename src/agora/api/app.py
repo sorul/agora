@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import FastAPI
 
 from agora.api.routes import (
+  analytics,
   debate_socket,
   debates,
   documents,
@@ -127,4 +128,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
   app.include_router(models.router)
   app.include_router(documents.router)
   app.include_router(debate_socket.router)
+  app.include_router(analytics.router)
   return app
