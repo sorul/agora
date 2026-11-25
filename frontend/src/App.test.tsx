@@ -25,7 +25,7 @@ describe('App', () => {
     ).toBeDefined()
   })
 
-  it('shows the simulation notice on the setup screen', async () => {
+  it('shows the simulated-statements notice on the setup screen', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) =>
@@ -34,16 +34,14 @@ describe('App', () => {
             ? parties
             : url === '/api/models'
               ? models
-              : { ...debateDefaults, grounding_mode: 'simulation' },
+              : debateDefaults,
         ),
       ),
     )
     render(<App />)
 
-    expect((await screen.findByRole('note')).textContent).toBe(
-      'Modo simulación: portavoces simulados. Las posturas son argumentos ' +
-        'hipotéticos, no posiciones oficiales de los partidos, y no han ' +
-        'sido verificadas con documentos.',
+    expect((await screen.findByRole('note')).textContent).toMatch(
+      /^Portavoces simulados: sus intervenciones no son posiciones oficiales/,
     )
   })
 

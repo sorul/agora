@@ -1,0 +1,136 @@
+# Phase 6 — History, analytics, optional web search and release readiness
+
+Objective: final planned phase (brief: `odd/tasks/phase-6-brief.md`,
+verbatim). Branch `feat/phase-6-history-analytics-web-search` from `main`
+(6f42275). Delivery `single-pr`. Runners: `poetry run pytest`, Vitest.
+
+## Specs
+
+User decisions (2026-11-25) override the brief where they conflict:
+
+- **D1** Brief §9 "Number of rounds" / "Maximum interventions per
+  round": "Nole hagamos caso." Rounds and turn limits stay removed
+  (moderator `end_round`, commit 06f1554).
+- **D2** "Un debate termina cuando se pulsa el boton de detener debate."
+  A debate is completed when it is `stopped` by the moderator; analytics
+  "completed debates" and exports of "completed or stopped" debates use
+  `stopped` (and legacy `finished`).
+- **D3** "pongamos un titulo que sea la fecha por defecto, y con
+  posibilidad de renombrarlo". New `title`, default = creation date.
+- **D4** "no creemos campo duracion". Duration is derived from persisted
+  timestamps (rounds), never stored.
+- **D5** Web search switches (assistant proposal, user: "Correcto"): a
+  global `.env` provider configuration enables the capability (no
+  provider = no adapter, no code path to the web); the per-debate
+  `DebateConfig.web_search_enabled` decides use, only accepted when the
+  global capability is ready (`422` otherwise). Both default `False`.
+- **D6** `pause_after_each_intervention` joins the §9 per-debate settings;
+  e2e scenarios resume after each automatic pause.
+- **D7** "Yo quitaria el "smulation mode" para siempre" / "la base de
+  datos actual me da igual, como si se borran todos. El modo simulacion
+  no sirve para nada." Simulation mode is removed everywhere (code,
+  prompts, API, UI, tests, docs); every debate is documentary and needs
+  indexed documents. No compatibility with stored simulation debates.
+  Brief §14 / §16.15 historical compatibility = migrations work on a new
+  database and on the current schema (no legacy simulation configs).
+
+Brief requirements (section numbers of `odd/tasks/phase-6-brief.md`;
+read the section verbatim, apply D1–D7):
+
+- **S1** §3 Debate history: listing (search title/topic, filters by
+  parties, creation date, status; sort by date, duration, cost; bounded
+  pagination; entry fields minus "Documentary or simulation mode" per
+  D7), read-only historical detail without LLM requests and never
+  resuming, rename, delete with explicit confirmation (never running
+  debates; shared documents/parties/other debates intact), duplicate
+  configuration only.
+- **S2** §4 Export: Markdown (Spanish headings) and JSON (English
+  identifiers) of stopped debates, all listed contents, chronological,
+  simulated-statement disclaimer, source traceability that survives
+  document deletion, no secrets, no LLM calls.
+- **S3** §5 Analytics: global, per-debate, retrieval and coordination
+  metrics from persisted records; estimates vs provider-reported; no
+  double counting; no LLM cost.
+- **S4** §6 Optional web search: source policy enforced in service and
+  adapter layers; provider-independent port; fake provider for tests;
+  provider evaluation and recommendation (no paid dependency, no real
+  searches without authorization); selective search strategy and
+  per-debate / per-intervention limits, dedup; external evidence
+  metadata and classification; security (prompt injection, URL
+  validation, SSRF, size limits, no credentials, no downloads, minimal
+  data to providers); separate persistence, never auto-added to the RAG
+  index.
+- **S5** §7 Web search in fact-checking without weakening current rules.
+- **S6** §8 Search cost management inside the existing budget.
+- **S7** §9 Advanced configuration: per-debate settings (minus D1, plus
+  D6, minus simulation per D7) and application-level non-sensitive
+  defaults with server validation, Spanish labels, restart markers, no
+  secrets, no `.env` writes, no second conflicting configuration system.
+- **S8** §10 Observability: emit `moderator_command` and `topic_changed`
+  at durable boundaries without retry duplicates; Spanish diagnostic
+  labels; diagnostic export; review the Phase 5 known limitations.
+- **S9** §11 Reliability review: fix reproducible defects only.
+- **S10** §12 Frontend usability and navigation (new / active /
+  history / documents / analytics / configuration).
+- **S11** §13 Documentation and `.env.example` additions (reported, not
+  written).
+- **S12** §14 Tests and the nine FakeLLM end-to-end scenarios.
+- **S13** §16 definition of done and §17 final report.
+
+## Tasks
+
+Route evidence: the phase spans ~6–9k authored lines over ~12 units in
+most backend and frontend modules; writing them inline cannot fit one
+parent context, so each unit goes to one bounded sequential writer
+(context backstop). Provider research runs read-only in parallel.
+
+- [x] **T1** Remove simulation mode (D7). S7, S12. Route: delegated.
+  `grounding_mode` gone from config/API/UI (`422 extra_forbidden` if
+  sent; stored key ignored); creation always needs an indexed document;
+  fact-check follows only `fact_check_enabled`; `SimulationNotice` →
+  `DebateNotice` (AI-simulated spokespersons disclaimer kept). RED 9
+  backend tests → GREEN; backend 1419 passed / 2 skipped, frontend 376,
+  ruff/format/mypy/typecheck/lint/build clean. Risk: item 3 requested
+  (both consumers updated), no verifier.
+- [ ] **T2** Debate title, history listing, rename, delete, duplicate
+  (backend). S1. Route: delegated.
+- [ ] **T3** Historical detail and Markdown/JSON export (backend). S1,
+  S2. Route: delegated.
+- [ ] **T4** Analytics (backend). S3. Route: delegated.
+- [ ] **T5** Observability: trace events, diagnostic export, known
+  limitations review (backend). S8. Route: delegated.
+- [ ] **T6** Application-level configuration (backend). S7. Route:
+  delegated.
+- [ ] **T7** Web search core: port, fake provider, policy, URL/SSRF
+  guard, sanitization, persistence, budget. S4, S6. Route: delegated.
+- [ ] **T8** Web search in spokespersons and fact-checker. S4, S5.
+  Route: delegated.
+- [ ] **T9** Frontend: navigation, history, management, exports. S1,
+  S2, S10. Route: delegated.
+- [ ] **T10** Frontend: analytics, configuration, web search toggle,
+  Spanish diagnostic labels, diagnostic export. S3, S7, S8, S10. Route:
+  delegated.
+- [x] **T11** Search provider evaluation (research, read-only). S4.
+  Route: delegated (research). Result: `odd/tasks/phase-6-search-
+  providers.md` (recommend Perplexity Search API, runner-up Tavily).
+  Real provider pending user authorization.
+- [ ] **T12** Reliability review. S9. Route: delegated.
+- [ ] **T13** E2E scenarios, docs, `.env.example` additions, close and
+  final report. S11, S12, S13. Route: delegated.
+
+## Log
+
+- **L1** (2026-11-25) User's original request: the Phase 6 brief, kept
+  verbatim in `odd/tasks/phase-6-brief.md`, with "si ves alguna
+  contradiccion con lo que hemos hecho hasta ahora me dices."
+- **L2** (2026-11-25) Contradictions reported (round limits removed,
+  `finished` unreachable, no title, no duration, two web search
+  switches, auto-pause missing, simulation default). User answers
+  recorded as D1–D7; "Correcto, puedes comenzar con el desarrollo."
+- **L3** Delivery forecast: ~6–9k authored changed lines; `single-pr`
+  as in phases 4–5 (the user merges locally). Checks:
+  `poetry run pytest -q tests`, `poetry run ruff check .`,
+  `poetry run ruff format --check .`, `poetry run mypy`; in `frontend/`:
+  `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
+- **L4** Baseline on 6f42275: backend 1427 passed, 2 skipped (180 s);
+  frontend 379 passed. RDD off (global), so no native review.

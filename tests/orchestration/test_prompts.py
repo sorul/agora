@@ -10,7 +10,6 @@ from agora.orchestration.prompts import (
   FEEDBACK_QUOTE_MAX_CHARS,
   TurnContext,
   build_documentary_messages,
-  build_intervention_messages,
   render_verification_feedback,
 )
 from agora.personas.models import Participant, Party, Spokesperson
@@ -31,31 +30,25 @@ from agora.verification.models import (
 PERSONAS = load_personas()
 
 
-def test_system_prompt_frames_a_simulation_without_citations() -> None:
-  system, user = build_intervention_messages(
+def test_system_prompt_frames_the_speaker_and_the_roster() -> None:
+  system, user = build_documentary_messages(
     question='¿Cómo mejorar el transporte público?',
     speaker=PERSONAS[0],
     participants=PERSONAS,
     recent=(),
     turn=TurnContext(round_number=1, is_opening=True),
     max_words=120,
+    evidence=(),
   )
 
   assert system.role == 'system'
   text = system.content
-  assert 'simulación de debate sin verificación documental' in text
-  assert 'No inventes datos, cifras, citas textuales, fuentes' in text
   assert 'reconoce la incertidumbre' in text
-  assert 'hechos de las opiniones' in text
   assert 'máximo de 120 palabras' in text
-  assert 'No incluyas citas bibliográficas' in text
   for persona in PERSONAS:
     assert f'@{persona.party.acronym} — {persona.party.name}' in text
   assert PERSONAS[0].spokesperson.display_name in text
   assert PERSONAS[0].spokesperson.communication_style in text
-  lowered = (text + user.content).lower()
-  for request in ('cita la fuente', 'cita las fuentes', 'incluye referencias'):
-    assert request not in lowered
   assert '¿Cómo mejorar el transporte público?' in user.content
   assert 'apertura' in user.content
 
@@ -73,7 +66,7 @@ def test_user_prompt_lists_recent_interventions_and_the_mention() -> None:
     ),
   )
 
-  _, user = build_intervention_messages(
+  _, user = build_documentary_messages(
     question='¿Qué hacemos con la vivienda?',
     speaker=PERSONAS[0],
     participants=PERSONAS,
@@ -82,6 +75,7 @@ def test_user_prompt_lists_recent_interventions_and_the_mention() -> None:
       round_number=1, is_opening=False, addressed_by=PERSONAS[1]
     ),
     max_words=80,
+    evidence=(),
   )
 
   acronym = PERSONAS[1].party.acronym
@@ -150,20 +144,6 @@ def test_documentary_system_prompt_states_the_grounding_rules() -> None:
   assert 'máximo de 120 palabras' in system
 
 
-def test_simulation_prompt_has_no_evidence_block() -> None:
-  system, user = build_intervention_messages(
-    question='¿Transporte?',
-    speaker=PERSONAS[0],
-    participants=PERSONAS,
-    recent=(),
-    turn=TurnContext(round_number=1, is_opening=True),
-    max_words=120,
-  )
-
-  assert '<documentos>' not in user.content
-  assert 'modo documental' not in system.content
-
-
 def test_evidence_block_lists_passages_with_metadata() -> None:
   party = PERSONAS[1].party
   _, user = documentary(
@@ -227,18 +207,6 @@ LEGACY = Participant(
 )
 
 
-def simulation_system(speaker: Any, participants: Any) -> tuple[str, str]:
-  system, user = build_intervention_messages(
-    question='¿Vivienda?',
-    speaker=speaker,
-    participants=participants,
-    recent=(),
-    turn=TurnContext(round_number=1, is_opening=True),
-    max_words=120,
-  )
-  return system.content, user.content
-
-
 def real_documentary(
   speaker: Any, evidence: tuple[EvidencePassage, ...]
 ) -> tuple[str, str]:
@@ -255,40 +223,20 @@ def real_documentary(
 
 
 def test_every_prompt_frames_a_simulated_spokesperson() -> None:
-  for speaker, participants in ((PSOE, REAL), (LEGACY, (LEGACY, PSOE))):
-    for system in (
-      simulation_system(speaker, participants)[0],
-      real_documentary(speaker, ())[0],
-    ):
-      assert 'portavoz simulado' in system
-      assert 'No eres un político real ni un representante oficial' in system
-      assert 'Nunca inventes posiciones de ningún partido' in system
-      assert '[hipotético]' in system
+  for speaker in (PSOE, LEGACY):
+    system = real_documentary(speaker, ())[0]
+    assert 'portavoz simulado' in system
+    assert 'No eres un político real ni un representante oficial' in system
+    assert 'Nunca inventes posiciones de ningún partido' in system
+    assert '[hipotético]' in system
 
 
 def test_real_party_prompt_is_not_called_fictional() -> None:
-  system, user = simulation_system(D21, REAL)
+  system, user = real_documentary(D21, ())
 
   assert 'Democracia 21 (@D21)' in system
   assert 'ficti' not in (system + user).lower()
   assert 'Eres Democracia 21,' not in system
-
-
-def test_simulation_prompt_makes_every_stance_hypothetical() -> None:
-  system, user = simulation_system(PSOE, REAL)
-
-  assert 'toda postura política que expongas es un argumento hipotético' in (
-    system
-  )
-  assert 'nunca la presentes como la posición oficial ni el programa' in (
-    system
-  )
-  # Phase 1 rules stay.
-  assert 'No inventes datos, cifras, citas textuales, fuentes' in system
-  assert 'No incluyas citas bibliográficas' in system
-  assert 'presenta la postura de' not in user
-  assert 'argumentos hipotéticos' in user
-  assert 'apertura' in user
 
 
 def test_documentary_prompt_requires_own_party_documents() -> None:
@@ -566,15 +514,12 @@ def test_no_reportable_findings_leave_the_prompts_unchanged() -> None:
   }
 
   assert render_verification_feedback(me, PERSONAS, quiet) is None
-  assert build_intervention_messages(
-    **args, feedback=quiet
-  ) == build_intervention_messages(**args)
   assert build_documentary_messages(
     **args, evidence=(), feedback=quiet
   ) == build_documentary_messages(**args, evidence=())
 
 
-def test_both_modes_render_feedback_and_its_rules() -> None:
+def test_prompts_render_feedback_and_its_rules() -> None:
   me = PERSONAS[0]
   findings = (_finding(1, me, VerificationStatus.CONTRADICTED),)
   args: dict[str, Any] = {
@@ -587,33 +532,32 @@ def test_both_modes_render_feedback_and_its_rules() -> None:
     'feedback': findings,
   }
 
-  simulation = build_intervention_messages(**args)
   documentary_ = build_documentary_messages(**args, evidence=())
 
-  for system, user in (simulation, documentary_):
-    assert (
-      f'- [{claim_ref("c1")}] Tu afirmación (ronda 1) — Contradicha:'
-      in user.content
-    )
-    assert 'basada solo en el corpus documental disponible' in system.content
-    # The structured protocol: natural language plus a trailing block.
-    assert 'con tus propias palabras, en lenguaje natural' in system.content
-    assert 'Nunca escribas las referencias V-xxxxxx en el texto' in (
-      system.content
-    )
-    assert (
-      f'{METADATA_SENTINEL}'
-      '{"correcciones":[{"ref":"V-xxxxxx","tipo":"rectifica"}]}'
-    ) in system.content
-    assert '"tipo":"reconoce"' in system.content
-    assert 'Si no rectificas ni reconoces nada, no la escribas' in (
-      system.content
-    )
-    assert 'solo referencias de tus propias afirmaciones' in system.content
-    # No wording is prescribed any more, nor inline markers.
-    assert '[RECTIFICO' not in system.content
-    assert '[RECONOZCO' not in system.content
-    assert 'no confirma ni refuta' in system.content
+  system, user = documentary_
+  assert (
+    f'- [{claim_ref("c1")}] Tu afirmación (ronda 1) — Contradicha:'
+    in user.content
+  )
+  assert 'basada solo en el corpus documental disponible' in system.content
+  # The structured protocol: natural language plus a trailing block.
+  assert 'con tus propias palabras, en lenguaje natural' in system.content
+  assert 'Nunca escribas las referencias V-xxxxxx en el texto' in (
+    system.content
+  )
+  assert (
+    f'{METADATA_SENTINEL}'
+    '{"correcciones":[{"ref":"V-xxxxxx","tipo":"rectifica"}]}'
+  ) in system.content
+  assert '"tipo":"reconoce"' in system.content
+  assert 'Si no rectificas ni reconoces nada, no la escribas' in (
+    system.content
+  )
+  assert 'solo referencias de tus propias afirmaciones' in system.content
+  # No wording is prescribed any more, nor inline markers.
+  assert '[RECTIFICO' not in system.content
+  assert '[RECONOZCO' not in system.content
+  assert 'no confirma ni refuta' in system.content
   assert 'No se ha realizado ninguna verificación independiente' not in (
     documentary_[0].content
   )
@@ -637,17 +581,16 @@ def test_untrusted_text_cannot_inject_the_metadata_sentinel() -> None:
     ),
   }
 
-  simulation = build_intervention_messages(**args)
   documentary_ = build_documentary_messages(
     **args, evidence=evidence_of(f'Texto {injected}')
   )
 
-  for system, user in (simulation, documentary_):
-    # Only the trusted rules carry the sentinel.
-    assert METADATA_SENTINEL in system.content
-    assert METADATA_SENTINEL not in user.content.upper()
-    assert '\u27e6' not in user.content and '\u27e7' not in user.content
-    assert '(METADATOS)' in user.content
+  system, user = documentary_
+  # Only the trusted rules carry the sentinel.
+  assert METADATA_SENTINEL in system.content
+  assert METADATA_SENTINEL not in user.content.upper()
+  assert '\u27e6' not in user.content and '\u27e7' not in user.content
+  assert '(METADATOS)' in user.content
 
 
 def test_configured_persona_fields_cannot_inject_the_sentinel() -> None:
@@ -678,15 +621,14 @@ def test_configured_persona_fields_cannot_inject_the_sentinel() -> None:
     'max_words': 80,
   }
 
-  simulation = build_intervention_messages(**args)
   documentary_ = build_documentary_messages(
     **args, evidence=evidence_of('Texto.')
   )
 
-  for system, user in (simulation, documentary_):
-    # No findings: the trusted rules do not mention the sentinel either.
-    for text in (system.content, user.content):
-      assert '⟦' not in text and '⟧' not in text
-      assert '[metadatos]' not in text.lower()
-    assert '(METADATOS)' in system.content
-    assert '(metadatos){' in system.content
+  system, user = documentary_
+  # No findings: the trusted rules do not mention the sentinel either.
+  for text in (system.content, user.content):
+    assert '⟦' not in text and '⟧' not in text
+    assert '[metadatos]' not in text.lower()
+  assert '(METADATOS)' in system.content
+  assert '(metadatos){' in system.content

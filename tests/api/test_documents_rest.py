@@ -264,16 +264,19 @@ def test_unavailable_model_answers_503_and_retries(
 
 
 class _BlockingEmbedder(HashingEmbedder):
-  """A (local) hashing embedder whose passages block until released."""
+  """A (local) hashing embedder whose passages block until released,
+  once `armed`."""
 
   def __init__(self, dimension: int) -> None:
     super().__init__(dimension)
+    self.armed = threading.Event()
     self.entered = threading.Event()
     self.release = threading.Event()
 
   def embed_passages(self, texts: Sequence[str]) -> list[list[float]]:
-    self.entered.set()
-    self.release.wait(timeout=10)
+    if self.armed.is_set():
+      self.entered.set()
+      self.release.wait(timeout=10)
     return super().embed_passages(texts)
 
 
@@ -288,6 +291,12 @@ def test_debate_can_be_created_while_a_document_embeds(
     return embedder
 
   monkeypatch.setattr('agora.knowledge.runtime.build_embedder', blocking)
+  # A debate needs an indexed document: index one before blocking.
+  assert _upload(
+    client, 'indexed.txt', b'Documento ya indexado.'
+  ).status_code == (201)
+  [embedder] = holder
+  embedder.armed.set()
   uploads: list[int] = []
   upload = threading.Thread(
     target=lambda: uploads.append(_upload(client, 'a.txt', TXT).status_code)
@@ -307,7 +316,6 @@ def test_debate_can_be_created_while_a_document_embeds(
             'question': '¿Vivienda?',
             'party_ids': PARTY_IDS[:2],
             'config': {
-              'grounding_mode': 'simulation',
               'pause_after_each_intervention': False,
             },
           },

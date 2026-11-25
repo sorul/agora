@@ -43,10 +43,8 @@ export interface InterventionCorrection {
   kind: 'corrected' | 'acknowledged'
 }
 
-// `documentary` grounds interventions in the local indexed documents.
-export type GroundingMode = 'simulation' | 'documentary'
-
-// Validated support of a documentary intervention; `null` in simulation.
+// Validated support of an intervention (every debate is documentary);
+// `null` for moderator rows.
 export type EvidenceStatus = 'supported' | 'unsupported' | 'no_evidence'
 
 // A validated reference to a local passage. Citations are deduplicated
@@ -83,9 +81,8 @@ export interface DebateConfig {
   max_words_per_intervention: number
   max_cost_eur: string
   web_search_enabled: boolean
-  grounding_mode: GroundingMode
   memory_recent_interventions: number
-  // Independent per-round fact-check; only applies to documentary mode.
+  // Independent per-round fact-check.
   fact_check_enabled: boolean
   // Pause after each party intervention (reason `auto_pause`); absent on
   // older servers.
@@ -108,9 +105,8 @@ export interface ModelProfile {
   default: boolean
 }
 
-// `GET /api/debates/defaults` also lists the selectable modes.
+// `GET /api/debates/defaults`.
 export interface DebateDefaults extends DebateConfig {
-  grounding_modes: GroundingMode[]
   // Server cap on any budget (`AGORA_MAX_BUDGET_EUR`); absent on older
   // servers.
   max_budget_cap_eur?: string | null
@@ -121,7 +117,6 @@ export interface DebateDefaults extends DebateConfig {
 export interface DebateConfigInput {
   max_words_per_intervention?: number
   max_cost_eur?: string
-  grounding_mode?: GroundingMode
   fact_check_enabled?: boolean
   pause_after_each_intervention?: boolean
   model?: string

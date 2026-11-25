@@ -38,7 +38,7 @@ Outcomes:
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
   The open round stays `running` until the moderator resumes or stops.
 - `LLMError`: status `failed` with a safe reason such as `llm_timeout`.
-- retrieval failures in documentary mode never end a debate: the turn
+- retrieval failures never end a debate: the turn
   just has no evidence (see `orchestration.grounding`).
 - a round verification that fails (invalid output, LLM error, source
   policy, timeout, unexpected error) or is refused by the budget:
@@ -1198,22 +1198,21 @@ class DebateRunner:
       trace=trace,
       max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
       write_lock=write_lock,
-      repetition=self._repetition(conn, debate),
+      repetition=self._repetition(conn),
     )
 
   def _repetition(
-    self, conn: aiosqlite.Connection, debate: Debate
+    self, conn: aiosqlite.Connection
   ) -> RepetitionDetection | None:
-    """The run's repetition detection, or `None` when disabled. Only a
-    documentary debate embeds (its knowledge runtime is already in use);
-    a simulation debate keeps to the lexical signals, so a check never
-    loads an embedding model by itself."""
+    """The run's repetition detection, or `None` when disabled. It embeds
+    with the knowledge runtime (already in use for retrieval); without
+    one it keeps to the lexical signals, so a check never loads an
+    embedding model by itself."""
     settings = self._settings
     if not settings.repetition_detection_enabled:
       return None
     embed = None
-    documentary = debate.config.grounding_mode == 'documentary'
-    if documentary and self._retrieval is not None:
+    if self._retrieval is not None:
       embed = local_embedder(self._retrieval)
     return RepetitionDetection(
       flags=SqliteRepetitionFlagRepository(conn),

@@ -10,10 +10,10 @@ citations. Phase 2.1 ships a single catalog of seven real Spanish
 parties, each with an application-defined color. A fake LLM is
 the default: no API keys, no network, no cost.
 
-| Mode | What speakers use | What the UI shows |
-|------|-------------------|-------------------|
-| `simulation` (default) | Their persona only | "Modo simulación", every statement labelled "Declaración simulada" |
-| `documentary` | Passages retrieved from your local documents | Evidence status per intervention, citations with file/page/section, `[sin verificar]` highlighted |
+Every debate is documentary: speakers use passages retrieved from your
+local documents, and the UI shows the evidence status per intervention,
+citations with file/page/section and `[sin verificar]` highlighted.
+Creating a debate needs at least one indexed document.
 
 > Parties are real; their spokespeople are **simulated**, never real
 > politicians or official representatives. A party's position is only
@@ -137,8 +137,7 @@ Since Phase 4.1:
      localhost:8000/api/documents
    ```
 
-2. **Create the debate** with mode **Documental** (UI) or
-   `"config": {"grounding_mode": "documentary"}` (API). It needs at least
+2. **Create the debate** (UI or `POST /api/debates`). It needs at least
    one indexed document, otherwise the API answers `422`.
 3. **Run it** as above. Each completed intervention carries
    `evidence_status` (`supported`, `unsupported`, `no_evidence`) and its
@@ -201,10 +200,9 @@ AGORA_RUN_MODEL_TESTS=1 AGORA_TEST_MODELS_DIR=<cache-dir> \
   each other with the handle (`@FA`, case-sensitive).
 - **Political accuracy rules:**
 
-  | Mode | Rule |
+  | Scope | Rule |
   |------|------|
-  | Simulation | No documented positions exist: every stance is a labelled `[hipotético]` argument, never the party's official position. |
-  | Documentary | A party's position needs a citation to a document associated with *that* party (`party_id` at upload; filenames never count). Other parties' documents may be cited as such. Missing documentation is said explicitly («No consta documentación de … sobre este punto»), and absence of evidence is not absence of a position. Hypothetical arguments stay labelled `[hipotético]`. |
+  | Every debate | A party's position needs a citation to a document associated with *that* party (`party_id` at upload; filenames never count). Other parties' documents may be cited as such. Missing documentation is said explicitly («No consta documentación de … sobre este punto»), and absence of evidence is not absence of a position. Hypothetical arguments stay labelled `[hipotético]`. |
 
 - **One catalog only**: the real parties above, also used by the tests.
   Party rows stored earlier (such as the old fictional test parties) are

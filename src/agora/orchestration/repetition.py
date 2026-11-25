@@ -2,7 +2,7 @@
 
 Runs after a party turn was persisted, with no LLM call: deterministic
 lexical signals plus the cosine of the debate's *local* embedder (the
-knowledge runtime's, documentary debates only; without it only the
+knowledge runtime's; without it only the
 lexical signals apply). Each intervention is embedded once and cached by
 its id for the run. A flag never alters the published text and never
 triggers a regeneration; the graph only stores it and lets it shape

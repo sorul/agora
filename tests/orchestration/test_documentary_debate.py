@@ -70,10 +70,7 @@ class Env:
     topic: str = '¿Cómo mejorar el acceso a la vivienda?',
     **config: Any,
   ) -> Debate:
-    defaults: dict[str, Any] = {
-      'max_words_per_intervention': 60,
-      'grounding_mode': 'documentary',
-    }
+    defaults: dict[str, Any] = {'max_words_per_intervention': 60}
     debate = Debate(
       id='d1',
       topic=topic,
@@ -253,25 +250,6 @@ async def test_retrieval_logs_store_diagnostics_without_text(env: Env) -> None:
   dump = repr(rows)
   assert 'vivienda' not in dump.lower()
   assert 'alquiler' not in dump.lower()
-
-
-async def test_simulation_mode_is_unchanged(env: Env) -> None:
-  await env.create(grounding_mode='simulation')
-  llm = fake_llm()
-
-  interventions = await env.run(llm, env.provider)
-
-  assert all(
-    i.citations == ()
-    and i.evidence_status is None
-    and i.invalid_citation_markers == ()
-    for i in interventions
-  )
-  assert all('<documentos>' not in r.messages[-1].content for r in llm.requests)
-  assert (
-    await SqliteRetrievalLogRepository(env.conn).list_for_debate('d1') == []
-  )
-  assert env.knowledge.embedder.queries == 0
 
 
 INJECTION = (

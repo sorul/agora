@@ -29,16 +29,12 @@ export const defaults: DebateConfig = {
   max_words_per_intervention: 300,
   max_cost_eur: '1',
   web_search_enabled: false,
-  grounding_mode: 'simulation',
   memory_recent_interventions: 10,
   fact_check_enabled: true,
 }
 
 export const debateDefaults: DebateDefaults = {
   ...defaults,
-  // The server default for new debates.
-  grounding_mode: 'documentary',
-  grounding_modes: ['simulation', 'documentary'],
   pause_after_each_intervention: true,
   model: 'fake/debate',
 }

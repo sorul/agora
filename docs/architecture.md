@@ -594,10 +594,9 @@ lists them (with `limit`, only the latest) for diagnostics.
 `orchestration.repetition` checks every persisted party turn (the
 sequential path and each parallel opening) with **no LLM call**:
 deterministic lexical signals plus the cosine of the *local* embedder
-(the knowledge runtime's, via `RetrievalService.embed_passages`, only in
-documentary debates, whose runtime is already in use; a simulation
-debate keeps to the lexical signals, so the check never loads a model by
-itself). Each intervention is embedded once per run and cached by its
+(the knowledge runtime's, via `RetrievalService.embed_passages`, whose
+runtime is already in use; without a knowledge runtime the check keeps
+to the lexical signals, so it never loads a model by itself). Each intervention is embedded once per run and cached by its
 id; an embedder failure falls back to the lexical signals
 (`repetition.embedding_unavailable`).
 
@@ -795,7 +794,7 @@ Its outcome is stored per round:
 | `paused` | Budget refusal (`budget`) | `awaiting_verification` |
 | `skipped` | The moderator continued without verifying a `failed`/`paused` round (its error is kept) | Continues; never shown as verified |
 | `cancelled` | Stop or shutdown during the verification | `stopped` |
-| `not_applicable` | Simulation mode or `fact_check_enabled = false`; no LLM call, `model` and `cost_eur` are `null` | Continues |
+| `not_applicable` | `fact_check_enabled = false`; no LLM call, `model` and `cost_eur` are `null` | Continues |
 
 - **Never advances on failure**: a `failed` or `paused` verification
   raises `VerificationAwaitingDecision` after `round.verified` is
@@ -1540,16 +1539,13 @@ is needed.
 
 ## Grounded debates
 
-`grounding_mode` is part of `DebateConfig`: `simulation`
-(byte-identical Phase 1 prompts) or `documentary` (needs at least one
-indexed document at creation). `documentary` is the default for new
-debates, applied at the creation layer only (`POST /api/debates` and
-`GET /api/debates/defaults`). The `DebateConfig` model default stays
-`simulation`, so stored configs without the field keep loading as
-simulation debates. The setup form lists Documental first, pre-selected,
-and describes both modes next to their radios.
+Every debate is documentary (simulation mode was removed in Phase 6):
+`POST /api/debates` needs at least one indexed document (`422`, `loc`
+`['body', 'config']`, otherwise). `DebateConfig` has no mode field; a
+stored `grounding_mode` key is ignored like the other retired keys, and
+the API rejects it as an unknown `config` key.
 
-In documentary mode the speak node does, per turn:
+The speak node does, per turn:
 
 1. **Query**: the current topic (the question until the moderator
    changes it) plus the latest party intervention since that change,
@@ -1581,7 +1577,7 @@ In documentary mode the speak node does, per turn:
 | `supported` | At least one valid citation |
 | `unsupported` | Passages were retrieved but none was validly cited |
 | `no_evidence` | Nothing was retrieved (or retrieval failed) |
-| `null` | Simulation mode |
+| `null` | Moderator rows |
 
 ### Document metadata in speaker passages
 
@@ -1609,14 +1605,13 @@ Citation validation is unchanged (same `F1..Fn` markers).
 
 ### Political accuracy
 
-Both modes tell the model it is a **simulated** spokesperson, never a
+The prompts tell the model it is a **simulated** spokesperson, never a
 real politician or an official representative, and forbid inventing
 party positions.
 
-| Mode | Prompt rules |
-|------|--------------|
-| `simulation` | No documented positions exist: every policy stance is a `[hipotético]` argument, never asserted as the party's official position. |
-| `documentary` | Passages show their party (or «sin partido»). A party's position may be stated only with a citation to a passage of *that* party; other parties' passages may be cited as theirs. When no passage of the speaker's party was retrieved, the turn adds «No consta documentación de <partido> sobre este punto». Absence of evidence ≠ having no position; `[hipotético]` arguments stay apart from documented positions. |
+| Scope | Prompt rules |
+|-------|--------------|
+| Every debate | Passages show their party (or «sin partido»). A party's position may be stated only with a citation to a passage of *that* party; other parties' passages may be cited as theirs. When no passage of the speaker's party was retrieved, the turn adds «No consta documentación de <partido> sobre este punto». Absence of evidence ≠ having no position; `[hipotético]` arguments stay apart from documented positions. |
 
 Only the explicit `party_id` upload field associates a document with a
 party; filenames are never used. `FakeLLM` follows the same rules: its
@@ -1914,8 +1909,8 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/health` | `{"status":"ok"}` |
 | `GET` | `/api/parties` | Catalog parties in order, with `color` and their simulated spokesperson |
 | `GET` | `/api/models` | Offered models in order: `id`, `label`, `reasoning`, `min_words`, `max_words`, `default_words`, `price_in_eur_per_1k`, `price_out_eur_per_1k` (decimal strings, `null` when unknown), `default` |
-| `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes`; `model` and `max_words_per_intervention` come from the default model's profile |
-| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, web search enabled, or documentary mode without an indexed document |
+| `GET` | `/api/debates/defaults` | Default `DebateConfig`; `model` and `max_words_per_intervention` come from the default model's profile |
+| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, web search enabled, an unknown `config` key (such as the removed `grounding_mode`), or no indexed document |
 | `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
 | `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?`, `publication_date?`, `effective_date?`, `document_version?`, `source_title?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party or invalid metadata, `503` knowledge unavailable |
 | `PATCH` | `/api/documents/{id}/metadata` | JSON with any of the four metadata fields (`null` clears; unknown fields rejected) -> `200` document; `404` unknown; `422` invalid value (`loc ['body', field]`, Spanish message) |
@@ -2265,9 +2260,9 @@ limit: the moderator ends rounds with `end_round` and the debate with
 `stop`; stored configs with the removed `rounds` and
 `max_interventions_per_round` keys still load, the keys are ignored):
 `max_words_per_intervention` 300
-(20–2000), `max_cost_eur` 1.0, `grounding_mode` `documentary` for new debates (legacy stored
-configs without the field load as `simulation`),
-`fact_check_enabled` `true` (documentary only),
+(20–2000), `max_cost_eur` 1.0 (a stored `grounding_mode` key is
+ignored: every debate is documentary),
+`fact_check_enabled` `true`,
 `pause_after_each_intervention` `true` for new debates (the model and legacy
 stored configs default to `false`, so they never start pausing).
 
@@ -2277,10 +2272,9 @@ stored configs default to `false`, so they never start pausing).
 |------|-----------|
 | Participants | Real parties with simulated spokespeople named after the party; never a real politician. Historical debates may show legacy fictional parties (`is_fictional`). |
 | Positions | Never invented: only documents associated with the party back its position (see [Political accuracy](#political-accuracy)). |
-| Simulation | `grounding_mode = simulation`: no documents, no citations, stances labelled `[hipotético]`; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
-| Documentary | Only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status instead of "Declaración simulada". |
+| Documentary | Every debate: only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status per intervention and a notice that the spokespersons are simulated and their statements are not official party positions. |
 | Citation validation | Per intervention (`evidence_status`): a valid `[Fn]` marker proves the passage was retrieved for that turn, not that the claim is true. |
-| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Simulation rounds are `not_applicable`, never "verified"; `skipped` rounds read «Continuada sin verificación», never "verified". |
+| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Rounds with `fact_check_enabled = false` are `not_applicable`, never "verified"; `skipped` rounds read «Continuada sin verificación», never "verified". |
 | Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
 
 ## Frontend
@@ -2298,7 +2292,7 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
 | `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color; the awaiting verification; `contradictionViews` |
 | `src/ui/documentMetadata.ts` | Pure: document date/version labels and the changed-fields PATCH body |
-| `src/components/` | `PendingReplies`, `DiagnosticsPanel` (Phase 5), `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
+| `src/components/` | `PendingReplies`, `DiagnosticsPanel` (Phase 5), `DebateNotice` (simulated-statements disclaimer), `PartySelector`, `DebateSetupForm` (fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
 | `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle), `DiagnosticsContainer` (Phase 5) |
 
 ### Verification panel
@@ -2497,7 +2491,6 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Low retrieval-cache hit rate | Each turn's query includes the latest intervention, so ordinary turns rarely hit; the gains are one embedding per text across party quotas and filtered/global claim searches. |
 | Trace kinds not written | `moderator_command` and `topic_changed` are declared trace kinds but nothing writes them yet; commands live in `moderator_commands`, topic changes in the transcript. |
 | Circular cap is often pre-empted | A circular exchange usually also repeats an answered challenge, which is dropped at once; the round-wide pair cap then matters only for challenges created later in the round. |
-| Repetition semantics in simulation | Only documentary debates embed turns (local model already loaded); simulation debates use the lexical signals only, so paraphrases there are missed. |
 | Hybrid coordinator scope | The model is asked only on a balance tie with a value signal, at most `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` times per round; a resumed round counts its calls from zero. |
 | Memory is not evidence | Summaries keep intervention references and epistemic categories, but a real model may still summarize poorly; a rejected version falls back to excerpts and the batch is not retried until more turns accumulate. |
 

@@ -342,13 +342,12 @@ describe('DebateContainer', () => {
   })
 })
 
-describe('DebateContainer documentary mode', () => {
+describe('DebateContainer grounding', () => {
   function documentarySnapshot() {
     return snapshot(5, {
       debate: {
         ...detail().debate,
         status: 'finished',
-        config: { ...detail().debate.config, grounding_mode: 'documentary' },
       },
       interventions: [
         intervention('i-1', 'Ampliaremos el autobús [F1].', {
@@ -372,12 +371,13 @@ describe('DebateContainer documentary mode', () => {
     socket.receive(documentarySnapshot())
   }
 
-  it('shows the documentary notice and evidence badge', () => {
+  it('shows the simulated-statements notice and evidence badge', () => {
     connect()
 
-    expect(screen.getByRole('note').textContent).toMatch(/^Modo documental/)
+    expect(screen.getByRole('note').textContent).toMatch(
+      /^Portavoces simulados: sus intervenciones no son posiciones oficiales/,
+    )
     expect(screen.getByText('Con respaldo documental')).toBeDefined()
-    expect(screen.queryByText('Declaración simulada')).toBeNull()
   })
 
   it('loads the cited passage from the local index', async () => {
@@ -434,7 +434,6 @@ describe('DebateContainer round verifications', () => {
       debate: {
         ...detail().debate,
         status: 'running',
-        config: { ...detail().debate.config, grounding_mode: 'documentary' },
       },
       interventions: [
         intervention('i-1', 'Ampliaremos el autobús [F1].', {
@@ -531,10 +530,14 @@ describe('DebateContainer round verifications', () => {
     expect(screen.queryByText(/Verificación independiente/)).toBeNull()
   })
 
-  it('marks simulation rounds as not applicable', () => {
+  it('marks rounds without fact-checking as not applicable', () => {
     connect(
       snapshot(3, {
-        debate: { ...detail().debate, status: 'running' },
+        debate: {
+          ...detail().debate,
+          status: 'running',
+          config: { ...detail().debate.config, fact_check_enabled: false },
+        },
         interventions: [intervention('i-1', 'Hola.')],
         verifications: [
           roundVerification(1, {
@@ -547,7 +550,9 @@ describe('DebateContainer round verifications', () => {
       }),
     )
 
-    expect(screen.getByText('No aplica en modo simulación')).toBeDefined()
+    expect(
+      screen.getByText('No aplica: verificación desactivada'),
+    ).toBeDefined()
     expect(screen.queryByText('Completada')).toBeNull()
   })
 })
@@ -560,7 +565,6 @@ function documentaryRunning(seq: number) {
     debate: {
       ...detail().debate,
       status: 'running',
-      config: { ...detail().debate.config, grounding_mode: 'documentary' },
     },
     rounds: [
       {
@@ -791,7 +795,6 @@ describe('DebateContainer pending contradictions', () => {
       debate: {
         ...detail().debate,
         status: 'running',
-        config: { ...detail().debate.config, grounding_mode: 'documentary' },
       },
       interventions: [intervention('i-1', 'El metro es gratis.')],
       verifications: [roundVerification(1, { findings: [contradiction] })],
@@ -1094,7 +1097,7 @@ describe('DebateContainer moderation display', () => {
     const chip = within(message).getByText('→ Partido Beta')
     expect(chip.getAttribute('style')).toContain('--party-color: #B3261E')
     // Never rendered as a party intervention.
-    expect(within(message).queryByText('Declaración simulada')).toBeNull()
+    expect(within(message).queryByText(/Validación de citas/)).toBeNull()
     expect(
       screen.getAllByRole('article').filter((a) =>
         a.classList.contains('intervention'),

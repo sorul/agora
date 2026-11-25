@@ -10,7 +10,6 @@ import type {
   EvidenceRelation,
   EvidenceStatus,
   FindingFlag,
-  GroundingMode,
   Intervention,
   InterventionKind,
   ModeratorMessageKind,
@@ -51,7 +50,6 @@ export interface InterventionView {
   mentions: string[]
   streaming: boolean
   truncated: boolean
-  mode: GroundingMode
   // Known once completed; live text has none yet.
   evidenceStatus: EvidenceStatus | null
   citations: Citation[]
@@ -144,7 +142,6 @@ export type PassageState =
 
 export function interventionViews(state: DebateState): TranscriptView[] {
   const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
-  const mode = state.debate?.config.grounding_mode ?? 'simulation'
   const targets = mentionTargets(state.participants)
   const refs = findingRefs(state)
   const stored = state.interventions.map<TranscriptView>((i) => {
@@ -192,7 +189,6 @@ export function interventionViews(state: DebateState): TranscriptView[] {
       mentions: i.addressed_to.map((id) => byId.get(id)?.acronym ?? id),
       streaming: false,
       truncated: i.truncated,
-      mode,
       evidenceStatus: i.evidence_status ?? null,
       citations: i.citations ?? [],
       invalidMarkers: i.invalid_citation_markers ?? [],
@@ -234,7 +230,6 @@ export function interventionViews(state: DebateState): TranscriptView[] {
       mentions: [],
       streaming: true,
       truncated: false,
-      mode,
       evidenceStatus: null,
       citations: [],
       invalidMarkers: [],
@@ -438,7 +433,6 @@ export interface RoundVerificationView {
   roundNumber: number
   status: RoundVerificationStatus
   error: string | null
-  mode: GroundingMode
   // Current attempt; `null` for rounds verified before Phase 3.1.
   attempt: number | null
   // Oldest first.
@@ -462,7 +456,6 @@ export function verificationViews(
   state: DebateState,
 ): RoundVerificationView[] {
   const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
-  const mode = state.debate?.config.grounding_mode ?? 'simulation'
   const party = (id: string): PartyView => {
     const known = byId.get(id)
     return {
@@ -475,7 +468,6 @@ export function verificationViews(
     roundNumber: v.round_number,
     status: v.status,
     error: v.error,
-    mode,
     attempt: v.attempt ?? null,
     attempts: v.attempts ?? [],
     findings: v.findings.map((f) => ({

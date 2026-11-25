@@ -331,7 +331,7 @@ async def test_moderator_controls_work_on_top_of_phase5_features(
   env.bus = bus
   await env.create(
     party_ids=(A, B, C),
-    max_cost_eur=Decimal('5'),
+    max_cost_eur=Decimal('20'),
   )
   runner = env.runner(controls_llm())
   service = service_for(env, runner)

@@ -11,7 +11,6 @@ import type {
   EvidenceRelation,
   EvidenceStatus,
   FindingFlag,
-  GroundingMode,
   IngestAction,
   InterventionKind,
   DiagnosticWarningKind,
@@ -121,23 +120,6 @@ export const INGEST_ACTION_LABELS: Record<IngestAction, string> = {
   failed: 'No se pudo indexar el documento',
 }
 
-export const GROUNDING_MODE_LABELS: Record<GroundingMode, string> = {
-  simulation: 'Simulación',
-  documentary: 'Documental',
-}
-
-// What each mode means, shown next to its radio in the setup form.
-export const GROUNDING_MODE_DESCRIPTIONS: Record<GroundingMode, string> = {
-  documentary:
-    'Los portavoces se basan en los documentos subidos (programas, etc.), ' +
-    'citan sus fuentes y cada ronda se verifica con un verificador ' +
-    'independiente. Requiere al menos un documento indexado.',
-  simulation:
-    'Sin documentos: el modelo improvisa las posturas de cada partido, ' +
-    'marcadas como [hipotético]. No hay citas ni verificación. Útil solo ' +
-    'para probar la mecánica del debate.',
-}
-
 export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
   supported: 'Con respaldo documental',
   unsupported: 'Sin respaldo documental',
@@ -156,7 +138,6 @@ export const FACT_CHECK_NOTE =
 
 export function roundVerificationLabel(
   status: RoundVerificationStatus,
-  mode: GroundingMode,
 ): string {
   switch (status) {
     case 'pending':
@@ -170,9 +151,7 @@ export function roundVerificationLabel(
     case 'cancelled':
       return 'Cancelada'
     case 'not_applicable':
-      return mode === 'simulation'
-        ? 'No aplica en modo simulación'
-        : 'No aplica: verificación desactivada'
+      return 'No aplica: verificación desactivada'
     case 'skipped':
       return 'Continuada sin verificación'
   }

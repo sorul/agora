@@ -10,7 +10,7 @@ import { DebateStatusBar } from '../components/DebateStatusBar.tsx'
 import { InterventionList } from '../components/InterventionList.tsx'
 import { PendingContradictions } from '../components/PendingContradictions.tsx'
 import { PendingReplies } from '../components/PendingReplies.tsx'
-import { SimulationNotice } from '../components/SimulationNotice.tsx'
+import { DebateNotice } from '../components/DebateNotice.tsx'
 import { ModeratorControls } from '../components/ModeratorControls.tsx'
 import { debateAlerts } from '../debate/alerts.ts'
 import { modelLabel } from '../debate/models.ts'
@@ -153,8 +153,7 @@ export function DebateContainer({ debateId }: DebateContainerProps) {
       ) : (
         <>
           <h2 id="debate-title">{state.debate.question}</h2>
-          <SimulationNotice
-            mode={state.debate.config.grounding_mode}
+          <DebateNotice
             factCheck={state.debate.config.fact_check_enabled ?? false}
           />
           <DebateStatusBar

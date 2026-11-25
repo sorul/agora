@@ -4,7 +4,7 @@ After a round ends, `RoundFactCheckStage.run` verifies its interventions
 with the `FactChecker` and publishes `round.verified` (see
 `agora.verification.report`) once the outcome is persisted:
 
-- simulation mode or `fact_check_enabled = false`: `not_applicable`
+- `fact_check_enabled = false`: `not_applicable`
   (never checked, no LLM call); the debate continues;
 - verified: `completed`; the debate continues;
 - invalid verifier output or LLM error: `failed` with the service error
@@ -127,8 +127,7 @@ class VerificationAwaitingDecision(Exception):
 
 
 def fact_check_applies(debate: Debate) -> bool:
-  config = debate.config
-  return config.grounding_mode == 'documentary' and config.fact_check_enabled
+  return debate.config.fact_check_enabled
 
 
 class RoundFactCheckStage:

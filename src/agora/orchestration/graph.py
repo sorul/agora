@@ -36,7 +36,7 @@ persisted content is exactly the published text. `max_tokens` keeps
 some headroom over the word limit so providers rarely cut a word in
 half.
 
-In documentary mode the speak node first retrieves evidence for the turn
+The speak node first retrieves evidence for the turn
 (see `orchestration.grounding`), renders it into the documentary prompt
 and, after streaming, validates the cited `[Fn]` markers before the
 intervention is persisted; retrieval failures mean "no evidence", never
@@ -211,7 +211,6 @@ from agora.orchestration.prompts import (
   ChallengeNote,
   TurnContext,
   build_documentary_messages,
-  build_intervention_messages,
 )
 from agora.orchestration.repetition import (
   RepetitionDetection,
@@ -880,7 +879,6 @@ class _PreparedTurn:
   pending: list[Challenge]
   answering: tuple[DirectedQuestion, Intervention] | None
   evidence: tuple[EvidencePassage, ...]
-  documentary: bool
   correctable: int
 
 
@@ -903,8 +901,8 @@ async def _prepare_turn(
   pending: list[Challenge],
   addressed_by: str | None,
 ) -> _PreparedTurn:
-  """Build the turn's prompt from `transcript` (the rows before it) and,
-  in documentary mode, retrieve its evidence. Publishes nothing."""
+  """Build the turn's prompt from `transcript` (the rows before it) and
+  retrieve its evidence. Publishes nothing."""
   config = ctx.debate.config
   speaker = ctx.by_party[decision.party_id]
   is_opening = decision.reason == 'opening'
@@ -953,47 +951,31 @@ async def _prepare_turn(
       ctx, transcript, speaker.party.id
     ),
   )
-  documentary = config.grounding_mode == 'documentary'
-  evidence: tuple[EvidencePassage, ...] = ()
-  feedback: tuple[VerifiedClaim, ...] = ()
-  if documentary:
-    feedback = await ctx.feedback_candidates(coordinator.round_number)
-    evidence = await retrieve_evidence(
-      ctx.retrieval,
-      build_retrieval_query(memory.topic, memory.query_context),
-      debate_id=ctx.debate_id,
-      round_number=coordinator.round_number,
-      agent_id=speaker.party.id,
-      logs=ctx.retrieval_logs,
-      documents=ctx.documents,
-      party_id=speaker.party.id,
-      cache=ctx.retrieval_cache,
-      trace=ctx.trace,
-    )
-    messages = build_documentary_messages(
-      question=memory.topic,
-      speaker=speaker,
-      participants=ctx.participants,
-      recent=recent,
-      turn=turn,
-      max_words=config.max_words_per_intervention,
-      evidence=evidence,
-      feedback=feedback,
-      moderation=moderation,
-      summary=summary,
-    )
-  else:
-    messages = build_intervention_messages(
-      question=memory.topic,
-      speaker=speaker,
-      participants=ctx.participants,
-      recent=recent,
-      turn=turn,
-      max_words=config.max_words_per_intervention,
-      feedback=feedback,
-      moderation=moderation,
-      summary=summary,
-    )
+  feedback = await ctx.feedback_candidates(coordinator.round_number)
+  evidence = await retrieve_evidence(
+    ctx.retrieval,
+    build_retrieval_query(memory.topic, memory.query_context),
+    debate_id=ctx.debate_id,
+    round_number=coordinator.round_number,
+    agent_id=speaker.party.id,
+    logs=ctx.retrieval_logs,
+    documents=ctx.documents,
+    party_id=speaker.party.id,
+    cache=ctx.retrieval_cache,
+    trace=ctx.trace,
+  )
+  messages = build_documentary_messages(
+    question=memory.topic,
+    speaker=speaker,
+    participants=ctx.participants,
+    recent=recent,
+    turn=turn,
+    max_words=config.max_words_per_intervention,
+    evidence=evidence,
+    feedback=feedback,
+    moderation=moderation,
+    summary=summary,
+  )
   if digest is not None or ctx.memory is not None:
     _log_context_built(
       ctx,
@@ -1044,7 +1026,6 @@ async def _prepare_turn(
     pending=pending,
     answering=answering,
     evidence=evidence,
-    documentary=documentary,
     correctable=correctable,
   )
 
@@ -1145,14 +1126,7 @@ async def _persist_turn(
         'reason': invalid.reason,
       },
     )
-  grounding: dict[str, Any] = {}
-  if turn.documentary:
-    outcome = validate_citations(content, turn.evidence)
-    grounding = {
-      'citations': outcome.citations,
-      'evidence_status': outcome.evidence_status,
-      'invalid_citation_markers': outcome.invalid_markers,
-    }
+  outcome = validate_citations(content, turn.evidence)
   intervention = Intervention(
     id=live.intervention_id,
     debate_id=ctx.debate_id,
@@ -1163,7 +1137,9 @@ async def _persist_turn(
     content=content,
     addressed_to=addressed_to,
     truncated=streamed.truncated,
-    **grounding,
+    citations=outcome.citations,
+    evidence_status=outcome.evidence_status,
+    invalid_citation_markers=outcome.invalid_markers,
   )
   plan = None
   if ctx.challenges is not None:

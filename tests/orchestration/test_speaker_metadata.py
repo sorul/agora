@@ -494,7 +494,6 @@ async def test_speaker_prompt_shows_stored_document_metadata(env: Env) -> None:
     updated_at=T0,
   )
   await env.create(
-    grounding_mode='documentary',
     fact_check_enabled=False,
   )
   search = Search(

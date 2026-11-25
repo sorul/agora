@@ -157,8 +157,9 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
   env: Env,
 ) -> None:
   priced(env)
+  # Room for the first documentary turns only.
   await env.create(
-    max_cost_eur=Decimal('1.0'),
+    max_cost_eur=Decimal('3.0'),
     max_words_per_intervention=30,
   )
   runner = env.runner(fake_llm())
@@ -172,6 +173,7 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
   await run_until(env, runner, rounds=1)
   assert await status_of(env) == (DebateStatus.PAUSED, 'budget_exhausted')
   assert await interventions(env) == before
+  spent = await SqliteCostRepository(env.conn).total_for_debate('d1')
 
   assert (await service.handle('d1', set_budget(100))).status == 'accepted'
   assert await status_of(env) == (DebateStatus.PAUSED, 'budget_exhausted')
@@ -187,7 +189,7 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
   assert len(stored) == 4
   assert_turns_valid(stored)
   total = await SqliteCostRepository(env.conn).total_for_debate('d1')
-  assert Decimal('1.0') < total <= Decimal('100')
+  assert spent < total <= Decimal('100')
 
 
 async def test_a_live_run_applies_a_lower_limit_at_once(env: Env) -> None:
@@ -273,8 +275,9 @@ async def test_live_committed_amount_is_exposed(env: Env) -> None:
 
 async def test_a_live_run_applies_a_higher_limit_at_once(env: Env) -> None:
   priced(env)
+  # Room for the first documentary turns only.
   await env.create(
-    max_cost_eur=Decimal('1.0'),
+    max_cost_eur=Decimal('3.0'),
     max_words_per_intervention=30,
   )
   bus = GatedBus('intervention.completed')

@@ -115,10 +115,10 @@ async def test_every_resume_runs_the_debate_to_the_end(env: Env) -> None:
     await settle(env, runner)
   assert (await status_of(env))[0] is DebateStatus.STOPPED
   # The debate never finishes by itself: it went on into round 2 until
-  # the helper stopped it; round 1 ended naturally after six turns.
+  # the helper stopped it; round 1 ended naturally after four turns.
   stored_turns = await stored(env)
   first_round = [i for i in stored_turns if i.round_number == 1]
-  assert len(first_round) == 6
+  assert len(first_round) == 4
   assert [i.sequence for i in stored_turns] == list(
     range(1, len(stored_turns) + 1)
   )
@@ -132,7 +132,7 @@ async def test_the_flag_off_runs_to_completion(env: Env) -> None:
 
   assert (await status_of(env))[0] is DebateStatus.STOPPED
   rows = await stored(env)
-  assert len([i for i in rows if i.round_number == 1]) == 6
+  assert len([i for i in rows if i.round_number == 1]) == 4
 
 
 async def test_parallel_openings_pause_once_after_the_batch(env: Env) -> None:

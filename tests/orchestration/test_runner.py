@@ -81,6 +81,9 @@ class Env:
     )
 
   async def create(self, debate_id: str = 'd1', **config: Any) -> Debate:
+    # No retrieval here, and fact-checking off unless a test asks for it:
+    # these tests exercise the run itself, not the verification.
+    config.setdefault('fact_check_enabled', False)
     debate = Debate(
       id=debate_id,
       topic='¿Cómo mejorar el acceso a la vivienda?',
@@ -317,7 +320,9 @@ async def test_budget_exhaustion_pauses_without_exceeding_it(
   env.settings = env.settings.model_copy(
     update={'fake_price_usd_per_1k_tokens': Decimal('1')}
   )
-  await env.create(max_cost_eur=Decimal('1.0'), max_words_per_intervention=30)
+  # Room for a few documentary turns (their prompts carry the evidence
+  # block and the grounding rules), never for the whole debate.
+  await env.create(max_cost_eur=Decimal('3.0'), max_words_per_intervention=30)
   llm = fake_llm()
   runner = env.runner(llm)
 
@@ -328,7 +333,7 @@ async def test_budget_exhaustion_pauses_without_exceeding_it(
   assert debate.status is DebateStatus.PAUSED
   assert debate.status_reason == 'budget_exhausted'
   costs = SqliteCostRepository(env.conn)
-  assert await costs.total_for_debate('d1') <= Decimal('1.0')
+  assert await costs.total_for_debate('d1') <= Decimal('3.0')
   interventions = await SqliteDebateRepository(env.conn).list_interventions(
     'd1'
   )

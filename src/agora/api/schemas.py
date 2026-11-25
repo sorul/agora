@@ -24,7 +24,6 @@ from agora.billing.models import (
 from agora.debate.budget import BudgetChange
 from agora.debate.challenges import Challenge
 from agora.debate.models import (
-  GROUNDING_MODES,
   Debate,
   DebateConfig,
   Intervention,
@@ -105,7 +104,6 @@ class DebateConfigOut(_Out):
   max_words_per_intervention: int
   max_cost_eur: str
   web_search_enabled: bool
-  grounding_mode: str
   memory_recent_interventions: int
   fact_check_enabled: bool = True
   model: str | None = None
@@ -121,7 +119,6 @@ class DebateConfigOut(_Out):
       max_cost_eur=format_eur(config.max_cost_eur),
       web_search_enabled=config.web_search_enabled,
       fact_check_enabled=config.fact_check_enabled,
-      grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
       model=config.model,
       parallel_openings=config.parallel_openings,
@@ -130,13 +127,9 @@ class DebateConfigOut(_Out):
 
 
 class DebateDefaultsOut(DebateConfigOut):
-  """Defaults plus the grounding modes a new debate may choose and the
-  server cap on any budget (`max_budget_cap_eur`, the highest
-  `set_budget` amount accepted; `None` when not given)."""
+  """Defaults plus the server cap on any budget (`max_budget_cap_eur`,
+  the highest `set_budget` amount accepted; `None` when not given)."""
 
-  grounding_modes: list[str] = Field(
-    default_factory=lambda: [str(mode) for mode in GROUNDING_MODES]
-  )
   max_budget_cap_eur: str | None = None
 
   @classmethod
@@ -160,7 +153,6 @@ class DebateConfigIn(BaseModel):
   max_words_per_intervention: int | None = None
   max_cost_eur: Decimal | None = None
   web_search_enabled: bool | None = None
-  grounding_mode: str | None = None
   memory_recent_interventions: int | None = None
   fact_check_enabled: bool | None = None
   model: str | None = None
@@ -298,7 +290,7 @@ class InterventionOut(_Out):
   before markers were filtered have none and may still show the markers
   in `content`.
 
-  `evidence_status` is `None` in simulation mode, else `supported`,
+  `evidence_status` is `None` for moderator rows, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
   markers that matched no passage retrieved for that turn.
 
@@ -503,7 +495,7 @@ class RoundVerificationOut(_Out):
   event payload.
 
   `status`: `pending`, `completed`, `failed`, `paused`, `cancelled`,
-  `not_applicable` (simulation mode or fact-checking disabled: never
+  `not_applicable` (fact-checking disabled: never
   checked) or `skipped` (failed, then the moderator continued without
   it: never verified). `error` is a code such as
   `invalid_output: fact_check`, `truncated_output: claim_extraction` (the

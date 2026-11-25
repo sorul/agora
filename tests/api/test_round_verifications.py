@@ -47,7 +47,6 @@ def create_documentary(client: TestClient, **config: object) -> str:
   return create_debate(
     client,
     party_ids=PARTY_IDS[:2],
-    grounding_mode='documentary',
     max_words_per_intervention=60,
     **config,
   )
@@ -101,19 +100,6 @@ def test_snapshot_carries_the_verifications(client: TestClient) -> None:
   assert snapshot['type'] == 'debate.snapshot'
   assert snapshot['payload']['verifications'] == detail['verifications']
   assert len(detail['verifications']) == 1
-
-
-def test_simulation_rounds_are_not_applicable(client: TestClient) -> None:
-  debate_id = create_debate(client, party_ids=PARTY_IDS[:2], rounds=2)
-
-  run_debate(client, debate_id)
-
-  detail = client.get(f'/api/debates/{debate_id}').json()
-  assert [(v['status'], v['findings']) for v in detail['verifications']] == [
-    ('not_applicable', []),
-    ('not_applicable', []),
-  ]
-  assert 'fact_checker' not in detail['costs']['by_agent']
 
 
 def test_fact_checking_can_be_disabled_per_debate(client: TestClient) -> None:

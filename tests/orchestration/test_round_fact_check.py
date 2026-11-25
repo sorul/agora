@@ -8,7 +8,12 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
-from agora.debate.models import DebateStatus, RoundStatus
+from agora.debate.models import (
+  Debate,
+  DebateConfig,
+  DebateStatus,
+  RoundStatus,
+)
 from agora.llm.errors import LLMProviderError
 from agora.llm.fake import FakeLLM
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES
@@ -18,7 +23,10 @@ from agora.llm.fake_responder import (
 )
 from agora.llm.ports import LLMRequest, LLMResponse
 from agora.orchestration.event_bus import EventBus
-from agora.orchestration.fact_check import RoundFactCheckStage
+from agora.orchestration.fact_check import (
+  RoundFactCheckStage,
+  fact_check_applies,
+)
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
@@ -179,26 +187,19 @@ async def test_every_round_is_verified_before_the_next_and_the_end(
   assert payload['cost_eur'] == '0'
 
 
-async def test_simulation_rounds_are_not_applicable_without_calls(
-  env: Env,
-) -> None:
-  await env.create(grounding_mode='simulation')
-  llm = documentary.fake_llm()
+def test_fact_check_follows_only_fact_check_enabled() -> None:
+  # Every debate is documentary: no mode exempts a round.
+  def debate(**config: Any) -> Debate:
+    return Debate(
+      id='d1',
+      topic='Tema',
+      party_ids=(PARTY_A, PARTY_B),
+      config=DebateConfig.model_validate(config),
+    )
 
-  await env.run(llm, env.provider, rounds=2)
-
-  rounds = await verifications(env).list_rounds('d1')
-  assert [r.status for r in rounds] == [
-    RoundVerificationStatus.NOT_APPLICABLE
-  ] * 2
-  assert all(r.model is None and r.cost_eur is None for r in rounds)
-  assert fact_check_requests(llm) == []
-  assert await verifications(env).list_claims('d1') == []
-  payloads = [e.payload for e in env.bus.of_type('round.verified')]
-  assert [(p['status'], p['findings']) for p in payloads] == [
-    ('not_applicable', []),
-    ('not_applicable', []),
-  ]
+  assert fact_check_applies(debate()) is True
+  assert fact_check_applies(debate(grounding_mode='simulation')) is True
+  assert fact_check_applies(debate(fact_check_enabled=False)) is False
 
 
 async def test_disabled_fact_check_is_not_applicable(env: Env) -> None:

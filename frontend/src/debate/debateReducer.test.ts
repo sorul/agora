@@ -4,7 +4,6 @@ import {
   attempt,
   citation,
   completed,
-  defaults,
   detail,
   finding,
   intervention,
@@ -337,7 +336,6 @@ describe('documentary interventions', () => {
       debate: {
         ...detail().debate,
         status: 'running',
-        config: { ...defaults, grounding_mode: 'documentary' },
       },
     })
   }
@@ -352,10 +350,8 @@ describe('documentary interventions', () => {
     ])
 
     expect(state.interventions).toEqual([grounded])
-    expect(state.debate?.config.grounding_mode).toBe('documentary')
     const [view] = interventionViews(state)
     expect(view).toMatchObject({
-      mode: 'documentary',
       evidenceStatus: 'supported',
       citations: [citation('doc-1:0001')],
       invalidMarkers: ['[F9]'],
@@ -373,7 +369,6 @@ describe('documentary interventions', () => {
     expect(interventionViews(state)).toMatchObject([
       {
         content: 'Según [F1]',
-        mode: 'documentary',
         evidenceStatus: null,
         citations: [],
         invalidMarkers: [],
@@ -382,11 +377,10 @@ describe('documentary interventions', () => {
     ])
   })
 
-  it('defaults stored interventions to the simulation mode', () => {
+  it('shows stored interventions without an evidence status as unknown', () => {
     const state = apply([snapshot(1, { interventions: [intervention('i-0', 'Hola.')] })])
 
     expect(interventionViews(state)[0]).toMatchObject({
-      mode: 'simulation',
       evidenceStatus: null,
       citations: [],
     })
@@ -738,10 +732,7 @@ describe('contradictionViews', () => {
   const state = (verifications: ReturnType<typeof roundVerification>[]) =>
     apply([
       snapshot(1, {
-        debate: {
-          ...detail().debate,
-          config: { ...defaults, grounding_mode: 'documentary' },
-        },
+        debate: detail().debate,
         verifications,
       }),
     ])

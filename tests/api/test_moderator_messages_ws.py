@@ -37,6 +37,8 @@ def slow_settings(tmp_path: Path) -> Settings:
     _env_file=None,
     data_dir=tmp_path / 'data',
     fake_stream_delay_seconds=0.02,
+    # Debates need an indexed document; never load a real model.
+    embedding_backend='hashing',
   )
 
 

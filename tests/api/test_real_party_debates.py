@@ -72,7 +72,6 @@ def test_documentary_real_party_debate_end_to_end(
     debate_id = create_debate(
       client,
       party_ids=PARTY_IDS,
-      grounding_mode='documentary',
       rounds=2,
       max_words_per_intervention=80,
     )
@@ -151,29 +150,3 @@ def test_documentary_real_party_debate_end_to_end(
   assert after['participants'] == participants
   assert after['interventions'] == stored
   assert chunk.status_code == 200
-
-
-def test_simulation_real_party_debate_is_hypothetical(
-  client: TestClient,
-) -> None:
-  debate_id = create_debate(
-    client,
-    party_ids=['pp', 'podemos', 'frente_amplio', 'salf'],
-    max_words_per_intervention=60,
-  )
-
-  run(client, debate_id)
-  detail = client.get(f'/api/debates/{debate_id}').json()
-
-  assert detail['debate']['status'] == 'stopped'
-  stored = detail['interventions']
-  assert {i['speaker_id'] for i in stored} == {
-    'pp',
-    'podemos',
-    'frente_amplio',
-    'salf',
-  }
-  for intervention in stored:
-    assert '[hipotético]' in intervention['content']
-    assert intervention['citations'] == []
-    assert intervention['evidence_status'] is None

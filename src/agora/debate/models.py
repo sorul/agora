@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
@@ -52,14 +52,6 @@ class ModeratorMessageKind(StrEnum):
   INSTRUCTION = 'instruction'
 
 
-GroundingMode = Literal['simulation', 'documentary']
-"""How interventions are grounded. `simulation` means no documentary
-verification and no citations. `documentary` retrieves local passages
-before every intervention and validates the `[Fn]` markers it cites."""
-
-GROUNDING_MODES: tuple[GroundingMode, ...] = ('simulation', 'documentary')
-
-
 class EvidenceStatus(StrEnum):
   """Grounding outcome of a documentary intervention.
 
@@ -76,14 +68,15 @@ class EvidenceStatus(StrEnum):
 class DebateConfig(BaseModel):
   """Tunable limits of a debate, validated on construction.
 
-  Unknown keys (such as the retired `max_intervention_tokens`, `rounds`
-  and `max_interventions_per_round`) are ignored so older stored
-  configurations keep loading; a debate has no round or turn limit, the
-  moderator ends rounds (`end_round`) and the debate (`stop`); missing
-  ones (such as
-  `fact_check_enabled` in configurations stored before Phase 3) take
-  their default. `fact_check_enabled` only has an effect in documentary
-  mode: simulation rounds are never fact-checked.
+  Every debate is documentary: each intervention is grounded in local
+  passages retrieved before it and its `[Fn]` markers are validated.
+
+  Unknown keys (such as the retired `max_intervention_tokens`, `rounds`,
+  `max_interventions_per_round` and `grounding_mode`) are ignored so
+  older stored configurations keep loading; a debate has no round or
+  turn limit, the moderator ends rounds (`end_round`) and the debate
+  (`stop`); missing ones (such as `fact_check_enabled` in configurations
+  stored before Phase 3) take their default.
 
   `model` is the debate's LLM model for every speaker and, unless
   `AGORA_FACT_CHECK_MODEL` is set, the fact-checker. `None` (configs
@@ -95,7 +88,6 @@ class DebateConfig(BaseModel):
   model_config = ConfigDict(frozen=True)
 
   max_words_per_intervention: Annotated[int, Field(ge=20, le=2000)] = 300
-  grounding_mode: GroundingMode = 'simulation'
   parallel_openings: bool = True
   # Pause after each party intervention (reason `auto_pause`). Off here so
   # stored configs keep running; new debates default to on at creation.
@@ -165,7 +157,7 @@ class Intervention(BaseModel):
   `truncated` is true when the generated text was cut at the debate's
   word limit. `event_seq` is the `seq` of the `intervention.completed`
   event that announced it (`None` for older rows or before announcing).
-  `evidence_status` is `None` in simulation mode. `citations` holds only
+  `evidence_status` is `None` for moderator rows. `citations` holds only
   markers validated against the passages retrieved for that turn;
   `invalid_citation_markers` keeps the others verbatim (e.g. `'[F9]'`).
 

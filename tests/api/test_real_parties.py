@@ -13,7 +13,12 @@ from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.models import Party, Spokesperson
 from agora.personas.seed import seed_personas
-from tests.api.helpers import create_debate, is_final_status, read_until
+from tests.api.helpers import (
+  create_debate,
+  ensure_indexed_document,
+  is_final_status,
+  read_until,
+)
 from tests.knowledge.fixtures import pdf_bytes
 
 REAL_IDS = [
@@ -60,6 +65,8 @@ def test_any_subset_of_real_parties_creates_a_debate(
 def test_debate_needs_two_catalog_parties(
   client: TestClient,
 ) -> None:
+  ensure_indexed_document(client)
+
   def create(party_ids: list[str]) -> tuple[int, str]:
     response = client.post(
       '/api/debates',
@@ -67,7 +74,6 @@ def test_debate_needs_two_catalog_parties(
         'question': '¿Vivienda?',
         'party_ids': party_ids,
         'config': {
-          'grounding_mode': 'simulation',
           'pause_after_each_intervention': False,
         },
       },
@@ -153,13 +159,13 @@ def test_historical_debates_with_legacy_parties_survive(
   with TestClient(create_app(settings)) as client:
     listed = client.get('/api/parties').json()
     detail = client.get('/api/debates/legacy')
+    ensure_indexed_document(client)
     stored_but_inactive = client.post(
       '/api/debates',
       json={
         'question': '¿Otra vez?',
         'party_ids': ['pfn', 'psoe'],
         'config': {
-          'grounding_mode': 'simulation',
           'pause_after_each_intervention': False,
         },
       },

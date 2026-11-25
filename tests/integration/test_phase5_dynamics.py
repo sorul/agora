@@ -231,7 +231,6 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
         'party_ids': [A, B, C, D],
         'config': {
           'max_words_per_intervention': 60,
-          'grounding_mode': 'documentary',
           'pause_after_each_intervention': False,
           'memory_recent_interventions': 2,
         },
@@ -477,7 +476,6 @@ def test_a_pre_phase5_database_upgrades_and_stays_readable(
     paused = create_debate(
       client,
       party_ids=PARTIES,
-      grounding_mode='documentary',
       max_words_per_intervention=40,
       rounds=2,
       parallel_openings=False,

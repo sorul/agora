@@ -32,7 +32,7 @@ def test_debate_config_defaults() -> None:
   assert not hasattr(config, 'rounds')
   assert not hasattr(config, 'max_interventions_per_round')
   assert config.max_words_per_intervention == 300
-  assert config.grounding_mode == 'simulation'
+  assert not hasattr(config, 'grounding_mode')
   assert config.parallel_openings is True
   assert config.web_search_enabled is False
   assert config.memory_recent_interventions == 10
@@ -45,7 +45,6 @@ def test_debate_config_defaults() -> None:
   [
     ('max_words_per_intervention', 19),
     ('max_words_per_intervention', 2001),
-    ('grounding_mode', 'documental'),
     ('memory_recent_interventions', 0),
     ('max_cost_eur', Decimal('0')),
     ('max_cost_eur', Decimal('-1')),
@@ -190,21 +189,18 @@ def test_round_defaults_and_validation() -> None:
     Round(debate_id='debate-1', number=0)
 
 
-def test_debate_config_accepts_documentary_mode() -> None:
-  assert DebateConfig(grounding_mode='documentary').grounding_mode == (
-    'documentary'
-  )
+def test_stored_grounding_mode_is_ignored() -> None:
+  # Simulation mode was removed: every debate is documentary, and a
+  # stored `grounding_mode` is one more retired key.
+  for mode in ('simulation', 'documentary'):
+    config = DebateConfig.model_validate_json(f'{{"grounding_mode": "{mode}"}}')
 
-
-def test_configs_stored_without_grounding_mode_stay_simulation() -> None:
-  # The documentary default belongs to the API creation layer only.
-  config = DebateConfig.model_validate_json('{"rounds": 2}')
-
-  assert config.grounding_mode == 'simulation'
+    assert not hasattr(config, 'grounding_mode')
+    assert 'grounding_mode' not in config.model_dump()
 
 
 def test_configs_stored_before_fact_checking_enable_it() -> None:
-  stored = '{"rounds": 2, "grounding_mode": "documentary"}'
+  stored = '{"rounds": 2}'
 
   config = DebateConfig.model_validate_json(stored)
 

@@ -11,13 +11,14 @@ Word limit: `metadata['max_words']` when present, else `max_tokens`
 divided by the words-to-tokens factor, else 80. Mention candidates are the
 `@ACRONYM` tokens found in the prompt, minus `metadata['agent_acronym']`.
 
-Documentary prompts (a `<documentos>` block in the last message) get a
-grounded answer: it cites the first and the last marker listed in the
-block (`[F1]`, `[Fn]`), adds a `[sin verificar]` sentence and never cites
-a marker that was not provided. When no listed passage belongs to the
-speaker's party (`partido: <agent_acronym>`) it says that no
-documentation of its party was found. With an empty block it cites
-nothing and marks its claim `[sin verificar]`.
+Every debate is documentary, so every answer is grounded in the
+`<documentos>` block of the last message: it cites the first and the
+last marker listed in the block (`[F1]`, `[Fn]`), adds a
+`[sin verificar]` sentence and never cites a marker that was not
+provided. When no listed passage belongs to the speaker's party
+(`partido: <agent_acronym>`) it says that no documentation of its party
+was found. With an empty (or missing) block it cites nothing and marks
+its claim `[sin verificar]`.
 
 When the prompt's «Verificación independiente» section lists open own
 contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
@@ -140,12 +141,11 @@ class SpanishDebateResponder:
         question = _QUESTIONS[seed % len(_QUESTIONS)]
         sentences = [f'Pregunto a @{addressee}: {question}', *sentences]
     evidence = self._evidence_markers(request)
-    if evidence is not None:
-      # Before the opener so short word limits keep the citation.
-      grounded = [_grounded_sentence(evidence), _UNVERIFIED]
-      if evidence and not self._has_own_documents(request):
-        grounded.append(_NO_OWN_DOCUMENTS)
-      sentences[-1:-1] = grounded
+    # Before the opener so short word limits keep the citation.
+    grounded = [_grounded_sentence(evidence), _UNVERIFIED]
+    if evidence and not self._has_own_documents(request):
+      grounded.append(_NO_OWN_DOCUMENTS)
+    sentences[-1:-1] = grounded
     for offset in range(1 + seed % 3):
       body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
       sentences.append(f'{_HYPOTHETICAL} {body}' if offset == 0 else body)
@@ -179,13 +179,13 @@ class SpanishDebateResponder:
     return _DEFAULT_MAX_WORDS
 
   @staticmethod
-  def _evidence_markers(request: LLMRequest) -> list[str] | None:
-    """Markers of the evidence block, or `None` without a block."""
+  def _evidence_markers(request: LLMRequest) -> list[str]:
+    """Markers of the evidence block, none without a block."""
     last = request.messages[-1].content
     start = last.rfind(_EVIDENCE_OPEN)
     end = last.rfind(_EVIDENCE_CLOSE)
     if start < 0 or end < start:
-      return None
+      return []
     return _LISTED_MARKER.findall(last[start:end])
 
   @staticmethod

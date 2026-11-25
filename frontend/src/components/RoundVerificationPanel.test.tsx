@@ -27,19 +27,22 @@ afterEach(cleanup)
 
 function panel(
   value: RoundVerification,
-  mode: 'simulation' | 'documentary' = 'documentary',
   decision?: VerificationDecisionControls,
 ) {
   const [view] = verificationViews({
     ...initialDebateState,
     debate: {
       ...detail().debate,
-      config: { ...defaults, grounding_mode: mode },
+      config: { ...defaults, fact_check_enabled: !notApplicable(value) },
     },
     participants: parties,
     verifications: [value],
   })
   return render(<RoundVerificationPanel view={view} decision={decision} />)
+}
+
+function notApplicable(value: RoundVerification): boolean {
+  return value.status === 'not_applicable'
 }
 
 function region() {
@@ -107,7 +110,7 @@ describe('RoundVerificationPanel', () => {
   })
 
   it('never hides the moderator decision', () => {
-    panel(roundVerification(1, { status: 'failed', findings: [] }), 'documentary', {
+    panel(roundVerification(1, { status: 'failed', findings: [] }), {
       pending: false,
       onRetry: vi.fn(),
       onSkip: vi.fn(),
@@ -166,7 +169,7 @@ describe('RoundVerificationPanel', () => {
     expect(screen.getByText('Motivo: weird')).toBeDefined()
   })
 
-  it('does not apply in simulation mode', () => {
+  it('does not apply when fact-checking is disabled', () => {
     panel(
       roundVerification(1, {
         status: 'not_applicable',
@@ -174,10 +177,11 @@ describe('RoundVerificationPanel', () => {
         cost_eur: null,
         findings: [],
       }),
-      'simulation',
     )
 
-    expect(screen.getByText('No aplica en modo simulación')).toBeDefined()
+    expect(
+      screen.getByText('No aplica: verificación desactivada'),
+    ).toBeDefined()
     expect(screen.queryByText('Completada')).toBeNull()
   })
 
@@ -418,7 +422,6 @@ describe('RoundVerificationPanel failures', () => {
     const controls = { pending: false, onRetry: vi.fn(), onSkip: vi.fn() }
     panel(
       roundVerification(2, { status: 'failed', error: 'timeout', findings: [] }),
-      'documentary',
       controls,
     )
 
@@ -441,7 +444,6 @@ describe('RoundVerificationPanel failures', () => {
   it('disables the decision while one is being sent', () => {
     panel(
       roundVerification(1, { status: 'failed', error: 'timeout', findings: [] }),
-      'documentary',
       { pending: true, onRetry: vi.fn(), onSkip: vi.fn() },
     )
 

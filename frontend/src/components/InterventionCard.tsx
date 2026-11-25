@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import type {
   Citation,
   EvidenceStatus,
-  GroundingMode,
   InterventionKind,
 } from '../api/types.ts'
 import {
@@ -41,7 +40,6 @@ interface InterventionCardProps {
   mentions: string[]
   streaming?: boolean
   truncated?: boolean
-  mode?: GroundingMode
   evidenceStatus?: EvidenceStatus | null
   citations?: Citation[]
   invalidMarkers?: string[]
@@ -157,7 +155,6 @@ export function InterventionCard({
   mentions,
   streaming = false,
   truncated = false,
-  mode = 'simulation',
   evidenceStatus = null,
   citations = [],
   invalidMarkers = [],
@@ -190,10 +187,7 @@ export function InterventionCard({
           <span className="spokesperson">{spokespersonName}</span>
         )}
         <span className="meta">{`Ronda ${roundNumber} · ${KIND_LABELS[kind]}`}</span>
-        {mode === 'simulation' && (
-          <span className="simulated">Declaración simulada</span>
-        )}
-        {mode === 'documentary' && evidenceStatus !== null && (
+        {evidenceStatus !== null && (
           // Citation validation, not the independent fact-check.
           <span className={`evidence evidence-${evidenceStatus}`}>
             <span className="evidence-kind">{`${CITATION_VALIDATION_TITLE}: `}</span>

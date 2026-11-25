@@ -116,7 +116,7 @@ export function RoundVerificationPanel({
             {`Verificación independiente · Ronda ${view.roundNumber}`}
           </h3>
           <span className={`round-check round-check-${view.status}`}>
-            {roundVerificationLabel(view.status, view.mode)}
+            {roundVerificationLabel(view.status)}
           </span>
         </summary>
         {reason !== null && (

@@ -29,7 +29,7 @@ from agora.api.schemas import (
 )
 from agora.config import Settings
 from agora.debate.errors import UnknownPartyError
-from agora.debate.models import Debate, DebateConfig, GroundingMode
+from agora.debate.models import Debate, DebateConfig
 from agora.knowledge.models import DocumentStatus
 from agora.llm.catalog import ModelProfile, default_profile, find_available
 from agora.orchestration.runner import DebateRunner
@@ -43,14 +43,13 @@ from agora.personas.seed import active_party_ids
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
 
-# New debates are grounded in documents unless the caller says otherwise.
-# Deliberately not the `DebateConfig` default: stored configs from before
-# Phase 2 lack the field and must keep loading as `simulation`.
-NEW_DEBATE_GROUNDING_MODE: GroundingMode = 'documentary'
-# Same pattern: new debates pause after each intervention so the moderator
-# can read; `DebateConfig` itself defaults to off for stored configs.
+# New debates pause after each intervention so the moderator can read;
+# `DebateConfig` itself defaults to off for stored configs.
 NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION = True
-NO_INDEXED_DOCUMENTS = 'No hay documentos indexados para el modo documental.'
+NO_INDEXED_DOCUMENTS = (
+  'No hay documentos indexados: sube al menos un documento para crear un '
+  'debate.'
+)
 INACTIVE_PARTY = 'Partido no disponible: {}'
 UNAVAILABLE_MODEL = 'El modelo seleccionado no está disponible.'
 WORDS_OUT_OF_RANGE = (
@@ -76,7 +75,6 @@ async def debate_defaults(
     DebateConfig(
       model=profile.id,
       max_words_per_intervention=profile.default_words,
-      grounding_mode=NEW_DEBATE_GROUNDING_MODE,
       pause_after_each_intervention=NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION,
     ),
     max_budget_cap_eur=runner.max_budget_eur,
@@ -132,7 +130,6 @@ async def create_debate(
       'La búsqueda web todavía no está disponible.',
     )
   overrides = _model_overrides(overrides, settings)
-  overrides.setdefault('grounding_mode', NEW_DEBATE_GROUNDING_MODE)
   overrides.setdefault(
     'pause_after_each_intervention', NEW_DEBATE_PAUSE_AFTER_EACH_INTERVENTION
   )
@@ -143,13 +140,12 @@ async def create_debate(
       status.HTTP_422_UNPROCESSABLE_CONTENT,
       detail=[_config_error(e) for e in error.errors()],
     ) from None
-  if config.grounding_mode == 'documentary' and not any(
+  # Every debate is documentary: it needs at least one indexed document.
+  if not any(
     d.status is DocumentStatus.INDEXED
     for d in await SqliteDocumentRepository(database).list_documents()
   ):
-    raise _unprocessable(
-      ['body', 'config', 'grounding_mode'], NO_INDEXED_DOCUMENTS
-    )
+    raise _unprocessable(['body', 'config'], NO_INDEXED_DOCUMENTS)
   try:
     participants = await SqlitePersonaRepository(
       database

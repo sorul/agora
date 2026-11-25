@@ -376,7 +376,6 @@ def documentary_runner(
 
 async def test_topic_change_steers_retrieval_and_prompts(env: Env) -> None:
   await env.create(
-    grounding_mode='documentary',
     fact_check_enabled=False,
   )
   initial = (await env.debate()).topic

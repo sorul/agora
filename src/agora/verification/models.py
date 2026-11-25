@@ -82,8 +82,8 @@ class VerdictFlag(StrEnum):
 
 
 class RoundVerificationStatus(StrEnum):
-  """`not_applicable`: simulation mode or fact-checking disabled; such a
-  round was never checked and must not be shown as verified. `skipped`:
+  """`not_applicable`: fact-checking disabled; such a round
+  was never checked and must not be shown as verified. `skipped`:
   the verification failed and the moderator continued without it; it is
   never shown as verified either (its `error` keeps the last failure)."""
 

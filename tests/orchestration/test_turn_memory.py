@@ -36,7 +36,6 @@ from agora.orchestration.prompts import (
   MODERATOR_RULES,
   TurnContext,
   build_documentary_messages,
-  build_intervention_messages,
 )
 from agora.personas.seed import load_personas
 
@@ -229,13 +228,14 @@ def test_prompts_name_the_current_topic_and_the_previous_one() -> None:
 
 
 def test_prompts_without_moderator_input_are_unchanged() -> None:
-  system, user = build_intervention_messages(
+  system, user = build_documentary_messages(
     question='Vivienda',
     speaker=PERSONAS[0],
     participants=PERSONAS,
     recent=[],
     turn=TurnContext(round_number=1, is_opening=True),
     max_words=50,
+    evidence=(),
   )
 
   assert MODERATOR_RULES not in system.content
