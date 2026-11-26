@@ -12,6 +12,9 @@ PURPOSE_CLAIM_EXTRACTION = 'claim_extraction'
 PURPOSE_FACT_CHECK = 'fact_check'
 PURPOSE_COORDINATION = 'coordination'
 PURPOSE_SUMMARY = 'summary'
+# External web search requests (`agora.search`): priced per request, zero
+# tokens; analytics keep them apart from LLM calls.
+PURPOSE_SEARCH = 'search'
 
 KNOWN_PURPOSES: frozenset[str] = frozenset(
   {
@@ -20,6 +23,7 @@ KNOWN_PURPOSES: frozenset[str] = frozenset(
     PURPOSE_FACT_CHECK,
     PURPOSE_COORDINATION,
     PURPOSE_SUMMARY,
+    PURPOSE_SEARCH,
   }
 )
 

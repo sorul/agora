@@ -7,6 +7,12 @@ call. Budget holds and reservations live only in `BudgetGuard` memory
 and are never added; a retry is a new call with its own row; a cache
 hit makes no call and has no row. Failed and cancelled calls keep the
 estimate they were settled with.
+
+External web search requests share the ledger (purpose `search`, zero
+tokens, priced per request) but are not LLM calls: `usage`, `by_model`,
+`by_party` and `by_round` cover LLM calls only, `search` sums the search
+requests, `by_role` shows every purpose (`search` included) and
+`total_cost_eur` is LLM plus search, the spend the debate budget holds.
 """
 
 from collections.abc import Callable, Iterable
@@ -17,14 +23,16 @@ from agora.analytics.models import (
   DebateAnalytics,
   GlobalAnalytics,
   KeyedUsage,
+  ProviderSearchUsage,
   RetrievalMetrics,
   RoundSpan,
+  SearchUsage,
   TraceCounters,
   UsageTotals,
   VerificationMetrics,
 )
 from agora.analytics.ports import AnalyticsReader
-from agora.billing.attribution import is_system_agent
+from agora.billing.attribution import PURPOSE_SEARCH, is_system_agent
 from agora.billing.models import CostRecord
 from agora.debate.errors import DebateNotFoundError
 from agora.knowledge.models import RetrievalLogEntry
@@ -68,6 +76,46 @@ def summarize(records: Iterable[CostRecord]) -> UsageTotals:
   )
 
 
+def split_search(
+  records: Iterable[CostRecord],
+) -> tuple[list[CostRecord], list[CostRecord]]:
+  """`(llm calls, search requests)` of `records`."""
+  llm: list[CostRecord] = []
+  search: list[CostRecord] = []
+  for record in records:
+    (search if record.purpose == PURPOSE_SEARCH else llm).append(record)
+  return llm, search
+
+
+def summarize_search(records: Iterable[CostRecord]) -> SearchUsage:
+  """Totals of search request rows (see `SearchUsage`)."""
+  rows = list(records)
+  zero = Decimal('0')
+  providers: dict[str, list[CostRecord]] = {}
+  for row in rows:
+    providers.setdefault(provider_of(row.model), []).append(row)
+  return SearchUsage(
+    requests=len(rows),
+    failed_or_cancelled_requests=sum(
+      r.accounting_status == 'incomplete' for r in rows
+    ),
+    pending_requests=sum(r.accounting_status == 'pending' for r in rows),
+    cost_eur=sum((r.cost_eur for r in rows), zero),
+    by_provider=tuple(
+      ProviderSearchUsage(
+        provider=name,
+        requests=len(group),
+        cost_eur=sum((r.cost_eur for r in group), zero),
+      )
+      for name, group in sorted(providers.items())
+    ),
+  )
+
+
+def _total(records: Iterable[CostRecord]) -> Decimal:
+  return sum((r.cost_eur for r in records), Decimal('0'))
+
+
 def group_usage(
   records: Iterable[CostRecord], key: Callable[[CostRecord], str]
 ) -> tuple[KeyedUsage, ...]:
@@ -94,6 +142,7 @@ def _average_eur(total: Decimal, count: int) -> Decimal | None:
 async def global_analytics(reader: AnalyticsReader) -> GlobalAnalytics:
   """Usage over every debate; per-debate averages over completed ones."""
   records = await reader.cost_records(None)
+  llm, searches = split_search(records)
   spans = await reader.round_spans(None)
   completed = [s for s in spans if s.status in COMPLETED_STATUSES]
   completed_ids = {s.debate_id for s in completed}
@@ -105,7 +154,7 @@ async def global_analytics(reader: AnalyticsReader) -> GlobalAnalytics:
     s.duration_seconds for s in completed if s.duration_seconds is not None
   ]
   return GlobalAnalytics(
-    usage=summarize(records),
+    usage=summarize(llm),
     debates=len(spans),
     completed_debates=len(completed),
     avg_cost_per_completed_debate_eur=_average_eur(
@@ -113,8 +162,10 @@ async def global_analytics(reader: AnalyticsReader) -> GlobalAnalytics:
     ),
     avg_duration_seconds=sum(durations) / len(durations) if durations else None,
     completed_debates_without_duration=len(completed) - len(durations),
-    by_model=_by_model(records),
+    by_model=_by_model(llm),
     by_role=group_usage(records, lambda r: r.purpose),
+    search=summarize_search(searches),
+    total_cost_eur=_total(records),
   )
 
 
@@ -175,6 +226,7 @@ async def debate_analytics(
   if status is None:
     raise DebateNotFoundError(debate_id)
   records = await reader.cost_records(debate_id)
+  llm, searches = split_search(records)
   spans = await reader.round_spans(debate_id)
   span = spans[0] if spans else RoundSpan(debate_id, status, None, None)
   counters = await reader.trace_counters(debate_id)
@@ -182,15 +234,15 @@ async def debate_analytics(
     debate_id=debate_id,
     status=status,
     duration_seconds=span.duration_seconds,
-    usage=summarize(records),
+    usage=summarize(llm),
     by_party=group_usage(
-      (r for r in records if not is_system_agent(r.agent_id)),
+      (r for r in llm if not is_system_agent(r.agent_id)),
       lambda r: r.agent_id,
     ),
     by_role=group_usage(records, lambda r: r.purpose),
     by_round=tuple(
       sorted(
-        group_usage(records, lambda r: str(r.round_number)),
+        group_usage(llm, lambda r: str(r.round_number)),
         key=lambda g: int(g.key),
       )
     ),
@@ -204,4 +256,6 @@ async def debate_analytics(
       await reader.summary_statuses(debate_id),
       await reader.intervention_count(debate_id),
     ),
+    search=summarize_search(searches),
+    total_cost_eur=_total(records),
   )

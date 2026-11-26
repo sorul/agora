@@ -51,6 +51,7 @@ from agora.persistence.sqlite.document_repository import (
 from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
 from agora.personas.errors import PartyNotFoundError
 from agora.personas.seed import active_party_ids
+from agora.search.service import search_capability_enabled
 from agora.settings_store.service import SettingsStore
 
 router = APIRouter(prefix='/api/debates', tags=['debates'])
@@ -60,6 +61,10 @@ NO_INDEXED_DOCUMENTS = (
   'debate.'
 )
 INACTIVE_PARTY = 'Partido no disponible: {}'
+WEB_SEARCH_UNAVAILABLE = (
+  'La búsqueda web no está disponible: no hay ningún proveedor de'
+  ' búsqueda configurado.'
+)
 DEBATE_NOT_FOUND = 'Debate no encontrado.'
 DELETE_NEEDS_CONFIRMATION = (
   'Confirma la eliminación del debate enviando confirm=true.'
@@ -178,10 +183,13 @@ async def _create(
   overrides: dict[str, Any],
 ) -> DebateOut:
   """Validate and store a new `created` debate (creation and duplicate)."""
-  if overrides.get('web_search_enabled'):
+  # D5: a debate may opt in to web search only when a search provider
+  # is configured (`AGORA_SEARCH_PROVIDER`, the global capability).
+  if overrides.get('web_search_enabled') and not search_capability_enabled(
+    settings
+  ):
     raise _unprocessable(
-      ['body', 'config', 'web_search_enabled'],
-      'La búsqueda web todavía no está disponible.',
+      ['body', 'config', 'web_search_enabled'], WEB_SEARCH_UNAVAILABLE
     )
   overrides = _model_overrides(
     overrides, settings, store.override('max_words_per_intervention')

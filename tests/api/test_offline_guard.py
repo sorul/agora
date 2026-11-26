@@ -12,6 +12,8 @@ from agora.knowledge.embeddings import (
 )
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.knowledge.policy import LOCAL_SOURCE_POLICY
+from agora.search.disabled import DisabledSearchProvider
+from agora.search.service import build_search_provider
 from tests.conftest import MODEL_TESTS_ENABLED, ExternalCallError
 
 offline_only = pytest.mark.skipif(
@@ -22,14 +24,14 @@ offline_only = pytest.mark.skipif(
 def test_api_fixture_uses_only_local_test_backends(settings: Settings) -> None:
   assert settings.llm_backend == 'fake'
   assert settings.embedding_backend == 'hashing'
-  assert settings.web_search_enabled is False
+  assert settings.search_provider == 'none'
 
 
 def test_defaults_are_offline_capable() -> None:
   settings = Settings(_env_file=None)
 
   assert settings.llm_backend == 'fake'
-  assert settings.web_search_enabled is False
+  assert settings.search_provider == 'none'
 
 
 @offline_only
@@ -53,7 +55,7 @@ def test_non_loopback_connections_are_refused() -> None:
 
 
 def test_policy_rejects_web_search() -> None:
-  with pytest.raises(ValueError, match='web search'):
-    Settings(_env_file=None, web_search_enabled=True)
+  provider = build_search_provider(Settings(_env_file=None))
+  assert isinstance(provider, DisabledSearchProvider)
   with pytest.raises(ExternalSourceDisabledError):
     LOCAL_SOURCE_POLICY.require_source('web')

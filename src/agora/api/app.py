@@ -48,6 +48,7 @@ from agora.persistence.sqlite.settings_repository import (
   SqliteSettingsRepository,
 )
 from agora.personas.seed import seed_personas
+from agora.search.service import build_search_provider
 from agora.settings_store.service import SettingsStore
 
 
@@ -124,6 +125,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       )
       # Runs before the runner's shutdown: in-flight commands settle first.
       stack.push_async_callback(commands.shutdown)
+      # `none` builds only the disabled adapter: no path to the web.
+      app.state.search_provider = build_search_provider(resolved)
       app.state.settings = resolved
       app.state.settings_store = store
       app.state.database = database

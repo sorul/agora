@@ -5,13 +5,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 LLMBackend = Literal['fake', 'litellm']
 # Only local embedders exist; `hashing` is a deterministic dev/test backend.
 EmbeddingBackend = Literal['sentence_transformers', 'hashing']
+# `none` disables web search; real providers are added once authorized.
+SearchProviderName = Literal['none', 'fake']
 
 
 class Settings(BaseSettings):
@@ -130,8 +132,32 @@ class Settings(BaseSettings):
   # Measured on the local index (e5-small, «vivienda»): a party's best
   # chunks score ~0.85-0.88, so `retrieval_min_score` applies unchanged.
   retrieval_own_party_share: Annotated[float, Field(ge=0, le=1)] = 0.5
-  # Only the local corpus is consulted; web search does not exist yet.
-  web_search_enabled: bool = False
+
+  # External web search (Phase 6, `agora.search`). The provider is the
+  # global capability: `none` builds no search adapter at all (only the
+  # disabled one, which refuses every request), `fake` the deterministic
+  # fake provider for tests and local demos. Each debate still opts in
+  # with `DebateConfig.web_search_enabled`. Real providers need explicit
+  # authorization; their key, `search_api_key`, is read from `.env` only
+  # and never logged nor returned by the API.
+  search_provider: SearchProviderName = 'none'
+  search_api_key: SecretStr | None = None
+  # Launched searches per debate, and per intervention or claim.
+  search_max_per_debate: Annotated[int, Field(ge=0, le=200)] = 10
+  search_max_per_intervention: Annotated[int, Field(ge=0, le=20)] = 2
+  search_max_results: Annotated[int, Field(ge=1, le=20)] = 5
+  search_max_excerpt_chars: Annotated[int, Field(ge=100, le=4000)] = 800
+  # Only this bounded query string is sent to a provider.
+  search_max_query_chars: Annotated[int, Field(ge=20, le=500)] = 200
+  search_timeout_seconds: Annotated[float, Field(gt=0, le=60)] = 10.0
+  # Retries of retryable failures (timeouts, rate limits, 5xx), with an
+  # exponential backoff starting at `search_retry_backoff_seconds`.
+  search_max_retries: Annotated[int, Field(ge=0, le=5)] = 2
+  search_retry_backoff_seconds: Annotated[float, Field(ge=0, le=30)] = 0.5
+  # Fixed fake price per request (USD), reserved on the debate budget.
+  search_fake_price_usd_per_request: Annotated[Decimal, Field(ge=0)] = Decimal(
+    '0.005'
+  )
 
   @model_validator(mode='after')
   def _check_knowledge(self) -> Self:
@@ -142,8 +168,6 @@ class Settings(BaseSettings):
       raise ValueError(
         'retrieval_max_context_chars must be at least chunk_size'
       )
-    if self.web_search_enabled:
-      raise ValueError('web search is not implemented in this phase')
     return self
 
   @property

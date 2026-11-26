@@ -135,8 +135,18 @@ parent context, so each unit goes to one bounded sequential writer
   output + two exact-dict tests). 27 tests RED → GREEN. Risk: none
   (additive table and optional field; no existing data changed), no
   verifier.
-- [ ] **T7** Web search core: port, fake provider, policy, URL/SSRF
-  guard, sanitization, persistence, budget. S4, S6. Route: delegated.
+- [x] **T7** Web search core: port, fake provider, policy, URL/SSRF
+  guard, sanitization, persistence, budget. S4, S6. Route: delegated
+  (parallel with T5; resumed after a rate-limit cut). `agora.search`
+  (port, disabled + fake providers, `ExternalSearchService`, limits,
+  dedup, retries, cancellation, SSRF guard, sanitizer, classifier);
+  `AGORA_SEARCH_PROVIDER=none|fake`; `AGORA_WEB_SEARCH_ENABLED`
+  obsolete; migration 27 `external_sources` + `external_searches`;
+  search costs purpose `search`, analytics `usage` now LLM-only plus
+  `search` block and `total_cost_eur`. Parent applied the writer's
+  `test_offline_guard.py` patch. Risk: item 2 (SSRF/injection guard),
+  items 1/3 → verifier. Follow-ups: Markdown export total must include
+  search (T8/T13); fact-checker still refuses web debates (T8).
 - [ ] **T8** Web search in spokespersons and fact-checker. S4, S5.
   Route: delegated.
 - [ ] **T9** Frontend: navigation, history, management, exports. S1,

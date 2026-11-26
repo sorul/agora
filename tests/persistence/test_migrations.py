@@ -690,3 +690,71 @@ async def test_v26_adds_app_settings_to_a_v25_database(
   assert columns == {'key': 'TEXT', 'value': 'TEXT', 'updated_at': 'TEXT'}
   assert settings_rows == (0,)
   assert [tuple(r) for r in debates] == [('d',)]
+
+
+EXTERNAL_EVIDENCE_MIGRATION = 27
+
+
+async def test_v27_adds_external_evidence_to_a_v26_database(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(
+      MIGRATIONS[: EXTERNAL_EVIDENCE_MIGRATION - 1], start=1
+    ):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.executescript(
+      """
+      INSERT INTO debates (id, topic, config, status, created_at)
+        VALUES ('d', 'T', '{}', 'stopped', '2026-01-01T00:00:00+00:00');
+      INSERT INTO app_settings VALUES ('log_level', '"DEBUG"', 'x');
+      """
+    )
+
+    await apply_migrations(conn)
+    sources = await _columns(conn, 'external_sources')
+    searches = await _columns(conn, 'external_searches')
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    async with conn.execute('SELECT key FROM app_settings') as cursor:
+      settings_rows = await cursor.fetchall()
+    await conn.execute(
+      'INSERT INTO external_sources VALUES'
+      " ('d', 'ext-1', 'https://www.ine.es/', NULL, 'INE', NULL, NULL,"
+      " '2026-01-01T00:00:00+00:00', '', 'official_statistics', 'fake', 'h')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute(
+        'INSERT INTO external_sources VALUES'
+        " ('d', 'ext-2', 'https://x.es/', NULL, 'x', NULL, NULL,"
+        " '2026-01-01T00:00:00+00:00', '', 'verdad', 'fake', 'h')"
+      )
+    await conn.execute("DELETE FROM debates WHERE id = 'd'")
+    async with conn.execute('SELECT COUNT(*) FROM external_sources') as cursor:
+      left = await cursor.fetchone()
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert set(sources) == {
+    'debate_id',
+    'source_id',
+    'url',
+    'title',
+    'publisher',
+    'published_date',
+    'last_updated',
+    'retrieved_at',
+    'excerpt',
+    'source_kind',
+    'provider',
+    'query_hash',
+  }
+  assert {'query', 'query_hash', 'status', 'source_ids', 'cost_call_id'} <= (
+    set(searches)
+  )
+  assert [tuple(r) for r in settings_rows] == [('log_level',)]
+  assert left == (0,)

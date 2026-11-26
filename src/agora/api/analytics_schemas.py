@@ -1,6 +1,9 @@
 """Response models of the analytics endpoints (`routes.analytics`).
 
-Amounts are plain decimal strings in euros (see `format_eur`). Every
+Amounts are plain decimal strings in euros (see `format_eur`). `usage`
+and the per-model, per-party and per-round groups cover LLM calls only;
+`search` sums the external web search requests; `by_role` lists every
+purpose (`search` included); `total_cost_eur` is both together. Every
 `reported_*` figure is `null` when no call of the group reported usage:
 missing provider usage is never invented, only counted in
 `calls_without_reported_usage`.
@@ -17,6 +20,7 @@ from agora.analytics.models import (
   GlobalAnalytics,
   KeyedUsage,
   RetrievalMetrics,
+  SearchUsage,
   Unavailable,
   UsageTotals,
   VerificationMetrics,
@@ -109,6 +113,39 @@ class ModelUsageOut(UsageOut):
     )
 
 
+class ProviderSearchUsageOut(_Out):
+  provider: str
+  requests: int
+  cost_eur: str
+
+
+class SearchUsageOut(_Out):
+  """External web search requests (never counted as LLM calls)."""
+
+  requests: int
+  failed_or_cancelled_requests: int
+  pending_requests: int
+  cost_eur: str
+  by_provider: list[ProviderSearchUsageOut]
+
+  @classmethod
+  def of(cls, usage: SearchUsage) -> 'SearchUsageOut':
+    return cls(
+      requests=usage.requests,
+      failed_or_cancelled_requests=usage.failed_or_cancelled_requests,
+      pending_requests=usage.pending_requests,
+      cost_eur=format_eur(usage.cost_eur),
+      by_provider=[
+        ProviderSearchUsageOut(
+          provider=p.provider,
+          requests=p.requests,
+          cost_eur=format_eur(p.cost_eur),
+        )
+        for p in usage.by_provider
+      ],
+    )
+
+
 class UnavailableOut(_Out):
   """A metric without a persisted source: reported as unavailable, never
   estimated."""
@@ -175,6 +212,8 @@ class GlobalAnalyticsOut(_Out):
   completed_debates_without_duration: int
   by_model: list[ModelUsageOut]
   by_role: list[RoleUsageOut]
+  search: SearchUsageOut
+  total_cost_eur: str
   unavailable: list[UnavailableOut]
 
   @classmethod
@@ -192,6 +231,8 @@ class GlobalAnalyticsOut(_Out):
       ),
       by_model=[ModelUsageOut.of_group(g) for g in data.by_model],
       by_role=[RoleUsageOut.of_group(g) for g in data.by_role],
+      search=SearchUsageOut.of(data.search),
+      total_cost_eur=format_eur(data.total_cost_eur),
       unavailable=[UnavailableOut.of(u) for u in data.unavailable],
     )
 
@@ -209,6 +250,8 @@ class DebateAnalyticsOut(_Out):
   retrieval: RetrievalMetricsOut
   verification: VerificationMetricsOut
   coordination: CoordinationMetricsOut
+  search: SearchUsageOut
+  total_cost_eur: str
   unavailable: list[UnavailableOut]
 
   @classmethod
@@ -224,5 +267,7 @@ class DebateAnalyticsOut(_Out):
       retrieval=RetrievalMetricsOut.of(data.retrieval),
       verification=VerificationMetricsOut.of(data.verification),
       coordination=CoordinationMetricsOut.of(data.coordination),
+      search=SearchUsageOut.of(data.search),
+      total_cost_eur=format_eur(data.total_cost_eur),
       unavailable=[UnavailableOut.of(u) for u in data.unavailable],
     )

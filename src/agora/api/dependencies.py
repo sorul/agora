@@ -19,6 +19,7 @@ from fastapi import Request
 from agora.config import Settings
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.orchestration.runner import DebateRunner
+from agora.search.ports import SearchProvider
 from agora.settings_store.service import SettingsStore
 
 
@@ -44,3 +45,8 @@ def get_runner(request: Request) -> DebateRunner:
 
 def get_settings_store(request: Request) -> SettingsStore:
   return cast(SettingsStore, request.app.state.settings_store)
+
+
+def get_search_provider(request: Request) -> SearchProvider:
+  """The configured search adapter (the disabled one by default)."""
+  return cast(SearchProvider, request.app.state.search_provider)

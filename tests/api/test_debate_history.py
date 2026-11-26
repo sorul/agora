@@ -747,3 +747,34 @@ def test_a_failed_checkpoint_cleanup_still_deletes_the_debate(
   assert response.status_code == 204
   assert _checkpoint_rows(settings, first) == 0
   assert _checkpoint_rows(settings, second) == 0
+
+
+def test_delete_removes_the_debate_external_evidence(
+  client: TestClient,
+) -> None:
+  gone = create_debate(client)
+  kept = create_debate(client)
+  for debate_id in (gone, kept):
+    sql(
+      client,
+      'INSERT INTO external_sources VALUES (?, ?, ?, NULL, ?, NULL, NULL,'
+      " '2026-01-01T00:00:00+00:00', '', 'unknown', 'fake', 'h')",
+      (debate_id, 'ext-1', 'https://example.com/', 'example.com'),
+    )
+    sql(
+      client,
+      'INSERT INTO external_searches (debate_id, query, query_hash, scope,'
+      " agent_id, provider, status, created_at) VALUES (?, 'paro', 'h',"
+      " 'i1', ?, 'fake', 'completed', '2026-01-01T00:00:00+00:00')",
+      (debate_id, PARTY_IDS[0]),
+    )
+  sql(client, "UPDATE debates SET status = 'stopped' WHERE id = ?", (gone,))
+
+  response = client.delete(f'/api/debates/{gone}', params={'confirm': 'true'})
+
+  assert response.status_code == 204
+  assert _owned(client, gone) == 0
+  for table in ('external_sources', 'external_searches'):
+    statement = f'SELECT COUNT(*) FROM {table} WHERE debate_id = ?'
+    assert sql(client, statement, (gone,))[0][0] == 0
+    assert sql(client, statement, (kept,))[0][0] == 1

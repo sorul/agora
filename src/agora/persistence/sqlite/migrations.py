@@ -630,4 +630,53 @@ MIGRATIONS: tuple[str, ...] = (
     updated_at TEXT NOT NULL
   );
   """,
+  # 27: Phase 6 external evidence (`agora.search`), kept apart from the
+  # document corpus and never indexed. `external_sources` holds each
+  # source exactly as first retrieved in a debate (stable id = hash of
+  # the canonical URL); `external_searches` logs every launched search
+  # (the dedup key is `query_hash`; `source_ids` is a JSON array of the
+  # results; `cost_call_id` is its last ledger row). Both cascade from
+  # `debates`.
+  """
+  CREATE TABLE external_sources (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT,
+    publisher TEXT NOT NULL,
+    published_date TEXT,
+    last_updated TEXT,
+    retrieved_at TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK (
+      source_kind IN (
+        'primary_source', 'official_statistics', 'legislation',
+        'party_publication', 'journalism', 'opinion', 'unknown'
+      )
+    ),
+    provider TEXT NOT NULL,
+    query_hash TEXT NOT NULL,
+    PRIMARY KEY (debate_id, source_id)
+  );
+
+  CREATE TABLE external_searches (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    query TEXT NOT NULL,
+    query_hash TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL
+      CHECK (status IN ('completed', 'failed', 'cancelled')),
+    result_count INTEGER NOT NULL DEFAULT 0,
+    dropped_count INTEGER NOT NULL DEFAULT 0,
+    source_ids TEXT NOT NULL DEFAULT '[]',
+    cost_call_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX external_searches_debate_query
+    ON external_searches (debate_id, query_hash);
+  """,
 )

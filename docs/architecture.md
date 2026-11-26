@@ -1400,6 +1400,7 @@ Phase 6:
 | 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their `created_at` in the machine's local time (see [Debate history](#debate-history)) |
 | 25 | `intervention_citations.source_title`, `effective_date`, `publication_date`, `document_version`: the cited document's metadata snapshotted when the citation is written; rows stored before take it from documents that still exist, the others stay `NULL` (see [Export](#export)) |
 | 26 | `app_settings (key PRIMARY KEY, value JSON, updated_at)`: only the moderator's explicit overrides of whitelisted settings (see [Application settings](#application-settings)) |
+| 27 | `external_sources` (PK `debate_id, source_id`; url, title, publisher, published/updated dates, `retrieved_at`, excerpt, `source_kind`, provider, `query_hash`) and `external_searches` (search log: query, `query_hash`, scope, agent, provider, status, counts, `source_ids` JSON, `cost_call_id`, error); both cascade from `debates` (see [Web search](#web-search)) |
 
 ## Knowledge (local RAG)
 
@@ -1486,8 +1487,57 @@ never says which version is right.
 `LocalSourcePolicy` is enforced where adapters are wired: the factories in
 `agora.knowledge.policy` refuse any embedder or index that is not a local
 adapter (`ExternalSourceDisabledError`), `require_source` accepts only
-`'local'`, and settings reject `web_search_enabled=true`. There is no
-fallback to an external provider.
+`'local'`. There is no fallback to an external provider: web search is
+a separate capability with its own service and adapters (see
+[Web search](#web-search)), and its results never enter the RAG index.
+
+### Web search
+
+`agora.search` (Phase 6). Two switches, both off by default (D5):
+
+- Global capability: `AGORA_SEARCH_PROVIDER` (`none` | `fake`). `none`
+  builds only `DisabledSearchProvider`, which refuses every request at
+  the adapter (`ExternalSourceDisabledError`); there is no code path to
+  the web. `fake` is the deterministic `FakeSearchProvider` (canned
+  results, fixed fake price) for tests and local demos. Real providers
+  need explicit authorization; the evaluation recommends the Perplexity
+  Search API. A provider key (`AGORA_SEARCH_API_KEY`, `SecretStr`) is
+  `.env`-only, never logged, never in the settings registry or the API.
+- Per debate: `DebateConfig.web_search_enabled`. Creating (or
+  duplicating) a debate with it `true` while the capability is `none`
+  is `422` («La búsqueda web no está disponible…»).
+
+`SearchProvider` (port) takes only a bounded query string, language and
+country, and returns raw results (url, title, snippet, publication
+`date` and `last_updated` only when the provider knows them). Adapters
+never download pages. `ExternalSearchService` (one per debate run,
+sharing the run's `BudgetGuard` and ledger) enforces, in order: the
+source policy (capability and debate flag), the bounded query, dedup of
+equivalent queries per debate (normalized hash; a completed search is
+served from storage with no request and no cost; concurrent equivalents
+share one request), limits per debate and per scope (one intervention
+or claim), the budget, a timeout per request, bounded retries with
+exponential backoff for retryable errors only, then URL validation,
+sanitization and persistence. A final failure raises a typed error
+(`SearchTimeoutError`, `SearchProviderError`, `SearchCancelledError`,
+`SearchLimitError`); results are never fabricated. A caller's
+`asyncio.CancelledError` propagates after the ledger row and the search
+log are written.
+
+| Concern | Rule |
+|---------|------|
+| URLs | Only `http`/`https`, ≤ 2048 chars, no userinfo, no IP literal outside the global range (private, loopback, link-local, reserved, IPv4-mapped), no `localhost`, `.local`, `.internal` or single-label hosts, no numeric/hex hostnames; invalid results are dropped and counted. |
+| Content | Titles and excerpts: HTML, control and invisible format characters and `«»<>` removed, whitespace collapsed, bounded (`AGORA_SEARCH_MAX_EXCERPT_CHARS`). Prompts render sources only through `render_untrusted_sources`: «datos no fiables» blocks after an instruction never to follow instructions inside them. |
+| Metadata | `source_id` = hash of the canonical URL; publisher from the provider, else a known name of the domain (BOE, INE, …), else the host; dates only when provided; `retrieved_at` is Agora's clock. |
+| Classification | Deterministic by domain/path: `legislation`, `official_statistics`, `primary_source`, `journalism`, `opinion`, `party_publication` (only for party domains passed by the caller; the catalog has none), else `unknown`. A kind never implies the content is true. |
+| Persistence | `external_sources` keeps each source as first retrieved in the debate (exact evidence of historical citations); `external_searches` logs every launched search. Apart from `documents`; never indexed. Deleted with the debate. |
+| Budget | The provider's fixed price per request is reserved before every request (unknown price: `pricing_unavailable`; no room: `budget_exhausted`), written `pending` to the ledger (purpose `search`, model `<provider>/search`, zero tokens), then closed `actual`, or `incomplete` with the price when the provider bills failed / interrupted requests (`SearchBilling`), else zero. |
+
+Analytics keep search apart from LLM calls: `usage`, `by_model`,
+`by_party` and `by_round` cover LLM calls only; `search` (requests,
+failed or cancelled, pending, cost, per provider) sums the search rows;
+`by_role` lists every purpose, `search` included; `total_cost_eur` is
+both. The diagnostic export carries the same analytics.
 
 ### Retrieval
 
@@ -1777,7 +1827,7 @@ post-validation relies on).
 | Programs | A program proves a party proposes something, not that the measure works. |
 | Dates and nuance | The verifier is told to weigh dates, scope and conditions, and follows the [temporal rules](#temporal-rules); metadata and source titles are neutralized like any passage. |
 | Untrusted data | Interventions, claims and passages sit inside `<intervenciones>`, `<afirmacion>` and `<documentos>` blocks marked as untrusted; `<`/`>` become guillemets and `[F..]`/`[E..]` become `(F..)`/`(E..)`, so no text can close a block or forge a marker. |
-| Local only | `web_search_enabled` makes the fact-checker refuse (`ExternalSourceDisabledError`); only a local `RetrievalService` is accepted. |
+| Local only | The fact-checker still uses only a local `RetrievalService`; `web_search_enabled` makes it refuse (`ExternalSourceDisabledError`) until its web search integration lands (Phase 6 T8). |
 
 Bump `PROMPT_VERSION` (now `fact-check-v2`, bumped for the temporal
 rules) whenever a fact-check prompt
@@ -1945,8 +1995,11 @@ pydantic models: there is no second configuration system.
 
 - **Registry** (`settings_store.registry.REGISTRY`): a whitelist of
   `Settings` fields (group `application`: default and role models,
-  coordinator, memory, repetition, parallel calls, retrieval, log level
-  and JSON console) and `DebateConfig` fields (group `debate_defaults`:
+  coordinator, memory, repetition, parallel calls, retrieval, web
+  search limits (section `search`: per debate, per intervention,
+  results, excerpt and query sizes, timeout, retries), log level and
+  JSON console; `search_provider` stays `.env`-only like the other
+  backends) and `DebateConfig` fields (group `debate_defaults`:
   words, budget, fact-checking, recent memory, memory summaries,
   parallel openings, pause after each intervention). Each entry has a
   Spanish `label`/`description`, a `section`, and takes its type,
@@ -2411,7 +2464,14 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
 | `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
 | `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` (rounded up) and of the character budget reserved for the speaker's party in documentary turns (0–1; `0` disables). |
-| `AGORA_WEB_SEARCH_ENABLED` | `false` | `true` is rejected at startup. |
+| `AGORA_SEARCH_PROVIDER` | `none` | Web search capability: `none` (no adapter, no path to the web) or `fake` (deterministic fake provider). Replaces the obsolete `AGORA_WEB_SEARCH_ENABLED`, now ignored. |
+| `AGORA_SEARCH_API_KEY` | unset | Reserved for a real provider; `.env`-only secret, never logged nor exposed. |
+| `AGORA_SEARCH_MAX_PER_DEBATE` / `_MAX_PER_INTERVENTION` | `10` / `2` | Launched searches per debate (0–200) and per intervention or claim (0–20). |
+| `AGORA_SEARCH_MAX_RESULTS` | `5` | Sources kept per search (1–20). |
+| `AGORA_SEARCH_MAX_EXCERPT_CHARS` / `_MAX_QUERY_CHARS` | `800` / `200` | Excerpt (100–4000) and query (20–500) size limits. |
+| `AGORA_SEARCH_TIMEOUT_SECONDS` | `10.0` | Per request (> 0, ≤ 60). |
+| `AGORA_SEARCH_MAX_RETRIES` / `_RETRY_BACKOFF_SECONDS` | `2` / `0.5` | Retries of retryable failures (0–5) and the first backoff (doubles). |
+| `AGORA_SEARCH_FAKE_PRICE_USD_PER_REQUEST` | `0.005` | Fixed price of the fake provider, reserved on the debate budget. |
 
 Derived paths under `AGORA_DATA_DIR`: `models/` (model cache),
 `qdrant/` (vector store), `documents/` (read-only managed copies).
@@ -2439,7 +2499,7 @@ stored configs default to `false`, so they never start pausing).
 | Documentary | Every debate: only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status per intervention and a notice that the spokespersons are simulated and their statements are not official party positions. |
 | Citation validation | Per intervention (`evidence_status`): a valid `[Fn]` marker proves the passage was retrieved for that turn, not that the claim is true. |
 | Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Rounds with `fact_check_enabled = false` are `not_applicable`, never "verified"; `skipped` rounds read «Continuada sin verificación», never "verified". |
-| Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
+| Web search | Off unless `AGORA_SEARCH_PROVIDER` configures a provider and the debate enables `web_search_enabled`; external sources are untrusted, traceable and stored apart from the corpus (see [Web search](#web-search)). |
 
 ## Frontend
 

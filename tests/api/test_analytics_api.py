@@ -520,3 +520,69 @@ def test_analytics_never_call_the_llm_nor_write_costs(
 
   assert _SpyLLM.calls == 0
   assert again['usage'] == first['usage']
+
+
+# External search requests (purpose `search`) are not LLM calls.
+
+
+async def seed_searches(settings: Settings) -> None:
+  await seed_ledger(settings)
+  conn = await open_database(settings.database_path)
+  try:
+    costs = SqliteCostRepository(conn)
+    await costs.add(
+      cost(A, 'search', '0.0045', tokens=(0, 0), model='fake/search')
+    )
+    await costs.add(
+      cost(
+        'fact_checker',
+        'search',
+        '0.0045',
+        tokens=(0, 0),
+        model='fake/search',
+        status='incomplete',
+      )
+    )
+  finally:
+    await conn.close()
+
+
+def test_search_costs_are_kept_apart_from_llm_usage(tmp_path: Path) -> None:
+  settings, client = _client(tmp_path)
+  asyncio.run(seed_searches(settings))
+
+  with client:
+    body = client.get('/api/debates/d1/analytics').json()
+    overall = client.get('/api/analytics').json()
+
+  # LLM usage is unchanged by the two search requests.
+  usage = body['usage']
+  assert usage['calls'] == 7
+  assert Decimal(usage['cost_eur']) == Decimal('0.0049')
+  assert usage['failed_or_cancelled_calls'] == 1
+  search = body['search']
+  assert search == {
+    'requests': 2,
+    'failed_or_cancelled_requests': 1,
+    'pending_requests': 0,
+    'cost_eur': '0.009',
+    'by_provider': [{'provider': 'fake', 'requests': 2, 'cost_eur': '0.009'}],
+  }
+  assert Decimal(body['total_cost_eur']) == Decimal('0.0139')
+  roles = {r['role']: r for r in body['by_role']}
+  assert Decimal(roles['search']['cost_eur']) == Decimal('0.009')
+  assert roles['search']['calls'] == 2
+  assert {p['party_id'] for p in body['by_party']} == {A, B}
+  assert Decimal(
+    {p['party_id']: p for p in body['by_party']}[A]['cost_eur']
+  ) == Decimal('0.0030')
+  rounds = {r['round_number']: Decimal(r['cost_eur']) for r in body['by_round']}
+  assert rounds == {1: Decimal('0.0029'), 2: Decimal('0.0020')}
+
+  assert overall['usage']['calls'] == 9
+  assert {m['model'] for m in overall['by_model']} == {
+    PARTY_MODEL,
+    SYSTEM_MODEL,
+  }
+  assert overall['search']['requests'] == 2
+  assert Decimal(overall['total_cost_eur']) == Decimal('0.0249')

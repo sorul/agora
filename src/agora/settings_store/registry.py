@@ -13,7 +13,11 @@ pydantic field of the owning model (see `SettingDefinition.field`).
 Credentials, paths, backends and anything secret-like never enter the
 registry: `define` refuses secret-like keys.
 
-To extend it (e.g. the web search provider settings of Phase 6 T7), add
+The web search limits (section `search`) are registered; the provider
+itself (`search_provider`) is a backend selector and stays `.env`-only,
+like `llm_backend`, and its credential never enters the registry.
+
+To extend it, add
 the field to `Settings` (or `DebateConfig`) with its constraints and
 append one `define(...)` call to `_APPLICATION` (or `_DEBATE_DEFAULTS`)
 with a new or existing `section`.
@@ -247,6 +251,56 @@ _APPLICATION = (
     'Cuota de documentos propios',
     'Parte de los pasajes reservada a los documentos del partido que'
     ' habla (0 la desactiva).',
+  ),
+  define(
+    'search_max_per_debate',
+    _A,
+    'search',
+    'Búsquedas web por debate',
+    'Máximo de búsquedas web lanzadas en un debate con la búsqueda web'
+    ' activada.',
+  ),
+  define(
+    'search_max_per_intervention',
+    _A,
+    'search',
+    'Búsquedas web por intervención',
+    'Máximo de búsquedas web para una misma intervención o afirmación.',
+  ),
+  define(
+    'search_max_results',
+    _A,
+    'search',
+    'Resultados por búsqueda',
+    'Número máximo de fuentes externas que se conservan de cada búsqueda.',
+  ),
+  define(
+    'search_max_excerpt_chars',
+    _A,
+    'search',
+    'Longitud máxima del extracto (caracteres)',
+    'Tamaño máximo del extracto de cada fuente externa.',
+  ),
+  define(
+    'search_max_query_chars',
+    _A,
+    'search',
+    'Longitud máxima de la consulta (caracteres)',
+    'Solo se envía al proveedor una consulta de este tamaño como máximo.',
+  ),
+  define(
+    'search_timeout_seconds',
+    _A,
+    'search',
+    'Tiempo máximo de una búsqueda (segundos)',
+    'Límite de cada petición al proveedor de búsqueda.',
+  ),
+  define(
+    'search_max_retries',
+    _A,
+    'search',
+    'Reintentos de una búsqueda',
+    'Reintentos tras un fallo transitorio del proveedor de búsqueda.',
   ),
   define(
     'log_level',

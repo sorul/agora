@@ -35,6 +35,27 @@ class UsageTotals:
 
 
 @dataclass(frozen=True)
+class ProviderSearchUsage:
+  provider: str
+  requests: int
+  cost_eur: Decimal
+
+
+@dataclass(frozen=True)
+class SearchUsage:
+  """External web search requests (ledger purpose `search`): one row
+  per provider request, priced per request and without tokens, so they
+  are never counted as LLM calls. `failed_or_cancelled_requests` counts
+  `incomplete` rows (their cost follows the provider's billing)."""
+
+  requests: int = 0
+  failed_or_cancelled_requests: int = 0
+  pending_requests: int = 0
+  cost_eur: Decimal = Decimal('0')
+  by_provider: tuple[ProviderSearchUsage, ...] = ()
+
+
+@dataclass(frozen=True)
 class KeyedUsage:
   """Usage of one group (role, party, round, or provider and model)."""
 
@@ -149,6 +170,8 @@ class GlobalAnalytics:
   completed_debates_without_duration: int
   by_model: tuple[KeyedUsage, ...]
   by_role: tuple[KeyedUsage, ...]
+  search: SearchUsage = SearchUsage()
+  total_cost_eur: Decimal = Decimal('0')
   unavailable: tuple[Unavailable, ...] = (
     PROVIDER_BILLED,
     FAILED_VS_CANCELLED,
@@ -167,6 +190,8 @@ class DebateAnalytics:
   retrieval: RetrievalMetrics
   verification: VerificationMetrics
   coordination: CoordinationMetrics
+  search: SearchUsage = SearchUsage()
+  total_cost_eur: Decimal = Decimal('0')
   unavailable: tuple[Unavailable, ...] = (
     PROVIDER_BILLED,
     FAILED_VS_CANCELLED,
