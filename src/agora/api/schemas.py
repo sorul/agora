@@ -137,14 +137,22 @@ class DebateDefaultsOut(DebateConfigOut):
   the highest `set_budget` amount accepted; `None` when not given)."""
 
   max_budget_cap_eur: str | None = None
+  # Phase 6: whether a search provider is configured, so a new debate
+  # may set `web_search_enabled`.
+  web_search_available: bool = False
 
   @classmethod
   def of(
-    cls, config: DebateConfig, *, max_budget_cap_eur: Decimal | None = None
+    cls,
+    config: DebateConfig,
+    *,
+    max_budget_cap_eur: Decimal | None = None,
+    web_search_available: bool = False,
   ) -> 'DebateDefaultsOut':
     return cls(
       **DebateConfigOut.of(config).model_dump(),
       max_budget_cap_eur=_optional_eur(max_budget_cap_eur),
+      web_search_available=web_search_available,
     )
 
 

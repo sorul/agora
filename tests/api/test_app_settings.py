@@ -366,6 +366,7 @@ def test_defaults_and_creation_unchanged_without_overrides(
     'parallel_openings': True,
     'pause_after_each_intervention': True,
     'max_budget_cap_eur': '100',
+    'web_search_available': False,
   }
   assert created.status_code == 201
   assert created.json()['config'] == {

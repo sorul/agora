@@ -102,12 +102,15 @@ async def debate_defaults(
   store: Annotated[SettingsStore, Depends(get_settings_store)],
 ) -> DebateDefaultsOut:
   """The config a new debate gets for the fields it omits: the default
-  model and the new-debate defaults of `/api/settings`."""
+  model and the new-debate defaults of `/api/settings`.
+  `web_search_available` says whether a debate may set
+  `web_search_enabled` (a search provider is configured)."""
   return DebateDefaultsOut.of(
     DebateConfig(
       **store.new_debate_defaults(), model=default_profile(settings).id
     ),
     max_budget_cap_eur=runner.max_budget_eur,
+    web_search_available=search_capability_enabled(settings),
   )
 
 

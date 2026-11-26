@@ -41,6 +41,7 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'parallel_openings': True,
     'pause_after_each_intervention': True,
     'max_budget_cap_eur': '100',
+    'web_search_available': False,
   }
 
 

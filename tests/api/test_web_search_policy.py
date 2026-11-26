@@ -61,6 +61,17 @@ def test_web_search_is_refused_while_the_capability_is_off(
   assert _create(client, web_search_enabled=False).status_code == 201
 
 
+def test_defaults_say_whether_web_search_is_available(
+  client: TestClient, fake_client: TestClient
+) -> None:
+  off = client.get('/api/debates/defaults').json()
+  on = fake_client.get('/api/debates/defaults').json()
+
+  assert off['web_search_available'] is False
+  assert on['web_search_available'] is True
+  assert off['web_search_enabled'] is on['web_search_enabled'] is False
+
+
 def test_no_search_adapter_reaches_the_web_by_default(
   client: TestClient,
 ) -> None:
