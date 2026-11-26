@@ -123,8 +123,14 @@ parent context, so each unit goes to one bounded sequential writer
   failed vs cancelled split (ledger status `incomplete`). Search costs
   appear under `by_role` if T7 records purpose `search`. RED 7 → GREEN.
   Docs snippet pending in `odd/tasks/phase-6-pending-docs.md`. Risk: none.
-- [ ] **T5** Observability: trace events, diagnostic export, known
-  limitations review (backend). S8. Route: delegated.
+- [x] **T5** Observability: trace events, diagnostic export, known
+  limitations review (backend). S8. Route: delegated (resumed twice
+  after rate-limit cuts). `moderator_command` (all 10 types, replay
+  adds none) and `topic_changed` via background per-debate
+  `trace_later`; `GET /api/debates/{id}/diagnostics/export`; reason
+  catalogue `phase-6-reason-codes.md`; fixed: failed retrievals counted
+  as cache lookups. Full suite 1637 passed, but two earlier runs hung
+  (not reproduced). Risk: item 4 → verifier.
 - [x] **T6** Application-level configuration (backend). S7. Route:
   delegated (parallel with T5). Migration 26 `app_settings`; registry
   of non-sensitive Settings/DebateConfig fields (bounds reused, secret
@@ -147,13 +153,26 @@ parent context, so each unit goes to one bounded sequential writer
   `test_offline_guard.py` patch. Risk: item 2 (SSRF/injection guard),
   items 1/3 → verifier. Follow-ups: Markdown export total must include
   search (T8/T13); fact-checker still refuses web debates (T8).
+  Verifier: S6 PASS, S4 FAIL (raw URL could forge the untrusted-data
+  end marker). One correction batch `4580a7b` (percent-encoded URLs,
+  NAT64/compat/multicast/port 0 refused, bounded sanitizer, look-alikes
+  stripped, Markdown total incl. search); parent recheck of the blocker
+  PASS (12 probe tests, reproducer encoded).
 - [ ] **T8** Web search in spokespersons and fact-checker. S4, S5.
   Route: delegated.
-- [ ] **T9** Frontend: navigation, history, management, exports. S1,
-  S2, S10. Route: delegated.
-- [ ] **T10** Frontend: analytics, configuration, web search toggle,
+- [x] **T9** Frontend: navigation, history, management, exports. S1,
+  S2, S10. Route: delegated. Commit `84fee7a`: six-section nav (active
+  debate stays mounted), history filters/sort/pages, rename, confirmed
+  delete, duplicate, Markdown/JSON export; fixed: opening a `created`
+  debate from the history auto-started it (`autoStart` prop). 26 RED →
+  GREEN, 429 frontend tests. Parent added `web_search_available` to
+  `GET /api/debates/defaults` (`f562bc8`; test written after the code).
+- [x] **T10** Frontend: analytics, configuration, web search toggle,
   Spanish diagnostic labels, diagnostic export. S3, S7, S8, S10. Route:
-  delegated.
+  delegated (resumed after a rate-limit cut). Commit `a76aa73` (with
+  T5's `phase-6-reason-codes.md`, read by the label test). 22 RED →
+  GREEN, 454 frontend tests. Open: debate view does not show whether
+  web search is on; other `unavailable` reasons stay English.
 - [x] **T11** Search provider evaluation (research, read-only). S4.
   Route: delegated (research). Result: `odd/tasks/phase-6-search-
   providers.md` (recommend Perplexity Search API, runner-up Tavily).

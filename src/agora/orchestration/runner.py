@@ -147,9 +147,9 @@ pending questions in its own commit (`stopped`/`failed` → `cancelled`,
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
-from typing import Any, Literal, assert_never
+from typing import Any, Literal, Required, TypedDict, assert_never
 from uuid import uuid4
 
 import aiosqlite
@@ -201,7 +201,12 @@ from agora.llm.errors import (
 )
 from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
-from agora.observability import TraceRecorder, TraceStore, bind_log_context
+from agora.observability import (
+  TraceKind,
+  TraceRecorder,
+  TraceStore,
+  bind_log_context,
+)
 from agora.orchestration.challenges import (
   publish_challenges,
   trace_payload,
@@ -371,6 +376,19 @@ class _Run:
     self.closing = False
 
 
+class TraceRecord(TypedDict, total=False):
+  """One event for `DebateRunner.trace_later` (`TraceRecorder.record`
+  arguments); `kind` is required. `current_round` stamps the debate's
+  latest round number when the event is written."""
+
+  kind: Required[TraceKind]
+  current_round: bool
+  round_number: int | None
+  intervention_id: str | None
+  agent_id: str | None
+  payload: Mapping[str, Any] | None
+
+
 class DebateRunner:
   """Starts, tracks and stops debate tasks."""
 
@@ -403,6 +421,8 @@ class DebateRunner:
     # Checkpoint threads a failed cleanup left behind, retried on the next
     # deletion (in memory only: a restart forgets them).
     self._orphan_threads: set[str] = set()
+    # The last background trace write of each debate (`trace_later`).
+    self._trace_tails: dict[str, asyncio.Task[None]] = {}
 
   @property
   def max_budget_eur(self) -> Decimal:
@@ -847,30 +867,103 @@ class DebateRunner:
       await publish_intervention(self._sink, debates, intervention)
       if question is not None:
         await publish_question(self._sink, question)
-      if dropped:
-        await self._announce_dropped(intervention, dropped)
+      if entry.kind is InterventionKind.TOPIC_CHANGE:
+        await self._announce_topic_change(intervention, dropped, command)
     finally:
       await conn.close()
     return intervention
 
-  async def _announce_dropped(
-    self, topic_change: Intervention, dropped: list[Challenge]
-  ) -> None:
-    """Publish and trace the challenges a topic change dropped."""
-    await publish_challenges(self._sink, 'challenge.resolved', dropped)
-    recorder = TraceRecorder(self._open_trace)
-    try:
-      for challenge in dropped:
-        await recorder.record(
-          topic_change.debate_id,
-          'challenge',
-          round_number=challenge.resolved_round,
-          intervention_id=topic_change.id,
-          agent_id=challenge.source_agent_id,
-          payload=trace_payload('dropped', challenge),
+  def trace_later(self, debate_id: str, events: Sequence[TraceRecord]) -> None:
+    """Record diagnostic events outside a run in the background, after
+    the events already scheduled for the debate (so a debate's events
+    keep their order) and without delaying the caller: a trace write may
+    wait for a run's write lock, and no ack or turn waits for it.
+    Fail-safe (see `TraceRecorder`); `flush_traces` waits for them."""
+    previous = self._trace_tails.get(debate_id)
+
+    async def write() -> None:
+      if previous is not None:
+        await asyncio.wait([previous])
+      recorder = TraceRecorder(self._open_trace)
+      try:
+        for event in events:
+          fields = dict(event)
+          if fields.pop('current_round', False):
+            fields['round_number'] = await self._current_round(debate_id)
+          await recorder.record(debate_id, **fields)  # type: ignore[arg-type]
+      finally:
+        await recorder.close()
+
+    task = asyncio.create_task(write())
+    self._trace_tails[debate_id] = task
+
+    def done(finished: asyncio.Task[None]) -> None:
+      if self._trace_tails.get(debate_id) is finished:
+        del self._trace_tails[debate_id]
+      if not finished.cancelled() and finished.exception() is not None:
+        logger.warning(
+          'Diagnostic trace events not stored',
+          extra={'event': 'trace.write_failed'},
+          exc_info=finished.exception(),
         )
-    finally:
-      await recorder.close()
+
+    task.add_done_callback(done)
+
+  async def _current_round(self, debate_id: str) -> int | None:
+    """The debate's latest round number (`None` without rounds or when
+    it cannot be read: a trace never fails for it)."""
+    try:
+      conn = await self._connect()
+      try:
+        rounds = await SqliteRoundRepository(conn).list_rounds(debate_id)
+      finally:
+        await conn.close()
+    except Exception:
+      return None
+    return max((r.number for r in rounds), default=None)
+
+  async def flush_traces(self) -> None:
+    """Wait until every trace event scheduled by `trace_later` is
+    written (or dropped)."""
+    while self._trace_tails:
+      await asyncio.wait(list(self._trace_tails.values()))
+
+  async def _announce_topic_change(
+    self,
+    topic_change: Intervention,
+    dropped: list[Challenge],
+    command: CommandRecord | None,
+  ) -> None:
+    """Publish the challenges a persisted topic change dropped, and
+    trace the change (`topic_changed`) and those challenges."""
+    if dropped:
+      await publish_challenges(self._sink, 'challenge.resolved', dropped)
+    events: list[TraceRecord] = [
+      {
+        'kind': 'topic_changed',
+        'round_number': topic_change.round_number or None,
+        'intervention_id': topic_change.id,
+        'agent_id': MODERATOR_SPEAKER_ID,
+        'payload': {
+          'topic': topic_change.content,
+          'topic_chars': len(topic_change.content),
+          'sequence': topic_change.sequence,
+          'dropped_challenges': len(dropped),
+          'command_id': None if command is None else command.command_id,
+        },
+      }
+    ]
+    events.extend(
+      {
+        'kind': 'challenge',
+        'round_number': challenge.resolved_round,
+        'intervention_id': topic_change.id,
+        'agent_id': challenge.source_agent_id,
+        'payload': trace_payload('dropped', challenge),
+      }
+      for challenge in dropped
+    )
+    self.trace_later(topic_change.debate_id, events)
 
   async def _read(self, debate_id: str) -> Debate | None:
     conn = await self._connect()
@@ -1105,13 +1198,15 @@ class DebateRunner:
         await asyncio.shield(run.task)
 
   async def shutdown(self) -> None:
-    """Stop every running debate with reason `server_shutdown`."""
+    """Stop every running debate with reason `server_shutdown`, then
+    wait for the background trace writes."""
     await asyncio.gather(
       *(
         self.stop(debate_id, reason='server_shutdown')
         for debate_id in list(self._runs)
       )
     )
+    await self.flush_traces()
 
   async def _prepare(
     self, conn: aiosqlite.Connection, debate_id: str, action: Action

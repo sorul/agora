@@ -1,6 +1,7 @@
 """Moderator command protocol over the WebSocket (ids, acks, dedupe)."""
 
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -242,3 +243,38 @@ def test_stop_of_an_interrupted_debate_persists_stopped(
   detail = client.get(f'/api/debates/{debate_id}').json()
   assert detail['debate']['status'] == 'stopped'
   assert detail['debate']['status_reason'] == 'moderator_stop'
+
+
+def traced_commands(settings: Settings, debate_id: str) -> list[Any]:
+  with sqlite3.connect(settings.database_path) as conn:
+    return conn.execute(
+      "SELECT json_extract(payload, '$.command_id'),"
+      " json_extract(payload, '$.outcome'), json_extract(payload, '$.code')"
+      ' FROM debate_trace_events WHERE debate_id = ?'
+      " AND kind = 'moderator_command' ORDER BY id",
+      (debate_id,),
+    ).fetchall()
+
+
+def test_a_resent_command_id_is_traced_once(
+  client: TestClient, settings: Settings
+) -> None:
+  debate_id = create_debate(client)
+
+  with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
+    ws.receive_json()
+    for _ in range(2):
+      ws.send_json({'type': 'resume', 'command_id': 'r-1'})
+      read_ack(ws)
+
+    # Written in the background after the ack: wait for it, then for a
+    # duplicate that would follow it.
+    deadline = time.monotonic() + 5
+    while not traced_commands(settings, debate_id):
+      assert time.monotonic() < deadline, 'the command was never traced'
+      time.sleep(0.02)
+    time.sleep(0.2)
+
+  assert traced_commands(settings, debate_id) == [
+    ('r-1', 'rejected', 'not_resumable')
+  ]

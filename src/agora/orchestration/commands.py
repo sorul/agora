@@ -79,12 +79,24 @@ service only orders, validates, deduplicates and records commands.
   different answers.
 - A debate deleted before its command settles is answered
   `debate_not_found` (its records went with it), never `accepted`.
+- Tracing: every settled outcome (accepted or rejected, with or without
+  an id) records one `moderator_command` trace event once its record is
+  committed: the command id and type, the outcome and rejection code,
+  the round and, for a moderator message or topic change, its
+  intervention id (never the message text). A replayed command id
+  records nothing (its event was recorded when it settled), nor does a
+  `debate_not_found` rejection (no debate to attach it to). The trace is
+  fail-safe and written in the background, in order per debate
+  (`DebateRunner.trace_later`): a lost or slow event never fails or
+  delays the command's outcome or its ack.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import aiosqlite
 
@@ -102,6 +114,7 @@ from agora.debate.errors import (
   DuplicateCommandError,
   ModeratorInputRejectedError,
 )
+from agora.debate.models import MODERATOR_SPEAKER_ID, Intervention
 from agora.debate.moderation import parse_moderator_message, parse_topic_change
 from agora.orchestration.recovery import settled_command
 from agora.orchestration.runner import (
@@ -177,6 +190,28 @@ REJECTION_MESSAGES: dict[str, str] = {
 }
 
 
+# Payload keys of a command copied into its trace event: identifiers and
+# options only, never the moderator's text or a topic.
+TRACED_PAYLOAD_KEYS = (
+  'message_kind',
+  'addressed_to',
+  'refers_to_intervention_id',
+  'max_cost_eur',
+)
+
+
+@dataclass(frozen=True)
+class _Outcome:
+  """A settled command and what its trace event needs."""
+
+  record: CommandRecord
+  # False when the record was replayed: its event already exists.
+  fresh: bool = True
+  intervention: Intervention | None = None
+  # Settled by the recovery rule, not by its effect.
+  recovered: bool = False
+
+
 class ModeratorCommandService:
   """Serializes, validates, applies and records moderator commands."""
 
@@ -201,12 +236,16 @@ class ModeratorCommandService:
     """Wait up to `timeout` seconds for the commands in flight, then
     cancel the rest; each settles its pending record (see the module
     docstring) before it ends, or leaves it to startup recovery."""
-    if not self._in_flight:
-      return
-    _, late = await asyncio.wait(set(self._in_flight), timeout=timeout)
-    for task in late:
-      task.cancel()
-    await asyncio.gather(*late, return_exceptions=True)
+    if self._in_flight:
+      _, late = await asyncio.wait(set(self._in_flight), timeout=timeout)
+      for task in late:
+        task.cancel()
+      await asyncio.gather(*late, return_exceptions=True)
+    await self.flush_traces()
+
+  async def flush_traces(self) -> None:
+    """Wait for the `moderator_command` events scheduled so far."""
+    await self._runner.flush_traces()
 
   def _finished(self, task: asyncio.Task[CommandRecord]) -> None:
     self._in_flight.discard(task)
@@ -223,36 +262,94 @@ class ModeratorCommandService:
     async with lock:
       conn = await self._connect()
       try:
-        return await self._handle(conn, debate_id, command)
+        outcome = await self._handle(conn, debate_id, command)
+        if outcome.fresh:
+          self._trace(command, outcome)
+        return outcome.record
       finally:
         await conn.close()
+
+  def _trace(self, command: ModeratorCommand, outcome: _Outcome) -> None:
+    """Schedule the `moderator_command` event (written in the
+    background, so the ack never waits for it); never raises."""
+    record = outcome.record
+    if record.code == 'debate_not_found':
+      return
+    try:
+      intervention = outcome.intervention
+      payload: dict[str, Any] = {
+        'command_id': record.command_id,
+        'type': record.type,
+        'outcome': record.status,
+        'code': record.code,
+        'expected_status': None
+        if command.expected_status is None
+        else command.expected_status.value,
+        'received_at': record.created_at.isoformat(),
+        'settled_at': record.settled_at.isoformat(),
+        'recovered': outcome.recovered,
+      }
+      payload.update(
+        (key, record.payload[key])
+        for key in TRACED_PAYLOAD_KEYS
+        if key in record.payload
+      )
+      self._runner.trace_later(
+        record.debate_id,
+        [
+          {
+            'kind': 'moderator_command',
+            # Without a row, the latest round when it is written.
+            'round_number': None
+            if intervention is None
+            else intervention.round_number or None,
+            'current_round': intervention is None,
+            'intervention_id': None
+            if intervention is None
+            else intervention.id,
+            'agent_id': MODERATOR_SPEAKER_ID,
+            'payload': payload,
+          }
+        ],
+      )
+    except Exception:
+      logger.warning(
+        'Moderator command trace event not recorded',
+        extra={'event': 'trace.write_failed', 'trace_kind': 'command'},
+        exc_info=True,
+      )
 
   async def _handle(
     self,
     conn: aiosqlite.Connection,
     debate_id: str,
     command: ModeratorCommand,
-  ) -> CommandRecord:
+  ) -> _Outcome:
     commands = SqliteModeratorCommandRepository(conn)
     command_id = command.command_id
     received = utc_now()
     if command_id is not None:
       stored = await commands.get(debate_id, command_id)
       if stored is not None:
-        return stored
+        return _Outcome(stored, fresh=False)
       leftover = await commands.pending(debate_id, command_id)
       if leftover is not None:
         # Under the lock no task of this process still owns it.
-        return await self._settle_leftover(conn, commands, leftover)
+        return _Outcome(
+          await self._settle_leftover(conn, commands, leftover),
+          recovered=True,
+        )
     debate = await SqliteDebateRepository(conn).get(debate_id)
     if debate is None:
-      return _record(debate_id, command, received, 'debate_not_found')
+      return _Outcome(_record(debate_id, command, received, 'debate_not_found'))
     if (
       command.expected_status is not None
       and command.expected_status is not debate.status
     ):
-      return await self._settle(
-        commands, _record(debate_id, command, received, 'stale_command')
+      return _Outcome(
+        await self._settle(
+          commands, _record(debate_id, command, received, 'stale_command')
+        )
       )
     pending = command_id is not None and (
       command.type in TASK_COMMANDS
@@ -278,7 +375,8 @@ class ModeratorCommandService:
     except BaseException:
       # Raised or cancelled (shutdown): settle it as recovery would.
       try:
-        await self._settle_leftover(conn, commands, recorded)
+        settled = await self._settle_leftover(conn, commands, recorded)
+        self._trace(command, _Outcome(settled, recovered=True))
       except Exception:
         logger.exception(
           'Debate %s: %s command %s left pending for startup recovery',
@@ -294,31 +392,38 @@ class ModeratorCommandService:
     debate_id: str,
     command: ModeratorCommand,
     received: datetime,
-  ) -> CommandRecord:
+  ) -> _Outcome:
     """Apply the validated command and settle its outcome."""
     command_id = command.command_id
     accepted = _record(debate_id, command, received, None)
     # Recorded by the runner in the effect's transaction when accepted.
     in_effect = None if command_id is None else accepted
     message: str | None = None
+    intervention: Intervention | None = None
     if command.type in ('moderator_message', 'change_topic'):
-      code, message = await self._moderate(debate_id, command, in_effect)
+      code, message, intervention = await self._moderate(
+        debate_id, command, in_effect
+      )
     elif command.type == 'set_budget':
       code, message = await self._set_budget(debate_id, command, in_effect)
     else:
       code = await self._apply(debate_id, command)
       if code is None:
-        return await self._settle(
-          commands, _record(debate_id, command, received, None)
+        return _Outcome(
+          await self._settle(
+            commands, _record(debate_id, command, received, None)
+          )
         )
     if code is None:
       if command_id is None:
-        return accepted
+        return _Outcome(accepted, intervention=intervention)
       written = await commands.get(debate_id, command_id)
       assert written is not None, 'recorded with its effect'
-      return written
-    return await self._settle(
-      commands, _record(debate_id, command, received, code, message)
+      return _Outcome(written, intervention=intervention)
+    return _Outcome(
+      await self._settle(
+        commands, _record(debate_id, command, received, code, message)
+      )
     )
 
   async def _settle(
@@ -362,24 +467,24 @@ class ModeratorCommandService:
     debate_id: str,
     command: ModeratorCommand,
     record: CommandRecord | None,
-  ) -> tuple[str | None, str | None]:
-    """Apply a moderator message or topic change: `(None, None)` when
-    accepted, else the rejection code and its specific message (or
-    `None` for the code's default)."""
+  ) -> tuple[str | None, str | None, Intervention | None]:
+    """Apply a moderator message or topic change: `(None, None, row)`
+    when accepted, else the rejection code and its specific message (or
+    `None` for the code's default), and no row."""
     parse = (
       parse_moderator_message
       if command.type == 'moderator_message'
       else parse_topic_change
     )
     try:
-      await self._runner.moderate(
+      stored = await self._runner.moderate(
         debate_id, parse(command.payload), command=record
       )
     except ModeratorInputRejectedError as error:
-      return error.code, error.message
+      return error.code, error.message, None
     except DebateNotFoundError:
-      return 'debate_not_found', None
-    return None, None
+      return 'debate_not_found', None, None
+    return None, None, stored
 
   async def _set_budget(
     self,

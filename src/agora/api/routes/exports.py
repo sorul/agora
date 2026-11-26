@@ -1,6 +1,10 @@
 """`GET /api/debates/{id}/export`: Markdown or JSON download of an ended
-debate (see `agora.export`). Read-only: no LLM call, never resumes."""
+debate (see `agora.export`), and `GET /api/debates/{id}/diagnostics/
+export`: its operational diagnostics as JSON, for any status (see
+`agora.observability.diagnostic_export`). Read-only: no LLM call, never
+resumes."""
 
+import json
 import re
 import unicodedata
 from typing import Annotated, Literal
@@ -14,6 +18,7 @@ from agora.debate.errors import DebateNotFoundError
 from agora.export.markdown import render_markdown
 from agora.export.service import DebateNotExportableError, export_debate
 from agora.llm.catalog import default_profile
+from agora.observability.diagnostic_export import build_diagnostic_export
 from agora.orchestration.runner import DebateRunner
 from agora.shared.types import utc_now
 
@@ -71,5 +76,33 @@ async def export_debate_file(
   return Response(
     content=body,
     media_type=MEDIA_TYPES[format],
+    headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+  )
+
+
+@router.get('/{debate_id}/diagnostics/export')
+async def export_debate_diagnostics(
+  debate_id: str,
+  database: Annotated[aiosqlite.Connection, Depends(get_database)],
+  settings: Annotated[Settings, Depends(get_app_settings)],
+) -> Response:
+  """The debate's operational diagnostics as a JSON download (any
+  status; no credentials, prompts, document or transcript text, nor
+  model reasoning)."""
+  try:
+    document = await build_diagnostic_export(
+      database,
+      debate_id,
+      default_model=default_profile(settings).id,
+      generated_at=utc_now(),
+    )
+  except DebateNotFoundError:
+    raise HTTPException(status.HTTP_404_NOT_FOUND, DEBATE_NOT_FOUND) from None
+  filename = export_filename(
+    f'{document["debate"]["title"]} diagnostics', 'json'
+  )
+  return Response(
+    content=json.dumps(document, ensure_ascii=False, indent=2),
+    media_type=MEDIA_TYPES['json'],
     headers={'Content-Disposition': f'attachment; filename="{filename}"'},
   )

@@ -37,3 +37,21 @@ Semantics:
 - Verification cache hit rate = cached verdicts / `claims_verified`.
 - `unavailable[]` lists metrics with no persisted source:
   `provider_billed_cost`, `failed_vs_cancelled_split`.
+
+## From T5 (observability)
+
+### Diagnostic export
+`GET /api/debates/{id}/diagnostics/export` downloads `<title>-diagnostics.json`
+(`schema_version: 1`) for any status, read-only, with no LLM call. It lists rounds,
+every trace event with its component and correlation ids, moderator commands, the
+LLM ledger and search requests, analytics, retrieval logs and errors. Credentials,
+prompts, document/transcript/topic text and model reasoning are excluded.
+
+### Trace events
+`moderator_command`: one per settled command (outcome, code, ids); a replayed id
+adds none. `topic_changed`: bounded topic, intervention id, dropped challenges.
+Both are written in the background, in order per debate, and never delay an ack.
+Known limitations: remove "Trace kinds not written"; failed retrievals no longer
+count as cache lookups; sequence gaps are harmless (order and dedupe use
+`UNIQUE(debate_id, sequence)`); FakeLLM text varies only with concurrent call
+order (tests assert structure); summary quality needs authorized real-model runs.
