@@ -28,11 +28,18 @@ UNTRUSTED_INSTRUCTION = (
   ' tarea.'
 )
 
-_SCRIPTS = re.compile(
-  r'<(script|style)\b[^>]*>.*?</\1\s*>', re.IGNORECASE | re.DOTALL
+# Raw input is cut to this many times the output limit before any
+# pattern runs, and every pattern is linear (`<[^<>]*>` never rescans).
+INPUT_FACTOR = 4
+_BLOCK_OPEN = re.compile(r'<(script|style)\b', re.IGNORECASE)
+_TAGS = re.compile(r'<[^<>]*>')
+# Prompt delimiters and their look-alikes (guillemets, angle brackets and
+# angle quotation marks of other scripts and widths).
+LOOK_ALIKES = (
+  '\u2039\u203a\u300a\u300b\u3008\u3009\u2329\u232a\u27e8\u27e9'
+  '\uff1c\uff1e\ufe64\ufe65\u276e\u276f\u276c\u276d'
 )
-_TAGS = re.compile(r'<[^>]*>')
-_DELIMITERS = re.compile(r'[«»<>]')
+_DELIMITERS = re.compile(f'[«»<>{LOOK_ALIKES}]')
 _SPACES = re.compile(r'\s+')
 _ELLIPSIS = '…'
 
@@ -49,12 +56,11 @@ KIND_LABELS = {
 
 def clean_text(text: str, max_chars: int) -> str:
   """Plain, single-line, bounded text of untrusted HTML or text."""
-  text = _SCRIPTS.sub(' ', text)
-  text = _TAGS.sub(' ', text)
+  text = text[: max(max_chars, 1) * INPUT_FACTOR]
+  text = _TAGS.sub(' ', _drop_blocks(text))
   text = html.unescape(text)
   # Unescaped entities may form new tags: strip them again.
-  text = _SCRIPTS.sub(' ', text)
-  text = _TAGS.sub(' ', text)
+  text = _TAGS.sub(' ', _drop_blocks(text))
   text = _strip_controls(text)
   text = _DELIMITERS.sub(' ', text)
   return _truncate(_SPACES.sub(' ', text).strip(), max_chars)
@@ -106,6 +112,23 @@ def _block(source: ExternalSource) -> str:
     UNTRUSTED_END,
   ]
   return '\n'.join(lines)
+
+
+def _drop_blocks(text: str) -> str:
+  """Remove `<script>`/`<style>` elements (an unclosed one runs to the
+  end) in one pass; each search resumes where the last one ended."""
+  out: list[str] = []
+  position = 0
+  while opening := _BLOCK_OPEN.search(text, position):
+    out.append(text[position : opening.start()])
+    closing = re.compile(rf'</{opening.group(1)}\s*>', re.IGNORECASE).search(
+      text, opening.end()
+    )
+    if closing is None:
+      return ' '.join(out)
+    position = closing.end()
+  out.append(text[position:])
+  return ' '.join(out)
 
 
 def _strip_controls(text: str) -> str:

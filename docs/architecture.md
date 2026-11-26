@@ -1526,8 +1526,8 @@ log are written.
 
 | Concern | Rule |
 |---------|------|
-| URLs | Only `http`/`https`, ≤ 2048 chars, no userinfo, no IP literal outside the global range (private, loopback, link-local, reserved, IPv4-mapped), no `localhost`, `.local`, `.internal` or single-label hosts, no numeric/hex hostnames; invalid results are dropped and counted. |
-| Content | Titles and excerpts: HTML, control and invisible format characters and `«»<>` removed, whitespace collapsed, bounded (`AGORA_SEARCH_MAX_EXCERPT_CHARS`). Prompts render sources only through `render_untrusted_sources`: «datos no fiables» blocks after an instruction never to follow instructions inside them. |
+| URLs | Only `http`/`https`, ≤ 2048 chars, port 1–65535, no userinfo, no IP literal outside global unicast (private, loopback, link-local, reserved, multicast, unspecified, and IPv6 addresses embedding a non-public IPv4 one: IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4, Teredo), no `localhost`, `.local`, `.internal` or single-label hosts, no numeric/hex hostnames; path and query are percent-encoded, so a stored URL is ASCII and cannot carry `«»<>` or invisible characters. Invalid results are dropped and counted. The checks are lexical: any future code that fetches a URL must resolve the host and re-check every resolved address right before connecting (DNS rebinding), redirects included. |
+| Content | Titles, publishers and excerpts: the raw input is first cut to 4× the output limit, then HTML (`<script>`/`<style>` elements, tags), control and invisible format characters and the delimiters `«»<>` with their look-alikes (`‹›《》〈〉＜＞﹤﹥`, …) are removed with linear patterns, whitespace collapsed, bounded (`AGORA_SEARCH_MAX_EXCERPT_CHARS`). Prompts render sources only through `render_untrusted_sources`: «datos no fiables» blocks after an instruction never to follow instructions inside them. |
 | Metadata | `source_id` = hash of the canonical URL; publisher from the provider, else a known name of the domain (BOE, INE, …), else the host; dates only when provided; `retrieved_at` is Agora's clock. |
 | Classification | Deterministic by domain/path: `legislation`, `official_statistics`, `primary_source`, `journalism`, `opinion`, `party_publication` (only for party domains passed by the caller; the catalog has none), else `unknown`. A kind never implies the content is true. |
 | Persistence | `external_sources` keeps each source as first retrieved in the debate (exact evidence of historical citations); `external_searches` logs every launched search. Apart from `documents`; never indexed. Deleted with the debate. |
@@ -1537,7 +1537,13 @@ Analytics keep search apart from LLM calls: `usage`, `by_model`,
 `by_party` and `by_round` cover LLM calls only; `search` (requests,
 failed or cancelled, pending, cost, per provider) sums the search rows;
 `by_role` lists every purpose, `search` included; `total_cost_eur` is
-both. The diagnostic export carries the same analytics.
+both. The diagnostic export carries the same analytics; the Markdown
+export shows «Coste total» (`total_cost_eur`), the LLM cost and a
+«Búsquedas web» line.
+
+Contract change: `AGORA_WEB_SEARCH_ENABLED` (previously rejected when
+`true`) no longer exists and is ignored if set; the capability is
+`AGORA_SEARCH_PROVIDER`.
 
 ### Retrieval
 

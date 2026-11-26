@@ -343,9 +343,21 @@ class ExternalSearchService:
       max_excerpt_chars=self._limits.max_excerpt_chars,
       party_domains=self._party_domains,
     )
-    stored = await self._sources.save_sources(
-      sources, debate_id=self._debate_id
-    )
+    try:
+      stored = await self._sources.save_sources(
+        sources, debate_id=self._debate_id
+      )
+    except BaseException:
+      # The request was billed: its log row is written all the same.
+      try:
+        await log.write('failed', error='persistence_failed')
+      except Exception as error:
+        logger.error(
+          'Could not log search %s: %s',
+          log.cost_call_id,
+          type(error).__name__,
+        )
+      raise
     await log.write(
       'completed',
       result_count=len(stored),

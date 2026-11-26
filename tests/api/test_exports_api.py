@@ -308,3 +308,29 @@ def test_rest_citations_keep_their_shape(client: TestClient) -> None:
   citations = [c for i in detail['interventions'] for c in i['citations']]
   assert citations
   assert all(set(c) == CITATION_KEYS for c in citations)
+
+
+def test_markdown_total_includes_search_costs(
+  client: TestClient, stopped: str
+) -> None:
+  sql(
+    client,
+    'INSERT INTO cost_records (debate_id, agent_id, round_number, purpose,'
+    ' model, prompt_tokens, completion_tokens, cost_eur, estimated,'
+    ' pricing_source, created_at, call_id, accounting_status) VALUES (?, ?,'
+    " 1, 'search', 'fake/search', 0, 0, '0.0045', 0, 'fake_search',"
+    " '2026-01-01T00:00:00+00:00', ?, 'actual')",
+    (stopped, 'fact_checker', 's' * 32),
+  )
+  analytics = client.get(f'/api/debates/{stopped}/analytics').json()
+
+  markdown = export(client, stopped, 'markdown').text
+
+  assert f'- Coste total: {analytics["total_cost_eur"]} €' in markdown
+  assert (
+    f'- Coste de los modelos de lenguaje: {analytics["usage"]["cost_eur"]} €'
+  ) in markdown
+  assert '- Búsquedas web: 1 peticiones (fallidas o canceladas: 0),' in (
+    markdown
+  )
+  assert '| search |' in markdown

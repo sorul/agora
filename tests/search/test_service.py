@@ -2,27 +2,18 @@
 cancellation, budget and persistence of external evidence."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
 
-import aiosqlite
 import pytest
 
 from agora.billing.budget import BudgetExceededError, BudgetGuard
-from agora.billing.models import CostRecord
 from agora.config import Settings
-from agora.debate.models import Debate, DebateStatus
+from agora.debate.models import DebateStatus
 from agora.knowledge.errors import ExternalSourceDisabledError
-from agora.persistence.sqlite.cost_repository import SqliteCostRepository
-from agora.persistence.sqlite.database import apply_migrations, open_database
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.external_source_repository import (
   SqliteExternalSourceRepository,
 )
-from agora.persistence.sqlite.persona_repository import SqlitePersonaRepository
-from agora.personas.seed import seed_personas
 from agora.search.disabled import DisabledSearchProvider
 from agora.search.errors import (
   SearchCancelledError,
@@ -31,109 +22,24 @@ from agora.search.errors import (
   SearchTimeoutError,
 )
 from agora.search.fake import FakeSearchProvider
-from agora.search.models import RawSearchResult, SearchLimits, SearchOutcome
-from agora.search.ports import SearchProvider
+from agora.search.models import (
+  ExternalSource,
+  SearchLimits,
+)
 from agora.search.service import (
   PURPOSE_SEARCH,
-  ExternalSearchService,
   build_search_provider,
 )
 from tests.api.helpers import PARTY_IDS
-
-FX = Decimal('0.9')
-PRICE = Decimal('0.005')
-LIMITS = SearchLimits(
-  max_per_debate=5,
-  max_per_scope=2,
-  max_results=5,
-  max_excerpt_chars=300,
-  max_query_chars=60,
-  timeout_seconds=0.2,
-  max_retries=2,
-  retry_backoff_seconds=0.1,
+from tests.search.support import (
+  FX,
+  LIMITS,
+  PRICE,
+  RESULTS,
+  Env,
+  fake,
+  search,
 )
-RESULTS = [
-  RawSearchResult(
-    url='https://www.ine.es/prensa/epa.htm',
-    title='Encuesta de Población Activa',
-    snippet='La tasa de paro se situó en el 11 %.',
-  ),
-  RawSearchResult(url='http://169.254.169.254/latest', title='Metadatos'),
-]
-
-
-@dataclass
-class Env:
-  conn: aiosqlite.Connection
-  sleeps: list[float] = field(default_factory=list)
-
-  def service(
-    self,
-    provider: SearchProvider,
-    *,
-    enabled: bool = True,
-    limits: SearchLimits = LIMITS,
-    budget: BudgetGuard | None = None,
-  ) -> ExternalSearchService:
-    async def sleep(seconds: float) -> None:
-      self.sleeps.append(seconds)
-
-    return ExternalSearchService(
-      'd1',
-      web_search_enabled=enabled,
-      provider=provider,
-      limits=limits,
-      budget=budget or BudgetGuard(Decimal('1')),
-      costs=SqliteCostRepository(self.conn),
-      sources=SqliteExternalSourceRepository(self.conn),
-      fx_usd_to_eur=FX,
-      sleep=sleep,
-    )
-
-  async def ledger(self) -> list[CostRecord]:
-    return await SqliteCostRepository(self.conn).list_for_debate('d1')
-
-  @property
-  def repo(self) -> SqliteExternalSourceRepository:
-    return SqliteExternalSourceRepository(self.conn)
-
-
-@pytest.fixture
-async def env(tmp_path: Path) -> AsyncIterator[Env]:
-  conn = await open_database(tmp_path / 'agora.db')
-  await apply_migrations(conn)
-  await seed_personas(SqlitePersonaRepository(conn))
-  await SqliteDebateRepository(conn).add(
-    Debate(id='d1', topic='Paro', party_ids=tuple(PARTY_IDS[:2]))
-  )
-  try:
-    yield Env(conn)
-  finally:
-    await conn.close()
-
-
-def fake(
-  *,
-  delay_seconds: float = 0.0,
-  errors: list[BaseException] | None = None,
-  bills_failed_requests: bool = False,
-  bills_interrupted_requests: bool = True,
-) -> FakeSearchProvider:
-  return FakeSearchProvider(
-    default_results=RESULTS,
-    price_usd_per_request=PRICE,
-    delay_seconds=delay_seconds,
-    errors=errors or [],
-    bills_failed_requests=bills_failed_requests,
-    bills_interrupted_requests=bills_interrupted_requests,
-  )
-
-
-async def search(
-  service: ExternalSearchService, query: str, scope: str = 'i1'
-) -> SearchOutcome:
-  return await service.search(query, agent_id=PARTY_IDS[0], scope=scope)
-
 
 # Source policy.
 
@@ -436,3 +342,27 @@ async def test_external_evidence_cascades_on_debate_delete(env: Env) -> None:
   assert deleted
   assert await env.repo.list_sources('d1') == []
   assert await env.repo.list_searches('d1') == []
+
+
+class _FailingSaves(SqliteExternalSourceRepository):
+  async def save_sources(
+    self, sources: list[ExternalSource], *, debate_id: str
+  ) -> list[ExternalSource]:
+    raise RuntimeError('disk full')
+
+
+async def test_a_billed_request_is_logged_when_persistence_fails(
+  env: Env,
+) -> None:
+  service = env.service(fake())
+  service._sources = _FailingSaves(env.conn)
+
+  with pytest.raises(RuntimeError):
+    await search(service, 'paro')
+
+  [row] = await env.ledger()
+  assert row.accounting_status == 'actual'
+  [logged] = await env.repo.list_searches('d1')
+  assert logged.status == 'failed'
+  assert logged.error == 'persistence_failed'
+  assert logged.cost_call_id == row.call_id

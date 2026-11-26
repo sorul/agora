@@ -5,7 +5,7 @@ A pure function of the export document: no I/O, no LLM call.
 
 from datetime import datetime
 
-from agora.api.analytics_schemas import UsageOut
+from agora.api.analytics_schemas import DebateAnalyticsOut, UsageOut
 from agora.api.schemas import CitationOut, InterventionOut
 from agora.debate.models import MODERATOR_SPEAKER_ID
 from agora.export.document import DebateExport, SourceOut
@@ -84,10 +84,12 @@ def _intervention(
   return lines
 
 
-def _usage(usage: UsageOut) -> list[str]:
+def _usage(costs: DebateAnalyticsOut) -> list[str]:
+  usage, search = costs.usage, costs.search
   reported = usage.reported_cost_eur
   return [
-    f'- Coste total: {usage.cost_eur} €',
+    f'- Coste total: {costs.total_cost_eur} €',
+    f'- Coste de los modelos de lenguaje: {usage.cost_eur} €',
     f'- Coste con uso notificado por el proveedor: '
     f'{"—" if reported is None else f"{reported} €"}',
     f'- Coste estimado: {usage.estimated_cost_eur} €',
@@ -98,6 +100,8 @@ def _usage(usage: UsageOut) -> list[str]:
     f'{usage.reported_output_tokens or 0} de salida',
     f'- Tokens estimados: {usage.estimated_input_tokens} de entrada, '
     f'{usage.estimated_output_tokens} de salida',
+    f'- Búsquedas web: {search.requests} peticiones (fallidas o canceladas:'
+    f' {search.failed_or_cancelled_requests}), coste {search.cost_eur} €',
   ]
 
 
@@ -235,7 +239,7 @@ def render_markdown(export: DebateExport) -> str:
   if not export.sources:
     out.append(NONE)
   costs = export.costs
-  out += ['', '## Uso de tokens y costes', '', *_usage(costs.usage), '']
+  out += ['', '## Uso de tokens y costes', '', *_usage(costs), '']
   out += ['### Por función', '']
   out += _table('Función', [(r.role, r) for r in costs.by_role])
   out += ['### Por partido', '']
