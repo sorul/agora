@@ -36,8 +36,13 @@ interface Limits {
 }
 
 type Errors = Partial<
-  Record<'question' | 'parties' | 'limits' | 'words', string>
+  Record<'question' | 'parties' | 'limits' | 'words' | 'memory', string>
 >
+
+function validMemory(value: string): boolean {
+  const number = Number(value)
+  return value.trim() !== '' && Number.isInteger(number) && number >= 1
+}
 
 const MODEL_FIELD = 'config.model'
 const WORDS_FIELD = 'config.max_words_per_intervention'
@@ -53,6 +58,7 @@ function validate(
   partyIds: string[],
   limits: Limits,
   profile: ModelProfile,
+  memoryRecent: string,
 ): Errors {
   const errors: Errors = {}
   if (question.trim() === '') {
@@ -69,6 +75,9 @@ function validate(
   }
   if (!isWithinWords(limits.maxWords, profile)) {
     errors.words = wordsRangeMessage(profile)
+  }
+  if (!validMemory(memoryRecent)) {
+    errors.memory = 'La memoria reciente debe incluir al menos 1 intervención.'
   }
   return errors
 }
@@ -100,6 +109,21 @@ export function DebateSetupForm({
   const [autoPause, setAutoPause] = useState(
     defaults.pause_after_each_intervention ?? true,
   )
+  const [memoryRecent, setMemoryRecent] = useState(
+    String(defaults.memory_recent_interventions ?? 10),
+  )
+  // Older servers omit these; the backend defaults are on.
+  const [memorySummary, setMemorySummary] = useState(
+    defaults.memory_summary_enabled ?? true,
+  )
+  const [parallelOpenings, setParallelOpenings] = useState(
+    defaults.parallel_openings ?? true,
+  )
+  // Only offered when a search provider is configured (D5).
+  const searchAvailable = defaults.web_search_available === true
+  const [webSearch, setWebSearch] = useState(
+    searchAvailable && defaults.web_search_enabled,
+  )
   const [errors, setErrors] = useState<Errors>({})
 
   const toggleParty = (id: string) =>
@@ -122,7 +146,7 @@ export function DebateSetupForm({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const found = validate(question, partyIds, limits, profile)
+    const found = validate(question, partyIds, limits, profile, memoryRecent)
     setErrors(found)
     if (Object.keys(found).length > 0) {
       return
@@ -136,6 +160,10 @@ export function DebateSetupForm({
         model: profile.id,
         pause_after_each_intervention: autoPause,
         fact_check_enabled: factCheck,
+        memory_recent_interventions: Number(memoryRecent),
+        memory_summary_enabled: memorySummary,
+        parallel_openings: parallelOpenings,
+        web_search_enabled: searchAvailable && webSearch,
       },
     })
   }
@@ -189,6 +217,84 @@ export function DebateSetupForm({
         <p id="fact-check-help" className="hint">
           Tras cada ronda, un verificador independiente evalúa las
           afirmaciones únicamente con los documentos disponibles.
+        </p>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={searchAvailable && webSearch}
+            disabled={!searchAvailable}
+            onChange={(e) => setWebSearch(e.target.checked)}
+            aria-describedby="web-search-help"
+          />{' '}
+          Búsqueda web externa (opcional)
+        </label>
+        <p id="web-search-help" className="hint">
+          {searchAvailable
+            ? 'Permite consultar fuentes de internet además de los documentos ' +
+              'locales. Las fuentes externas no son de confianza: se marcan ' +
+              'como externas, nunca se añaden al índice local y su número y ' +
+              'coste están limitados por debate.'
+            : 'No disponible: no hay ningún proveedor de búsqueda configurado ' +
+              'en el servidor (archivo .env). El debate usará solo los ' +
+              'documentos locales.'}
+        </p>
+      </fieldset>
+
+      <fieldset className="field">
+        <legend>Memoria y aperturas</legend>
+        <div>
+          <label htmlFor="memoryRecent">
+            Intervenciones recientes en memoria
+          </label>
+          <input
+            id="memoryRecent"
+            type="number"
+            min={1}
+            step={1}
+            value={memoryRecent}
+            onChange={(e) => setMemoryRecent(e.target.value)}
+            aria-describedby={
+              errors.memory
+                ? 'memoryRecent-help memoryRecent-error'
+                : 'memoryRecent-help'
+            }
+          />
+          <p id="memoryRecent-help" className="hint">
+            Cuántas de las últimas intervenciones recibe cada portavoz
+            completas al preparar su turno.
+          </p>
+          {errors.memory && (
+            <p id="memoryRecent-error" className="field-error">
+              {errors.memory}
+            </p>
+          )}
+        </div>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={memorySummary}
+            onChange={(e) => setMemorySummary(e.target.checked)}
+            aria-describedby="memory-summary-help"
+          />{' '}
+          Resúmenes de memoria
+        </label>
+        <p id="memory-summary-help" className="hint">
+          Resume las intervenciones más antiguas para que los portavoces las
+          tengan presentes sin enviarlas completas (usa llamadas adicionales
+          al modelo).
+        </p>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={parallelOpenings}
+            onChange={(e) => setParallelOpenings(e.target.checked)}
+            aria-describedby="parallel-openings-help"
+          />{' '}
+          Aperturas en paralelo
+        </label>
+        <p id="parallel-openings-help" className="hint">
+          Las declaraciones de apertura de la primera ronda se generan a la
+          vez; desactívalo para que se generen una tras otra.
         </p>
       </fieldset>
 

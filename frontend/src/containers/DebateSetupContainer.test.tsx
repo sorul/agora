@@ -134,8 +134,90 @@ describe('DebateSetupContainer', () => {
         model: 'fake/debate',
         pause_after_each_intervention: true,
         fact_check_enabled: true,
+        memory_recent_interventions: 10,
+        memory_summary_enabled: true,
+        parallel_openings: true,
+        web_search_enabled: false,
       },
     })
+  })
+
+  it('disables web search, with why, when no provider is configured', async () => {
+    await renderLoaded()
+    const toggle = screen.getByLabelText<HTMLInputElement>(
+      /Búsqueda web externa/,
+    )
+    expect(toggle.disabled).toBe(true)
+    expect(toggle.checked).toBe(false)
+    expect(screen.getByText(/no hay ningún proveedor de búsqueda configurado/))
+      .toBeDefined()
+  })
+
+  it('offers web search when available and sends the memory and opening choices', async () => {
+    mockFetch(() => json(201, detail().debate))
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/parties') return json(200, parties)
+      if (url === '/api/models') return json(200, models)
+      if (url === '/api/debates/defaults') {
+        return json(200, {
+          ...debateDefaults,
+          memory_summary_enabled: true,
+          parallel_openings: true,
+          web_search_available: true,
+        })
+      }
+      if (url === '/api/debates' && init?.method === 'POST') {
+        return json(201, detail().debate)
+      }
+      return json(404, { detail: 'No encontrado' })
+    })
+    const onCreated = await renderLoaded()
+    const search = screen.getByLabelText<HTMLInputElement>(
+      /Búsqueda web externa/,
+    )
+    expect(search.disabled).toBe(false)
+    expect(screen.getByText(/fuentes externas no son de confianza/))
+      .toBeDefined()
+
+    fireEvent.click(search)
+    fireEvent.click(screen.getByLabelText(/Resúmenes de memoria/))
+    fireEvent.click(screen.getByLabelText(/Aperturas en paralelo/))
+    fireEvent.change(
+      screen.getByLabelText('Intervenciones recientes en memoria'),
+      { target: { value: '6' } },
+    )
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls.find(
+      ([url, options]) => url === '/api/debates' && options?.method === 'POST',
+    )!
+    expect(JSON.parse(init.body).config).toMatchObject({
+      web_search_enabled: true,
+      memory_summary_enabled: false,
+      parallel_openings: false,
+      memory_recent_interventions: 6,
+    })
+  })
+
+  it('rejects a recent-memory window below one before posting', async () => {
+    await renderLoaded()
+    fireEvent.change(
+      screen.getByLabelText('Intervenciones recientes en memoria'),
+      { target: { value: '0' } },
+    )
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    expect(
+      screen.getByText('La memoria reciente debe incluir al menos 1 intervención.'),
+    ).toBeDefined()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/debates', expect.anything())
   })
 
   it('shows the validation messages returned by the server', async () => {

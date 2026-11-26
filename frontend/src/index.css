@@ -1192,3 +1192,88 @@ input[type='search'] {
 .dialog h3 {
   margin-top: 0;
 }
+
+/* Analytics */
+.analytics-page,
+.settings-page {
+  margin: 1.5rem 0;
+}
+
+.analytics {
+  margin: 1rem 0;
+}
+
+.analytics-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0;
+}
+
+.analytics-facts dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.analytics-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* Neutral bar: proportional to the cost, never a party ranking. */
+.cost-bar {
+  display: block;
+  height: 0.3rem;
+  margin-top: 0.15rem;
+  background: var(--border);
+  border-radius: 0.15rem;
+}
+
+.analytics-unavailable li + li {
+  margin-top: 0.3rem;
+}
+
+/* Settings */
+.settings-group + .settings-group {
+  margin-top: 1.5rem;
+}
+
+.settings-section {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  margin: 0.75rem 0;
+}
+
+.setting + .setting {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+}
+
+.setting-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.setting-source-default,
+.setting-restart {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--border);
+}
+
+.setting-source-env {
+  background: #6b7280;
+}
+
+.setting-pending {
+  background: #8a5a00;
+}
+
+.setting .hint p {
+  margin: 0.2rem 0;
+}

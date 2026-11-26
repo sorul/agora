@@ -207,14 +207,14 @@ describe('DiagnosticsPanel', () => {
         '@PAL',
         'Equilibrio de turnos',
         '@PAL',
-        'Regla mantenida (llm_failed:timeout)',
+        'Regla mantenida (Fallo del modelo de lenguaje: tiempo agotado)',
         '',
       ],
     ])
     expect(rows('Avisos')).toEqual([
       [
         '2',
-        'Repetición (exact)',
+        'Repetición (Repetición exacta)',
         '@PAL',
         'exact repeat of its intervention #1',
       ],
@@ -251,6 +251,83 @@ describe('DiagnosticsContainer', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }))
     })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('downloads the diagnostic export with the server filename', async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith('/diagnostics/export')
+        ? new Response('{"schema_version": 1}', {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Disposition':
+                'attachment; filename="movilidad-diagnostics.json"',
+            },
+          })
+        : new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, {
+        createObjectURL: vi.fn(() => 'blob:diagnostics'),
+        revokeObjectURL: vi.fn(),
+      }),
+    )
+    const downloads: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      function (this: HTMLAnchorElement) {
+        downloads.push(`${this.download} ${this.href}`)
+      },
+    )
+    render(
+      <DiagnosticsContainer debateId={DEBATE_ID} participants={parties} />,
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Diagnóstico' }))
+    })
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Exportar diagnóstico' }),
+      )
+    })
+
+    expect(downloads).toEqual(['movilidad-diagnostics.json blob:diagnostics'])
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/debates/${DEBATE_ID}/diagnostics/export`,
+      undefined,
+    )
+    vi.restoreAllMocks()
+  })
+
+  it('shows why the diagnostic export failed', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.endsWith('/diagnostics/export')
+          ? new Response(JSON.stringify({ detail: 'Debate no encontrado.' }), {
+              status: 404,
+            })
+          : new Response(JSON.stringify(data), { status: 200 }),
+      ),
+    )
+    render(
+      <DiagnosticsContainer debateId={DEBATE_ID} participants={parties} />,
+    )
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Diagnóstico' }))
+    })
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Exportar diagnóstico' }),
+      )
+    })
+    expect(screen.getByRole('alert').textContent).toBe(
+      'No se pudo exportar el diagnóstico: Debate no encontrado.',
+    )
   })
 
   it('shows the server error', async () => {

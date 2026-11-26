@@ -59,7 +59,9 @@ function App() {
         />
       )}
       {view === 'documents' && <DocumentsContainer />}
-      {view === 'analytics' && <AnalyticsContainer />}
+      {view === 'analytics' && (
+        <AnalyticsContainer initialDebateId={active?.id ?? null} />
+      )}
       {view === 'settings' && <SettingsContainer />}
     </main>
   )

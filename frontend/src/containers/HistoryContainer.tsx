@@ -24,6 +24,7 @@ import {
   type RenameState,
 } from '../components/HistoryList.tsx'
 import { saveFile } from '../ui/download.ts'
+import { cleanServerMessage as clean } from '../ui/serverMessage.ts'
 import {
   EMPTY_HISTORY_FILTERS,
   type HistoryFilterValues,
@@ -48,11 +49,6 @@ interface DeleteState {
   entry: DebateHistoryEntry
   busy: boolean
   error: string | null
-}
-
-// Pydantic prefixes validator messages; the Spanish text follows.
-function clean(message: string): string {
-  return message.replace(/^Value error, /, '')
 }
 
 function messageOf(error: unknown, field?: string): string {

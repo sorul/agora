@@ -5,6 +5,7 @@ import type {
   ChunkOut,
   Debate,
   DebateCreateInput,
+  DebateAnalytics,
   DebateDefaults,
   DebateDiagnostics,
   DebateHistoryPage,
@@ -14,8 +15,11 @@ import type {
   DocumentOut,
   ExportFile,
   ExportFormat,
+  GlobalAnalytics,
   ModelProfile,
   Party,
+  SettingValue,
+  SettingsPayload,
   UploadOptions,
 } from './types.ts'
 
@@ -280,21 +284,68 @@ function attachmentName(header: string | null): string | null {
   return match === null ? null : match[1].trim() || null
 }
 
-// An ended debate as a Markdown or JSON file (409 while it can resume).
-export async function exportDebate(
-  id: string,
-  format: ExportFormat,
-): Promise<ExportFile> {
-  const response = await send(
-    `/api/debates/${encodeURIComponent(id)}/export?format=${format}`,
-  )
+// A file download named as the server suggests (`fallback` otherwise).
+async function download(url: string, fallback: string): Promise<ExportFile> {
+  const response = await send(url)
   if (!response.ok) {
     throw failure(response, await response.json().catch(() => null))
   }
   return {
     blob: await response.blob(),
     filename:
-      attachmentName(response.headers.get('Content-Disposition')) ??
-      `debate-${id}.${EXPORT_EXTENSIONS[format]}`,
+      attachmentName(response.headers.get('Content-Disposition')) ?? fallback,
   }
+}
+
+// An ended debate as a Markdown or JSON file (409 while it can resume).
+export function exportDebate(
+  id: string,
+  format: ExportFormat,
+): Promise<ExportFile> {
+  return download(
+    `/api/debates/${encodeURIComponent(id)}/export?format=${format}`,
+    `debate-${id}.${EXPORT_EXTENSIONS[format]}`,
+  )
+}
+
+// A debate's operational diagnostics as a JSON file (any status).
+export function exportDiagnostics(id: string): Promise<ExportFile> {
+  return download(
+    `/api/debates/${encodeURIComponent(id)}/diagnostics/export`,
+    `debate-${id}-diagnostics.json`,
+  )
+}
+
+// Usage and costs over every debate, from persisted records.
+export function getAnalytics(): Promise<GlobalAnalytics> {
+  return request<GlobalAnalytics>('/api/analytics')
+}
+
+export function getDebateAnalytics(id: string): Promise<DebateAnalytics> {
+  return request<DebateAnalytics>(
+    `/api/debates/${encodeURIComponent(id)}/analytics`,
+  )
+}
+
+// Application settings and new-debate defaults (never secrets).
+export function getSettings(): Promise<SettingsPayload> {
+  return request<SettingsPayload>('/api/settings')
+}
+
+// Stores overrides, all or none: a 422 names each refused key.
+export function updateSettings(
+  values: Record<string, SettingValue>,
+): Promise<SettingsPayload> {
+  return request<SettingsPayload>('/api/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(values),
+  })
+}
+
+// Drops the stored override of `key` (409 when set by the environment).
+export function resetSetting(key: string): Promise<SettingsPayload> {
+  return request<SettingsPayload>(`/api/settings/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+  })
 }

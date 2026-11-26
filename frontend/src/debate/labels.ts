@@ -22,6 +22,7 @@ import type {
   VerificationStatus,
 } from '../api/types.ts'
 import type { CommandType } from './protocol.ts'
+import { codeLabel } from '../ui/reasonLabels.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
   created: 'Preparado',
@@ -91,7 +92,7 @@ export function reasonLabel(reason: string | null): string | null {
   if (reason.startsWith(CRASH_REASON_PREFIX)) {
     return CRASH_LABEL
   }
-  return REASON_LABELS[reason] ?? `Motivo: ${reason}`
+  return REASON_LABELS[reason] ?? `Motivo: ${codeLabel(reason)}`
 }
 
 export const DOCUMENT_STATUS_LABELS: Record<DocumentStatus, string> = {
@@ -378,6 +379,7 @@ export const PURPOSE_LABELS: Record<string, string> = {
   fact_check: 'Verificación',
   coordination: 'Coordinación',
   summary: 'Resumen de memoria',
+  search: 'Búsqueda web',
 }
 
 // Why the coordinator gave the turn; unknown reasons show verbatim.

@@ -89,6 +89,11 @@ export interface DebateConfig {
   pause_after_each_intervention?: boolean
   // Catalog id of the model every speaker uses; absent on older servers.
   model?: string | null
+  // Summaries of the turns older than the recent window; absent on
+  // older servers.
+  memory_summary_enabled?: boolean
+  // Round-1 openings stream at once; absent on older servers.
+  parallel_openings?: boolean
 }
 
 // A model a new debate may choose (`GET /api/models`). Prices are EUR
@@ -112,6 +117,9 @@ export interface DebateDefaults extends DebateConfig {
   max_budget_cap_eur?: string | null
   // Default model id; its profile sets `max_words_per_intervention`.
   model?: string | null
+  // Whether a search provider is configured, so a new debate may set
+  // `web_search_enabled` (Phase 6); absent on older servers.
+  web_search_available?: boolean
 }
 
 export interface DebateConfigInput {
@@ -120,6 +128,10 @@ export interface DebateConfigInput {
   fact_check_enabled?: boolean
   pause_after_each_intervention?: boolean
   model?: string
+  memory_recent_interventions?: number
+  memory_summary_enabled?: boolean
+  parallel_openings?: boolean
+  web_search_enabled?: boolean
 }
 
 export interface DebateCreateInput {
@@ -640,4 +652,158 @@ export type ExportFormat = 'markdown' | 'json'
 export interface ExportFile {
   blob: Blob
   filename: string
+}
+
+// `GET /api/analytics` and `GET /api/debates/{id}/analytics`. Amounts
+// are decimal strings in euros. `usage` and its per-model, per-party and
+// per-round groups cover LLM calls only; `search` the external web
+// searches; `total_cost_eur` both. `reported_*` is `null` when no call
+// of the group reported usage: it is never invented.
+export interface UsageTotals {
+  calls: number
+  reported_calls: number
+  calls_without_reported_usage: number
+  failed_or_cancelled_calls: number
+  pending_calls: number
+  cost_eur: string
+  reported_cost_eur: string | null
+  estimated_cost_eur: string
+  reported_input_tokens: number | null
+  reported_output_tokens: number | null
+  estimated_input_tokens: number
+  estimated_output_tokens: number
+  avg_latency_ms: number | null
+}
+
+export interface RoleUsage extends UsageTotals {
+  role: string
+}
+
+export interface PartyUsage extends UsageTotals {
+  party_id: string
+}
+
+export interface RoundUsage extends UsageTotals {
+  round_number: number
+}
+
+export interface ModelUsage extends UsageTotals {
+  provider: string
+  model: string
+}
+
+export interface SearchUsage {
+  requests: number
+  failed_or_cancelled_requests: number
+  pending_requests: number
+  cost_eur: string
+  by_provider: { provider: string; requests: number; cost_eur: string }[]
+}
+
+// A metric without a persisted source; `reason` is English.
+export interface UnavailableMetric {
+  metric: string
+  reason: string
+}
+
+export interface RetrievalMetrics {
+  queries: number
+  avg_latency_ms: number | null
+  passages_retrieved: number
+  queries_without_results: number
+  cache_lookups: number
+  cache_hits: number
+  cache_hit_rate: number | null
+}
+
+export interface VerificationMetrics {
+  attempts: number
+  verdicts: number
+  cache_hits: number
+  cache_hit_rate: number | null
+  extraction_cache_hits: number
+}
+
+export interface CoordinationMetrics {
+  deterministic_selections: number
+  llm_assisted_selections: number
+  llm_fallbacks: number
+  repetition_events: number
+  repetition_by_kind: Record<string, number>
+  summaries_valid: number
+  summaries_rejected: number
+  interventions: number
+  interventions_per_summary: number | null
+}
+
+export interface GlobalAnalytics {
+  usage: UsageTotals
+  debates: number
+  completed_debates: number
+  avg_cost_per_completed_debate_eur: string | null
+  avg_duration_seconds: number | null
+  completed_debates_without_duration: number
+  by_model: ModelUsage[]
+  by_role: RoleUsage[]
+  search: SearchUsage
+  total_cost_eur: string
+  unavailable: UnavailableMetric[]
+}
+
+export interface DebateAnalytics {
+  debate_id: string
+  status: string
+  duration_seconds: number | null
+  usage: UsageTotals
+  by_party: PartyUsage[]
+  by_role: RoleUsage[]
+  by_round: RoundUsage[]
+  retrieval: RetrievalMetrics
+  verification: VerificationMetrics
+  coordination: CoordinationMetrics
+  search: SearchUsage
+  total_cost_eur: string
+  unavailable: UnavailableMetric[]
+}
+
+// `GET /api/settings`: one overridable, non-sensitive setting. `source`
+// `env` entries are read-only (`locked_by_env`). Labels and descriptions
+// come in Spanish from the server.
+export type SettingType =
+  | 'boolean'
+  | 'integer'
+  | 'number'
+  | 'decimal'
+  | 'choice'
+  | 'model'
+  | 'string'
+
+export type SettingSource = 'default' | 'override' | 'env'
+
+export type SettingValue = string | number | boolean | null
+
+export interface SettingEntry {
+  key: string
+  group: 'application' | 'debate_defaults'
+  section: string
+  label: string
+  description: string
+  type: SettingType
+  nullable: boolean
+  value: SettingValue
+  default: SettingValue
+  source: SettingSource
+  locked_by_env: boolean
+  requires_restart: boolean
+  pending_restart: boolean
+  minimum?: number | string | null
+  exclusive_minimum?: number | string | null
+  maximum?: number | string | null
+  exclusive_maximum?: number | string | null
+  choices?: string[] | null
+}
+
+export interface SettingsPayload {
+  application: SettingEntry[]
+  debate_defaults: SettingEntry[]
 }

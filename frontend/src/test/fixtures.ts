@@ -17,6 +17,10 @@ import type {
   VerificationAttempt,
   VerificationEvidence,
   VerificationFinding,
+  DebateAnalytics,
+  GlobalAnalytics,
+  SearchUsage,
+  UsageTotals,
 } from '../api/types.ts'
 import type {
   CommandType,
@@ -590,4 +594,132 @@ export function historyPage(
   overrides: Partial<DebateHistoryPage> = {},
 ): DebateHistoryPage {
   return { items, total: items.length, limit: 20, offset: 0, ...overrides }
+}
+
+// One analytics usage group; every field set, `overrides` win.
+export function usage(overrides: Partial<UsageTotals> = {}): UsageTotals {
+  return {
+    calls: 4,
+    reported_calls: 3,
+    calls_without_reported_usage: 1,
+    failed_or_cancelled_calls: 1,
+    pending_calls: 0,
+    cost_eur: '0.0200',
+    reported_cost_eur: '0.0150',
+    estimated_cost_eur: '0.0050',
+    reported_input_tokens: 3000,
+    reported_output_tokens: 600,
+    estimated_input_tokens: 900,
+    estimated_output_tokens: 200,
+    avg_latency_ms: 812.4,
+    ...overrides,
+  }
+}
+
+const noSearch: SearchUsage = {
+  requests: 0,
+  failed_or_cancelled_requests: 0,
+  pending_requests: 0,
+  cost_eur: '0',
+  by_provider: [],
+}
+
+// `GET /api/analytics`.
+export function globalAnalytics(
+  overrides: Partial<GlobalAnalytics> = {},
+): GlobalAnalytics {
+  return {
+    usage: usage(),
+    debates: 3,
+    completed_debates: 2,
+    avg_cost_per_completed_debate_eur: '0.0100',
+    avg_duration_seconds: 725,
+    completed_debates_without_duration: 0,
+    by_model: [
+      {
+        provider: 'gemini',
+        model: 'gemini/gemini-flash-latest',
+        ...usage(),
+      },
+    ],
+    by_role: [
+      { role: 'intervention', ...usage({ cost_eur: '0.0150' }) },
+      { role: 'fact_check', ...usage({ cost_eur: '0.0050' }) },
+    ],
+    search: {
+      requests: 2,
+      failed_or_cancelled_requests: 0,
+      pending_requests: 0,
+      cost_eur: '0.0100',
+      by_provider: [{ provider: 'fake', requests: 2, cost_eur: '0.0100' }],
+    },
+    total_cost_eur: '0.0300',
+    unavailable: [
+      {
+        metric: 'provider_billed_cost',
+        reason: 'Provider invoices are not persisted.',
+      },
+    ],
+    ...overrides,
+  }
+}
+
+// `GET /api/debates/{id}/analytics`.
+export function debateAnalytics(
+  overrides: Partial<DebateAnalytics> = {},
+): DebateAnalytics {
+  return {
+    debate_id: DEBATE_ID,
+    status: 'stopped',
+    duration_seconds: 725,
+    usage: usage(),
+    by_party: [
+      { party_id: 'p-beta', ...usage({ cost_eur: '0.0040' }) },
+      { party_id: 'p-alfa', ...usage({ cost_eur: '0.0060' }) },
+    ],
+    by_role: [
+      { role: 'intervention', ...usage({ cost_eur: '0.0100' }) },
+      { role: 'coordination', ...usage({ cost_eur: '0.0010' }) },
+      { role: 'summary', ...usage({ cost_eur: '0.0020' }) },
+      { role: 'claim_extraction', ...usage({ cost_eur: '0.0030' }) },
+      { role: 'fact_check', ...usage({ cost_eur: '0.0040' }) },
+    ],
+    by_round: [{ round_number: 1, ...usage() }],
+    retrieval: {
+      queries: 5,
+      avg_latency_ms: 42,
+      passages_retrieved: 20,
+      queries_without_results: 1,
+      cache_lookups: 0,
+      cache_hits: 0,
+      cache_hit_rate: null,
+    },
+    verification: {
+      attempts: 2,
+      verdicts: 6,
+      cache_hits: 1,
+      cache_hit_rate: 0.5,
+      extraction_cache_hits: 0,
+    },
+    coordination: {
+      deterministic_selections: 6,
+      llm_assisted_selections: 1,
+      llm_fallbacks: 1,
+      repetition_events: 2,
+      repetition_by_kind: { exact: 1, near_duplicate: 1 },
+      summaries_valid: 1,
+      summaries_rejected: 0,
+      interventions: 7,
+      interventions_per_summary: 7,
+    },
+    search: noSearch,
+    total_cost_eur: '0.0200',
+    unavailable: [
+      {
+        metric: 'failed_vs_cancelled_split',
+        reason: 'One ledger status.',
+      },
+    ],
+    ...overrides,
+  }
 }
