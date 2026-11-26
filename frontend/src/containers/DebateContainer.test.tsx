@@ -1425,4 +1425,59 @@ describe('DebateContainer direct challenges', () => {
       ),
     ).toBe('false')
   })
+
+  it('heads the debate with its title and shows the question', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(
+      snapshot(0, { debate: { ...detail().debate, title: 'Movilidad urbana' } }),
+    )
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Movilidad urbana' }),
+    ).toBeDefined()
+    expect(
+      screen.getByText('¿Debe ampliarse el transporte público?'),
+    ).toBeDefined()
+  })
+
+  it.each(['stopped', 'paused', 'interrupted', 'awaiting_verification'] as const)(
+    'never sends a command when it opens a %s debate',
+    (status) => {
+      render(<DebateContainer debateId={DEBATE_ID} />)
+      const socket = latestSocket()
+      socket.open()
+      socket.receive(snapshot(0, { debate: { ...detail().debate, status } }))
+
+      expect(socket.sent).toEqual([])
+    },
+  )
+
+  it('waits for the moderator to start a debate when auto start is off', () => {
+    render(<DebateContainer debateId={DEBATE_ID} autoStart={false} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(snapshot(0))
+    socket.receive(snapshot(0))
+
+    expect(socket.sent).toEqual([])
+
+    const button = screen.getByRole('button', { name: 'Iniciar debate' })
+    fireEvent.click(button)
+
+    expect(socket.sent).toMatchObject([
+      { type: 'start', expected_status: 'created' },
+    ])
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('offers no start button to a debate that starts on its own', () => {
+    render(<DebateContainer debateId={DEBATE_ID} />)
+    const socket = latestSocket()
+    socket.open()
+    socket.receive(snapshot(0))
+
+    expect(screen.queryByRole('button', { name: 'Iniciar debate' })).toBeNull()
+  })
 })

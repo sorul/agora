@@ -7,9 +7,13 @@ import type {
   DebateCreateInput,
   DebateDefaults,
   DebateDiagnostics,
+  DebateHistoryPage,
+  DebateHistoryQuery,
   DocumentIngestOut,
   DocumentMetadataPatch,
   DocumentOut,
+  ExportFile,
+  ExportFormat,
   ModelProfile,
   Party,
   UploadOptions,
@@ -40,21 +44,28 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  let response: Response
+async function send(url: string, init?: RequestInit): Promise<Response> {
   try {
-    response = await fetch(url, init)
+    return await fetch(url, init)
   } catch {
     throw new ApiError(0, ['No se pudo conectar con el servidor.'])
   }
+}
+
+function failure(response: Response, body: unknown): ApiError {
+  return new ApiError(
+    response.status,
+    errorMessages(response.status, body),
+    duplicateOf(body),
+    fieldErrors(body),
+  )
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await send(url, init)
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      errorMessages(response.status, body),
-      duplicateOf(body),
-      fieldErrors(body),
-    )
+    throw failure(response, body)
   }
   return body as T
 }
@@ -209,4 +220,81 @@ export function listChallenges(debateId: string): Promise<Challenge[]> {
 // Moderator diagnostics: usage, caches, coordinator decisions, warnings.
 export function getDiagnostics(debateId: string): Promise<DebateDiagnostics> {
   return request(`/api/debates/${encodeURIComponent(debateId)}/diagnostics`)
+}
+
+// `?q=…&party_id=…&status=…`, without blank filters; `''` when empty.
+export function historyQueryString(query: DebateHistoryQuery): string {
+  const params = new URLSearchParams()
+  const q = query.q?.trim() ?? ''
+  if (q !== '') params.append('q', q)
+  for (const id of query.partyIds ?? []) params.append('party_id', id)
+  for (const status of query.statuses ?? []) params.append('status', status)
+  if (query.createdFrom) params.append('created_from', query.createdFrom)
+  if (query.createdTo) params.append('created_to', query.createdTo)
+  if (query.sort) params.append('sort', query.sort)
+  if (query.order) params.append('order', query.order)
+  if (query.limit !== undefined) params.append('limit', String(query.limit))
+  if (query.offset !== undefined) params.append('offset', String(query.offset))
+  const text = params.toString()
+  return text === '' ? '' : `?${text}`
+}
+
+// The debate history, read-only: it never starts or resumes a debate.
+export function listDebates(
+  query: DebateHistoryQuery = {},
+): Promise<DebateHistoryPage> {
+  return request<DebateHistoryPage>(`/api/debates${historyQueryString(query)}`)
+}
+
+export function renameDebate(id: string, title: string): Promise<Debate> {
+  return request<Debate>(`/api/debates/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+}
+
+// Sends the explicit confirmation: call it only after the user confirmed.
+export async function deleteDebate(id: string): Promise<void> {
+  await request<null>(`/api/debates/${encodeURIComponent(id)}?confirm=true`, {
+    method: 'DELETE',
+  })
+}
+
+// A new `created` debate with the same question, parties and settings.
+export function duplicateDebate(id: string): Promise<Debate> {
+  return request<Debate>(
+    `/api/debates/${encodeURIComponent(id)}/duplicate`,
+    { method: 'POST' },
+  )
+}
+
+const EXPORT_EXTENSIONS: Record<ExportFormat, string> = {
+  markdown: 'md',
+  json: 'json',
+}
+
+// `attachment; filename="x.md"` → `x.md`.
+function attachmentName(header: string | null): string | null {
+  const match = /filename="?([^";]+)"?/i.exec(header ?? '')
+  return match === null ? null : match[1].trim() || null
+}
+
+// An ended debate as a Markdown or JSON file (409 while it can resume).
+export async function exportDebate(
+  id: string,
+  format: ExportFormat,
+): Promise<ExportFile> {
+  const response = await send(
+    `/api/debates/${encodeURIComponent(id)}/export?format=${format}`,
+  )
+  if (!response.ok) {
+    throw failure(response, await response.json().catch(() => null))
+  }
+  return {
+    blob: await response.blob(),
+    filename:
+      attachmentName(response.headers.get('Content-Disposition')) ??
+      `debate-${id}.${EXPORT_EXTENSIONS[format]}`,
+  }
 }

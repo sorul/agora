@@ -1048,3 +1048,147 @@ select {
   padding-left: 1.2rem;
   font-size: 0.85rem;
 }
+
+/* Section navigation */
+.app-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-nav button.nav-item {
+  background: transparent;
+  color: inherit;
+  border-color: var(--border);
+}
+
+.app-nav button.nav-item.current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.app-nav button.nav-item:disabled {
+  cursor: not-allowed;
+}
+
+.debate-question-label {
+  color: var(--muted);
+}
+
+.start-debate {
+  margin: 1rem 0;
+}
+
+.placeholder,
+.history {
+  margin: 1.5rem 0;
+}
+
+/* Debate history */
+input[type='search'],
+input[type='date'] {
+  box-sizing: border-box;
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+}
+
+input[type='search'] {
+  width: 100%;
+}
+
+.history-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.history-filter-actions,
+.history-actions,
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.history-filter-actions button.secondary,
+.history-actions button.secondary,
+.dialog-actions button.secondary,
+.history-pager button.secondary {
+  margin-top: 0;
+}
+
+.history-list {
+  list-style: none;
+  margin: 1.5rem 0 0;
+  padding: 0;
+}
+
+.history-entry {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.history-entry h3 {
+  margin: 0;
+}
+
+.history-topic {
+  margin: 0.25rem 0 0.75rem;
+}
+
+.history-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.history-fields dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.history-fields dd {
+  margin: 0;
+}
+
+.history-rename {
+  margin: 0 0 0.75rem;
+}
+
+.history-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+
+/* Confirmation dialog */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+
+.dialog {
+  max-width: 32rem;
+  padding: 1rem 1.25rem;
+  border-radius: 0.5rem;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.dialog h3 {
+  margin-top: 0;
+}

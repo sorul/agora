@@ -130,6 +130,8 @@ export interface DebateCreateInput {
 
 export interface Debate {
   id: string
+  // Defaults to the creation date; renamed with `PATCH /api/debates/{id}`.
+  title: string
   question: string
   party_ids: string[]
   status: DebateStatus
@@ -580,4 +582,62 @@ export interface DebateDiagnostics {
   decisions: CoordinatorDecision[]
   warnings: DiagnosticWarning[]
   limit: number
+}
+
+// `GET /api/debates`: one entry of the debate history. `name` is null
+// for a party no longer in the catalog; `duration_seconds` is null while
+// a round is still open.
+export interface HistoryParty {
+  id: string
+  name: string | null
+}
+
+export interface DebateHistoryEntry {
+  id: string
+  title: string
+  question: string
+  party_ids: string[]
+  parties: HistoryParty[]
+  created_at: string
+  status: DebateStatus
+  status_reason: string | null
+  completed_rounds: number
+  intervention_count: number
+  total_cost_eur: string
+  duration_seconds: number | null
+  model: string
+}
+
+export interface DebateHistoryPage {
+  items: DebateHistoryEntry[]
+  // Every match, not only this page.
+  total: number
+  limit: number
+  offset: number
+}
+
+export type HistorySort = 'created_at' | 'duration' | 'cost'
+
+export type SortOrder = 'asc' | 'desc'
+
+// Filters of `GET /api/debates`; dates are local days (`YYYY-MM-DD`),
+// several parties must all take part, several statuses match any.
+export interface DebateHistoryQuery {
+  q?: string
+  partyIds?: string[]
+  statuses?: DebateStatus[]
+  createdFrom?: string
+  createdTo?: string
+  sort?: HistorySort
+  order?: SortOrder
+  limit?: number
+  offset?: number
+}
+
+export type ExportFormat = 'markdown' | 'json'
+
+// A downloaded export, named as the server suggests.
+export interface ExportFile {
+  blob: Blob
+  filename: string
 }

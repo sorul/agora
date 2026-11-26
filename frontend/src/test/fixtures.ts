@@ -4,6 +4,8 @@ import type {
   DebateConfig,
   DebateDefaults,
   DebateDetail,
+  DebateHistoryEntry,
+  DebateHistoryPage,
   DebateStatus,
   DirectedQuestion,
   DocumentOut,
@@ -115,6 +117,7 @@ export function detail(overrides: Partial<DebateDetail> = {}): DebateDetail {
   return {
     debate: {
       id: DEBATE_ID,
+      title: 'Debate 17/11/2026 10:00',
       question: '¿Debe ampliarse el transporte público?',
       party_ids: ['p-alfa', 'p-beta'],
       status: 'created',
@@ -555,4 +558,36 @@ export function flagged(
     seq,
     payload: value,
   }
+}
+
+// One `GET /api/debates` entry: a stopped debate with every field set.
+export function historyEntry(
+  overrides: Partial<DebateHistoryEntry> = {},
+): DebateHistoryEntry {
+  return {
+    id: DEBATE_ID,
+    title: 'Movilidad urbana',
+    question: '¿Debe ampliarse el transporte público?',
+    party_ids: ['p-alfa', 'p-beta'],
+    parties: [
+      { id: 'p-alfa', name: 'Partido Alfa' },
+      { id: 'p-beta', name: 'Partido Beta' },
+    ],
+    created_at: '2026-11-17T10:00:00Z',
+    status: 'stopped',
+    status_reason: null,
+    completed_rounds: 3,
+    intervention_count: 7,
+    total_cost_eur: '0.0123',
+    duration_seconds: 725,
+    model: 'gemini/gemini-flash-latest',
+    ...overrides,
+  }
+}
+
+export function historyPage(
+  items: DebateHistoryEntry[],
+  overrides: Partial<DebateHistoryPage> = {},
+): DebateHistoryPage {
+  return { items, total: items.length, limit: 20, offset: 0, ...overrides }
 }
