@@ -176,6 +176,14 @@ export function DocumentList({
               <span>{FORMAT_LABELS[document.format]}</span>
               <span>{SOURCE_TYPE_LABELS[document.source_type]}</span>
               <span>{countsText(document)}</span>
+              {document.origin === 'web' && (
+                <span
+                  className="origin doc-origin-web"
+                  title={document.origin_url ?? undefined}
+                >
+                  Origen: búsqueda web
+                </span>
+              )}
             </p>
             <MetadataLine document={document} />
             <SourceVersions document={document} />

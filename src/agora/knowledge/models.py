@@ -38,6 +38,10 @@ def citation_excerpt(text: str, limit: int = CITATION_EXCERPT_MAX_CHARS) -> str:
   return cut.rstrip() + '…'
 
 
+DocumentOrigin = Literal['upload', 'web']
+"""`upload`: the user uploaded the file; `web`: an external source the
+user explicitly promoted to the local corpus (only its stored excerpt)."""
+
 SourceType = Literal['party_program', 'reference']
 """`party_program` holds a party's declared positions; `reference` holds
 neutral background material."""
@@ -210,6 +214,9 @@ class Document(BaseModel):
   document_version: OptionalVersion = None
   source_title: OptionalTitle = None
   metadata_updated_at: UtcDatetime | None = None
+  origin: DocumentOrigin = 'upload'
+  origin_url: str | None = None
+  origin_ref: str | None = None
 
   @property
   def source_key(self) -> str | None:

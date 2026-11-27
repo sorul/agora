@@ -1277,3 +1277,54 @@ input[type='search'] {
 .setting .hint p {
   margin: 0.2rem 0;
 }
+
+/* Read by assistive technology only. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* External web sources (Phase 6): kept visibly apart from local
+   documents. */
+.external-citations {
+  border-left: 3px dashed var(--border, #9ca0b0);
+  padding-left: 0.5rem;
+}
+
+.external-citations li,
+.external-sources li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+}
+
+.external-meta {
+  font-size: 0.85em;
+}
+
+.external-marker {
+  font-family: monospace;
+  font-size: 0.9em;
+}
+
+.origin {
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 0 0.35rem;
+  border-radius: 0.25rem;
+  border: 1px solid currentColor;
+}
+
+.origin-external,
+.doc-origin-web {
+  border-style: dashed;
+}
+
+.external-sources {
+  margin-top: 1rem;
+}

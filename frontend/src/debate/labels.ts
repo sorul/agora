@@ -13,6 +13,7 @@ import type {
   FindingFlag,
   IngestAction,
   InterventionKind,
+  SourceKind,
   DiagnosticWarningKind,
   ModeratorMessageKind,
   RepetitionKind,
@@ -250,6 +251,33 @@ export const FINDING_FLAG_LABELS: Record<FindingFlag, string> = {
   temporal_conflict: 'Conflicto temporal entre versiones',
   undated_source: 'Fuente sin fecha',
   multiple_versions: 'Existen otras versiones de la fuente — revisar',
+  external_only: 'Basado solo en fuentes externas',
+}
+
+// Kinds of external web sources; the kind never implies the content is
+// true.
+export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
+  primary_source: 'Fuente primaria',
+  official_statistics: 'Estadística oficial',
+  legislation: 'Legislación',
+  party_publication: 'Publicación de un partido',
+  journalism: 'Periodismo',
+  opinion: 'Opinión',
+  unknown: 'Tipo de fuente desconocido',
+}
+
+export function sourceKindLabel(kind: string): string {
+  return SOURCE_KIND_LABELS[kind as SourceKind] ?? kind
+}
+
+// `24/10/2026` from `2026-10-24` (no time zone shift); missing dates
+// are explicit, never invented.
+export function externalDateText(date: string | null): string {
+  if (date === null) return 'Fecha no disponible'
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  return match === null
+    ? `Publicado el ${date}`
+    : `Publicado el ${match[3]}/${match[2]}/${match[1]}`
 }
 
 // Unknown flags from a newer server are shown as they are.

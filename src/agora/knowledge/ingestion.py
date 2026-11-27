@@ -37,6 +37,7 @@ from agora.knowledge.extraction.detect import format_for_filename
 from agora.knowledge.metadata import metadata_changes
 from agora.knowledge.models import (
   Document,
+  DocumentOrigin,
   DocumentStatus,
   IngestionErrorCode,
   SourceType,
@@ -140,8 +141,14 @@ class IngestionService:
     party_id: str | None,
     source_type: SourceType,
     metadata: Mapping[str, Any] | None = None,
+    origin: DocumentOrigin = 'upload',
+    origin_url: str | None = None,
+    origin_ref: str | None = None,
   ) -> IngestionOutcome:
     """Store and index a document.
+
+    `origin`, `origin_url` and `origin_ref` are recorded when the row is
+    first inserted (a re-save keeps what is stored).
 
     `metadata` holds validated temporal fields to set (see
     `agora.knowledge.metadata.parse_metadata`); stored metadata is kept
@@ -189,6 +196,9 @@ class IngestionService:
         status=DocumentStatus.PENDING,
         ingested_at=now if existing is None else existing.ingested_at,
         updated_at=now,
+        origin=origin if existing is None else existing.origin,
+        origin_url=origin_url if existing is None else existing.origin_url,
+        origin_ref=origin_ref if existing is None else existing.origin_ref,
       )
       await asyncio.to_thread(self._store_copy, base, data)
       document = await self._process(base, data)

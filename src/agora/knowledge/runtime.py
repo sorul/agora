@@ -30,7 +30,12 @@ from agora.config import Settings
 from agora.knowledge.embeddings import build_embedder
 from agora.knowledge.errors import KnowledgeUnavailableError
 from agora.knowledge.ingestion import IngestionOutcome, IngestionService
-from agora.knowledge.models import Chunk, Document, SourceType
+from agora.knowledge.models import (
+  Chunk,
+  Document,
+  DocumentOrigin,
+  SourceType,
+)
 from agora.knowledge.policy import (
   build_ingestion_service,
   build_retrieval_service,
@@ -136,6 +141,9 @@ class KnowledgeRuntime:
     party_id: str | None,
     source_type: SourceType,
     metadata: Mapping[str, Any] | None = None,
+    origin: DocumentOrigin = 'upload',
+    origin_url: str | None = None,
+    origin_ref: str | None = None,
   ) -> IngestionOutcome:
     stack = await self._ensure()
     return await stack.ingestion.ingest(
@@ -144,6 +152,9 @@ class KnowledgeRuntime:
       party_id=party_id,
       source_type=source_type,
       metadata=metadata,
+      origin=origin,
+      origin_url=origin_url,
+      origin_ref=origin_ref,
     )
 
   async def update_metadata(

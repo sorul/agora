@@ -22,6 +22,7 @@ import {
 } from '../debate/controls.ts'
 import { useDebateSocket } from '../debate/useDebateSocket.ts'
 import { DiagnosticsContainer } from './DiagnosticsContainer.tsx'
+import { ExternalSourcesContainer } from './ExternalSourcesContainer.tsx'
 import {
   type PassageState,
   awaitingRound,
@@ -197,6 +198,7 @@ export function DebateContainer({
             }
             speaking={speakingParty(state)}
             model={modelId === null ? null : modelLabel(models, modelId)}
+            webSearch={state.debate.config.web_search_enabled ?? false}
           />
           {state.verifications.length > 0 && (
             <PendingContradictions view={contradictionViews(state)} />
@@ -209,6 +211,13 @@ export function DebateContainer({
             verifications={verificationViews(state)}
             decision={decision}
           />
+          {state.debate.config.web_search_enabled && (
+            <ExternalSourcesContainer
+              debateId={debateId}
+              participants={state.participants}
+              refreshKey={state.costs?.total_eur ?? null}
+            />
+          )}
           <DiagnosticsContainer
             debateId={debateId}
             participants={state.participants}

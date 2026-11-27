@@ -169,8 +169,19 @@ parent context, so each unit goes to one bounded sequential writer
   `claim_external_evidence`); REST/WS/export `external_citations`,
   `external_evidence`, `origin`. Local-only prompts byte-identical
   (golden digests). Full suite 1675 passed before a 2-test schema-list
-  fix. Risk: item 2 (untrusted content reaches prompts) → verifier.
-- [ ] **T8b** Frontend for external citations/evidence and the
+  fix. Risk: item 2 (untrusted content reaches prompts) → verifier:
+  S5 PASS, S4 FAIL (publisher not neutralized, `[F1]` could pose as a
+  local citation); parent fixed it inline + added the verifier probes
+  (commit below); full suite on f010291 1676 passed (+ known flaky).
+  Advisories for T12: Markdown export renders external title/excerpt
+  as raw Markdown; no intervention-level external-only marker.
+- [x] **T8b** (migration 29 `documents.origin/origin_url/origin_ref`;
+  `GET/POST /api/debates/{id}/external-sources[/{source}/promote]` with
+  `confirm`; UI external citations, `[Wn]`, origin labels, web search
+  indicator, promote dialog, web-origin badge; parent fixed the pinned
+  migration count; full suite 1694 passed + 2 flaky in
+  `test_moderator_messages_ws.py` (4/4 alone) → T12. Risk: none beyond
+  additive columns, no verifier) Frontend for external citations/evidence and the
   `external_only` flag, web search indicator in the debate view, and an
   explicit "promote external source to the local corpus" action (API +
   UI). S4, S10. Route: delegated.

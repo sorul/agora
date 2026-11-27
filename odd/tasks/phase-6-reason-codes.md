@@ -121,3 +121,8 @@ repetition `reason`, a coordinator `note`) are not codes.
 | `execution_failed` | trace kind / diagnostics | Execution failure |
 | `openings_batch` | trace kind / diagnostics | Parallel openings batch (`started`, `completed`, `fallback`) |
 | `corrupted` / `unsupported` / `scanned` / `too_large` / `embedding_failed` / `index_failed` | document ingestion error | Document could not be indexed |
+| `primary_source` / `official_statistics` / `legislation` / `party_publication` / `journalism` / `opinion` | external source `source_kind` (`unknown` above when unclassified) | Kind of an external web source; never implies the content is true |
+| `external_only` | finding `flags` | The verdict rests only on external web sources |
+| `already_promoted` | promote `409` `detail.type` | The external source is already in the local corpus |
+| `duplicate` | upload / promote `409` `detail.type` | The same content is stored as another document |
+| `upload` / `web` | document `origin` | Uploaded by the user / external source promoted to the local corpus |

@@ -58,6 +58,47 @@ export interface Citation {
   excerpt: string
 }
 
+// Kind of an external web source (never implies the content is true).
+export type SourceKind =
+  | 'primary_source'
+  | 'official_statistics'
+  | 'legislation'
+  | 'party_publication'
+  | 'journalism'
+  | 'opinion'
+  | 'unknown'
+
+// An external web source an intervention cited (`[W1]`.., per turn):
+// never a local document. `published_date` is `null` when unknown;
+// `excerpt` is the provider's sanitized snippet (untrusted).
+export interface ExternalCitation {
+  marker: string
+  source_id: string
+  url: string
+  title: string | null
+  publisher: string
+  published_date: string | null
+  retrieved_at: string
+  excerpt: string
+  source_kind: SourceKind | string
+  origin: 'external'
+}
+
+// An external source stored with a debate, and whether the user added
+// it to the local corpus.
+export interface ExternalSourceOut {
+  source_id: string
+  url: string
+  title: string | null
+  publisher: string
+  published_date: string | null
+  retrieved_at: string
+  excerpt: string
+  source_kind: SourceKind | string
+  promoted: boolean
+  document_id: string | null
+}
+
 export interface Spokesperson {
   id: string
   display_name: string
@@ -189,6 +230,9 @@ export interface Intervention {
   // changes). REST/snapshot; live through `intervention.flagged`.
   // Absent before Phase 5.
   repetition_flags?: RepetitionFlag[]
+  // Web search debates (Phase 6): external sources cited with `[Wn]`,
+  // apart from the local `citations`. Absent before Phase 6.
+  external_citations?: ExternalCitation[]
 }
 
 export type RepetitionKind =
@@ -347,6 +391,8 @@ export type FindingFlag =
   | 'temporal_conflict'
   | 'undated_source'
   | 'multiple_versions'
+  // Web search debates: the verdict rests only on external sources.
+  | 'external_only'
 
 export interface VerificationEvidence {
   // `E1`, `E2`… numbered per claim.
@@ -360,6 +406,13 @@ export interface VerificationEvidence {
   // Snapshot of the document metadata at verification time.
   publication_date?: string | null
   document_version?: string | null
+  // Phase 6; absent in older payloads (always local).
+  origin?: 'local'
+}
+
+// An external source the fact-checker found itself (`W1`.. per claim).
+export interface VerificationExternalEvidence extends ExternalCitation {
+  relation: EvidenceRelation
 }
 
 export interface VerificationFinding {
@@ -390,6 +443,8 @@ export interface VerificationFinding {
   resolved_by_intervention_id?: string | null
   resolved_at?: string | null
   flags?: FindingFlag[]
+  // Web search debates (Phase 6); absent otherwise.
+  external_evidence?: VerificationExternalEvidence[]
 }
 
 export interface RoundVerification {
@@ -467,6 +522,10 @@ export interface DocumentOut {
   versions?: DocumentVersionOut[]
   // Some version is undated, or two share a date with different labels.
   version_ambiguity?: boolean
+  // `web`: an external source the user promoted to the local corpus
+  // (only its stored excerpt). Absent before Phase 6 (`upload`).
+  origin?: 'upload' | 'web'
+  origin_url?: string | null
 }
 
 export interface DocumentVersionOut {

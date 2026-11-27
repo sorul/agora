@@ -82,7 +82,7 @@ def _unprocessable(loc: list[str | int], message: str) -> HTTPException:
   )
 
 
-def _unavailable() -> HTTPException:
+def unavailable() -> HTTPException:
   return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, UNAVAILABLE)
 
 
@@ -100,7 +100,25 @@ async def _document_out(
   return DocumentOut.of(document, corpus)
 
 
-async def _ingest_out(
+async def require_active_party(
+  database: aiosqlite.Connection, party_id: str | None
+) -> str | None:
+  """The trimmed `party_id` (blank is `None`); `422` (`loc ['body',
+  'party_id']`) when it is unknown or not an active party."""
+  party_id = (party_id or '').strip() or None
+  if party_id is None:
+    return None
+  party = await SqlitePersonaRepository(database).get_party(party_id)
+  if party is None:
+    raise _unprocessable(
+      ['body', 'party_id'], f'Partido desconocido: {party_id}'
+    )
+  if party.id not in active_party_ids():
+    raise _unprocessable(['body', 'party_id'], INACTIVE_PARTY.format(party_id))
+  return party_id
+
+
+async def ingest_out(
   database: aiosqlite.Connection, outcome: IngestionOutcome
 ) -> DocumentIngestOut:
   return DocumentIngestOut(
@@ -165,19 +183,9 @@ async def upload_document(
     ).items()
     if value is not None
   }
-  party_id = (party_id or '').strip() or None
-  if party_id is not None:
-    # Only this explicit field associates a document with a party; the
-    # filename is never used to infer one.
-    party = await SqlitePersonaRepository(database).get_party(party_id)
-    if party is None:
-      raise _unprocessable(
-        ['body', 'party_id'], f'Partido desconocido: {party_id}'
-      )
-    if party.id not in active_party_ids():
-      raise _unprocessable(
-        ['body', 'party_id'], INACTIVE_PARTY.format(party_id)
-      )
+  # Only this explicit field associates a document with a party; the
+  # filename is never used to infer one.
+  party_id = await require_active_party(database, party_id)
   try:
     format_for_filename(filename)
   except UnsupportedFormatError:
@@ -189,7 +197,7 @@ async def upload_document(
   # Never hold more than the limit (plus one byte to detect excess).
   data = await file.read(limit + 1)
   if len(data) > limit:
-    raise _too_large()
+    raise too_large()
   try:
     outcome = await knowledge.ingest(
       data,
@@ -200,9 +208,9 @@ async def upload_document(
       metadata=metadata,
     )
   except KnowledgeUnavailableError:
-    raise _unavailable() from None
+    raise unavailable() from None
   except DocumentTooLargeError:
-    raise _too_large() from None
+    raise too_large() from None
   except UnsupportedFormatError:
     raise HTTPException(
       status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -215,10 +223,10 @@ async def upload_document(
     ) from None
   if outcome.action in ('unchanged', 'failed'):
     response.status_code = status.HTTP_200_OK
-  return await _ingest_out(database, outcome)
+  return await ingest_out(database, outcome)
 
 
-def _too_large() -> HTTPException:
+def too_large() -> HTTPException:
   return HTTPException(
     status.HTTP_413_CONTENT_TOO_LARGE,
     ERROR_MESSAGES[IngestionErrorCode.TOO_LARGE],
@@ -240,12 +248,12 @@ async def reindex_document(
   try:
     outcome = await knowledge.reindex(document_id, force=force)
   except KnowledgeUnavailableError:
-    raise _unavailable() from None
+    raise unavailable() from None
   except DocumentNotFoundError:
     raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND) from None
   except ManagedCopyMissingError:
     raise HTTPException(status.HTTP_410_GONE, MISSING_COPY) from None
-  return await _ingest_out(database, outcome)
+  return await ingest_out(database, outcome)
 
 
 @router.patch('/{document_id}/metadata')
@@ -274,7 +282,7 @@ async def delete_document(
   try:
     await knowledge.remove(document_id)
   except KnowledgeUnavailableError:
-    raise _unavailable() from None
+    raise unavailable() from None
   except DocumentNotFoundError:
     raise HTTPException(status.HTTP_404_NOT_FOUND, NOT_FOUND) from None
 
@@ -287,7 +295,7 @@ async def get_chunk(
   try:
     chunk = await knowledge.get_chunk(chunk_id)
   except KnowledgeUnavailableError:
-    raise _unavailable() from None
+    raise unavailable() from None
   if chunk is None or chunk.document_id != document_id:
     raise HTTPException(status.HTTP_404_NOT_FOUND, 'Fragmento no encontrado.')
   return ChunkOut.of(chunk, document.filename)

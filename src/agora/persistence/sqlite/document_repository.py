@@ -27,11 +27,14 @@ _METADATA_FIELDS = (
   'document_version',
   'source_title',
 )
+_ORIGIN_COLUMNS = 'origin, origin_url, origin_ref'
 _COLUMNS = (
-  f'{_INGESTION_COLUMNS}, {", ".join(_METADATA_FIELDS)}, metadata_updated_at'
+  f'{_INGESTION_COLUMNS}, {", ".join(_METADATA_FIELDS)}, metadata_updated_at,'
+  f' {_ORIGIN_COLUMNS}'
 )
 # Re-saving a document (ingest, reindex, failure) never touches its
 # metadata: only `update_metadata` writes those columns of a stored row.
+# The origin columns are written only when the row is first inserted.
 _UPDATES = ', '.join(
   f'{column} = excluded.{column}'
   for column in _INGESTION_COLUMNS.replace(' ', '').split(',')[1:]
@@ -48,7 +51,7 @@ class SqliteDocumentRepository:
     try:
       await self._conn.execute(
         f'INSERT INTO documents ({_COLUMNS})'
-        f' VALUES ({", ".join("?" * 19)})'
+        f' VALUES ({", ".join("?" * 22)})'
         f' ON CONFLICT (id) DO UPDATE SET {_UPDATES}',
         (
           document.id,
@@ -70,6 +73,9 @@ class SqliteDocumentRepository:
           document.document_version,
           document.source_title,
           _iso(document.metadata_updated_at),
+          document.origin,
+          document.origin_url,
+          document.origin_ref,
         ),
       )
     except BaseException:
@@ -117,6 +123,16 @@ class SqliteDocumentRepository:
     ) as cursor:
       rows = await cursor.fetchall()
     return [_to_document(row) for row in rows]
+
+  async def find_by_origin_ref(self, origin_ref: str) -> Document | None:
+    """The document promoted from `origin_ref` (`<debate>/<source>`)."""
+    async with self._conn.execute(
+      f'SELECT {_COLUMNS} FROM documents WHERE origin_ref = ?'
+      ' ORDER BY ingested_at, id LIMIT 1',
+      (origin_ref,),
+    ) as cursor:
+      row = await cursor.fetchone()
+    return None if row is None else _to_document(row)
 
   async def list_documents(self) -> list[Document]:
     async with self._conn.execute(
@@ -171,6 +187,9 @@ def _to_document(row: sqlite3.Row | tuple[Any, ...]) -> Document:
     metadata_updated_at=(
       None if row[18] is None else datetime.fromisoformat(row[18])
     ),
+    origin=row[19],
+    origin_url=row[20],
+    origin_ref=row[21],
   )
 
 

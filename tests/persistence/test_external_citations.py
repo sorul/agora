@@ -103,8 +103,9 @@ async def test_migration_28_upgrades_a_v27_database(tmp_path: Path) -> None:
   finally:
     await conn.close()
 
-  assert len(MIGRATIONS) == 28
-  assert row is not None and tuple(row) == (28,)
+  # Upgraded past 28 to the latest version (later migrations exist).
+  assert len(MIGRATIONS) >= 28
+  assert row is not None and tuple(row) == (len(MIGRATIONS),)
   assert {'intervention_id', 'debate_id', 'source_id', 'marker'} <= (
     tables['intervention_external_citations']
   )

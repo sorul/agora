@@ -140,6 +140,18 @@ const CODE_LABELS: Record<string, string> = {
   too_large: 'Documento demasiado grande',
   embedding_failed: 'Fallo al calcular los embeddings',
   index_failed: 'Fallo al indexar',
+  // External web sources (kinds never imply the content is true).
+  primary_source: 'Fuente primaria',
+  official_statistics: 'Estadística oficial',
+  legislation: 'Legislación',
+  party_publication: 'Publicación de un partido',
+  journalism: 'Periodismo',
+  opinion: 'Opinión',
+  external_only: 'Basado solo en fuentes externas',
+  already_promoted: 'La fuente ya está en el corpus local',
+  duplicate: 'Contenido ya guardado como otro documento',
+  upload: 'Subido por el usuario',
+  web: 'Búsqueda web',
 }
 
 function known(code: string): boolean {

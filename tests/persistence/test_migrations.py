@@ -758,3 +758,44 @@ async def test_v27_adds_external_evidence_to_a_v26_database(
   )
   assert [tuple(r) for r in settings_rows] == [('log_level',)]
   assert left == (0,)
+
+
+DOCUMENT_ORIGIN_MIGRATION = 29
+
+
+async def test_v29_adds_document_origin_to_a_v28_database(
+  tmp_path: Path,
+) -> None:
+  conn = await open_database(tmp_path / 'agora.db')
+  try:
+    for version, sql in enumerate(
+      MIGRATIONS[: DOCUMENT_ORIGIN_MIGRATION - 1], start=1
+    ):
+      await conn.executescript(
+        f'BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;'
+      )
+    await conn.execute(
+      'INSERT INTO documents (id, filename, party_id, source_type, format,'
+      ' content_hash, status, chunk_count, ingested_at, updated_at)'
+      " VALUES ('doc-1', 'a.txt', NULL, 'reference', 'txt', ?, 'indexed', 1,"
+      " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+      ('a' * 64,),
+    )
+    await conn.commit()
+
+    await apply_migrations(conn)
+    columns = await _columns(conn, 'documents')
+    async with conn.execute('PRAGMA user_version') as cursor:
+      user_version = await cursor.fetchone()
+    old = await SqliteDocumentRepository(conn).get('doc-1')
+    with pytest.raises(sqlite3.IntegrityError):
+      await conn.execute("UPDATE documents SET origin = 'otro'")
+  finally:
+    await conn.close()
+
+  assert user_version == (len(MIGRATIONS),)
+  assert {'origin', 'origin_url', 'origin_ref'} <= set(columns)
+  assert old is not None
+  assert old.origin == 'upload'
+  assert old.origin_url is None
+  assert old.origin_ref is None

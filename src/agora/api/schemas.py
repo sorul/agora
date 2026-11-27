@@ -832,6 +832,8 @@ class DocumentOut(_Out):
   source_key: str | None = None
   versions: list[DocumentVersionOut] = Field(default_factory=list)
   version_ambiguity: bool = False
+  origin: Literal['upload', 'web'] = 'upload'
+  origin_url: str | None = None
 
   @classmethod
   def of(
@@ -872,6 +874,8 @@ class DocumentOut(_Out):
         for v in group.versions
       ],
       version_ambiguity=group.ambiguous,
+      origin=document.origin,
+      origin_url=document.origin_url,
     )
 
 
@@ -894,6 +898,36 @@ class DocumentIngestOut(_Out):
 
   action: IngestionAction
   document: DocumentOut
+
+
+class ExternalSourceOut(_Out):
+  """An external source stored with a debate (`external_sources`), apart
+  from the local corpus. `published_date` is `None` when unknown (never
+  invented); `excerpt` is the sanitized provider snippet (untrusted).
+  `promoted` says whether the user added it to the local corpus;
+  `document_id` is that local document."""
+
+  source_id: str
+  url: str
+  title: str | None
+  publisher: str
+  published_date: date | None
+  retrieved_at: datetime
+  excerpt: str
+  source_kind: str
+  promoted: bool = False
+  document_id: str | None = None
+
+
+class ExternalSourcePromoteIn(BaseModel):
+  """`POST .../external-sources/{id}/promote` body. `confirm` must be
+  `true` (the user's explicit decision); `party_id` optionally assigns
+  the new document to an active party."""
+
+  model_config = ConfigDict(extra='forbid')
+
+  confirm: bool = False
+  party_id: str | None = None
 
 
 class ChunkOut(_Out):

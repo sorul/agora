@@ -15,6 +15,7 @@ import type {
   DocumentOut,
   ExportFile,
   ExportFormat,
+  ExternalSourceOut,
   GlobalAnalytics,
   ModelProfile,
   Party,
@@ -213,6 +214,35 @@ export function getChunk(documentId: string, chunkId: string): Promise<ChunkOut>
   return request<ChunkOut>(
     `/api/documents/${encodeURIComponent(documentId)}/chunks/` +
       encodeURIComponent(chunkId),
+  )
+}
+
+// External web sources stored with a debate (never in the local index).
+export function listExternalSources(
+  debateId: string,
+): Promise<ExternalSourceOut[]> {
+  return request(
+    `/api/debates/${encodeURIComponent(debateId)}/external-sources`,
+  )
+}
+
+// Adds one external source to the local corpus. It sends the explicit
+// confirmation: call it only after the user confirmed.
+export function promoteExternalSource(
+  debateId: string,
+  sourceId: string,
+  partyId: string | null = null,
+): Promise<DocumentIngestOut> {
+  const body: { confirm: true; party_id?: string } = { confirm: true }
+  if (partyId) body.party_id = partyId
+  return request<DocumentIngestOut>(
+    `/api/debates/${encodeURIComponent(debateId)}/external-sources/` +
+      `${encodeURIComponent(sourceId)}/promote`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
   )
 }
 

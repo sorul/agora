@@ -716,4 +716,16 @@ MIGRATIONS: tuple[str, ...] = (
   CREATE INDEX claim_external_evidence_source
     ON claim_external_evidence (debate_id, source_id);
   """,
+  # 29: Phase 6 document origin. `upload` for every document the user
+  # uploaded (all rows stored before); `web` for an external source the
+  # user explicitly promoted to the local corpus, with its URL and
+  # `origin_ref` (`<debate_id>/<source_id>`: one promotion per debate
+  # source). Set when the row is inserted, never by a re-save.
+  """
+  ALTER TABLE documents ADD COLUMN origin TEXT NOT NULL DEFAULT 'upload'
+    CHECK (origin IN ('upload', 'web'));
+  ALTER TABLE documents ADD COLUMN origin_url TEXT;
+  ALTER TABLE documents ADD COLUMN origin_ref TEXT;
+  CREATE INDEX documents_origin_ref ON documents (origin_ref);
+  """,
 )

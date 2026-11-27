@@ -1402,6 +1402,7 @@ Phase 6:
 | 26 | `app_settings (key PRIMARY KEY, value JSON, updated_at)`: only the moderator's explicit overrides of whitelisted settings (see [Application settings](#application-settings)) |
 | 27 | `external_sources` (PK `debate_id, source_id`; url, title, publisher, published/updated dates, `retrieved_at`, excerpt, `source_kind`, provider, `query_hash`) and `external_searches` (search log: query, `query_hash`, scope, agent, provider, status, counts, `source_ids` JSON, `cost_call_id`, error); both cascade from `debates` (see [Web search](#web-search)) |
 | 28 | `intervention_external_citations` (intervention, position, `W` marker, `debate_id`, `source_id`) and `claim_external_evidence` (claim, position, marker, `debate_id`, `source_id`, relation); FKs to `external_sources (debate_id, source_id)`, cascading (see [Web search in debates](#web-search-in-debates-t8)) |
+| 29 | `documents.origin` (`upload` default for every stored row, or `web`; CHECK), `origin_url`, `origin_ref` (`<debate_id>/<source_id>`, indexed): set when the row is inserted, never by a re-save (see [Promoting an external source](#promoting-an-external-source)) |
 
 ## Knowledge (local RAG)
 
@@ -1613,6 +1614,29 @@ locales)» per intervention, external evidence per finding and a
 «Fuentes externas» section with retrieval timestamps. External sources
 are never added to the local corpus (promotion is a separate, explicit
 user decision).
+
+#### Promoting an external source
+
+External sources are never added to the local corpus silently. The
+only path is `POST /api/debates/{id}/external-sources/{source_id}/
+promote` with `confirm: true` (the UI sends it after a confirmation
+dialog; `400` otherwise). `routes/external_sources.py` builds a
+Markdown document from the stored row alone (Agora never downloads the
+page; the header says so): title, «Fuente externa obtenida mediante
+búsqueda web…» notice, URL, publisher, publication date or «no
+disponible», retrieval timestamp, Spanish source kind, then the excerpt.
+It goes through the normal pipeline (`KnowledgeRuntime.ingest`: dedupe,
+managed copy, Markdown extraction, chunking, embedding, index) as
+`web-<debate8>-<source_id>.md`, `source_type` `reference`, `party_id`
+only when the request names an active party (validated like an upload),
+metadata `source_title` (title, ≤ 200 chars) and `publication_date` only
+when known. The row gets `origin` `web`, `origin_url` and `origin_ref`
+`<debate_id>/<source_id>`, which makes the promotion unique while the
+document exists (`409 already_promoted`; deleting the document makes
+the source promotable again). The content is deterministic, so a
+concurrent repeat is `unchanged` and also answers `409`. The
+`external_sources` row is never modified. The documents list shows
+«Origen: búsqueda web».
 
 ### Retrieval
 
@@ -2058,6 +2082,8 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns (its checkpoint best effort); `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification, interrupted or being launched (stop it first) |
 | `POST` | `/api/debates/{id}/duplicate` | `201` new `created` debate with the same question, parties and config; `404` unknown; `422` like `POST /api/debates` (for example no indexed document) |
 | `GET` | `/api/debates/{id}/export?format=markdown\|json` | Download (`Content-Disposition: attachment; filename="<title slug>.md\|.json"`) of an ended debate (see [Export](#export)); default `markdown`; `404` unknown; `409` not ended (`created`, running, pausing, paused, awaiting verification, interrupted, or a live run); `422` unknown format |
+| `GET` | `/api/debates/{id}/external-sources` | The debate's stored external sources (`source_id`, url, title, publisher, `published_date` or `null`, `retrieved_at`, excerpt, `source_kind`) with `promoted` and the local `document_id`; `404` unknown debate |
+| `POST` | `/api/debates/{id}/external-sources/{source_id}/promote` | `{confirm: true, party_id?}` -> `201` local document (see [Promoting an external source](#promoting-an-external-source)); `400` without `confirm: true`; `404` unknown debate or source; `409` already promoted (`detail.type` `already_promoted`, `document_id`) or same content as another document (`duplicate`); `422` unknown or inactive party; `200` persisted ingestion failure; `503` knowledge unavailable |
 | `GET` | `/api/settings` | `{application, debate_defaults}`: every whitelisted setting (see [Application settings](#application-settings)) |
 | `PATCH` | `/api/settings` | `{key: value, ...}`, all or none -> `200` like `GET`; `422` (`loc ['body', key]`, Spanish `msg`) for an unknown or non-whitelisted key (`unknown_setting`), an environment-locked key (`locked_by_env`) or an invalid value |
 | `DELETE` | `/api/settings/{key}` | Drop the stored override (back to the built-in default) -> `200` like `GET`; `404` unknown key; `409` set by the environment |
@@ -2607,6 +2633,16 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Labels | The intervention badge reads «Validación de citas: …», kept apart from the verdicts. |
 | Setup | «Pausar automáticamente tras cada intervención (para poder leer)» checkbox, checked by default (`pause_after_each_intervention`); «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
 | Findings (3.1) | Each finding shows its `ref` (anchor `#finding-<claim_id>`), its resolution, temporal flags («Conflicto temporal entre versiones», «Fuente sin fecha», «Existen otras versiones de la fuente — revisar») and each passage's date and version snapshot. `skipped` reads «Continuada sin verificación». |
+
+### External sources in the UI (T8b)
+
+| Piece | Behaviour |
+|-------|-----------|
+| Intervention | `external_citations` render in their own «Fuentes externas (búsqueda web)» block (`ExternalCitationList`), never inside the local «Fuentes citadas»: title link (`target="_blank"`, `rel="noopener noreferrer nofollow"`; the URL when untitled), publisher, Spanish source kind, «Publicado el DD/MM/AAAA» or «Fecha no disponible», «Consultado el …» and the excerpt. `ui/richText.ts` tokenizes `[Wn]` (`externalRef`); a marker cited in the turn links to its item (`<intervention anchor>-ext-Wn`), any other stays plain text. |
+| Verification | Evidence lists local passages («Documento local») then `external_evidence` («Fuente externa», same summary and relation); the `external_only` flag reads «Basado solo en fuentes externas». |
+| Status bar | «Búsqueda web: activada/desactivada» from the debate's `web_search_enabled`. |
+| Debate sources | Web search debates show «Fuentes externas del debate» (`ExternalSourcesContainer`, reloaded when costs move): each source has «Añadir al corpus local», which opens `ConfirmDialog` (states that Agora does not download the page; optional «Partido (opcional)» picker among the participants). Cancel sends nothing; confirm posts `confirm: true`; success reads «Añadida al corpus local»; a `409` shows the server message; other errors stay in the dialog. |
+| Documents | A `web` document shows the «Origen: búsqueda web» badge (URL in its title). |
 
 ### Verification decision controls
 

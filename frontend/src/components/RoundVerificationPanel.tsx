@@ -17,11 +17,13 @@ import {
 } from '../debate/labels.ts'
 import {
   type EvidenceView,
+  type ExternalEvidenceView,
   type FindingView,
   type RoundVerificationView,
   findingAnchor,
   interventionAnchor,
 } from '../debate/views.ts'
+import { ExternalSourceSummary } from './ExternalCitationList.tsx'
 import { PartyBadge } from './PartyBadge.tsx'
 
 // Moderator controls of a round whose verification failed.
@@ -250,14 +252,24 @@ function Finding({ item }: { item: FindingView }) {
           </a>
         )}
       </p>
-      {item.evidence.length > 0 && <Evidence items={item.evidence} />}
+      {item.evidence.length + item.externalEvidence.length > 0 && (
+        <Evidence items={item.evidence} external={item.externalEvidence} />
+      )}
     </li>
   )
 }
 
-function Evidence({ items }: { items: EvidenceView[] }) {
+// Local passages first, then the web sources, each labelled by origin.
+function Evidence({
+  items,
+  external,
+}: {
+  items: EvidenceView[]
+  external: ExternalEvidenceView[]
+}) {
   const [open, setOpen] = useState(false)
   const listId = useId()
+  const count = items.length + external.length
   return (
     <div className="finding-evidence">
       <button
@@ -267,12 +279,13 @@ function Evidence({ items }: { items: EvidenceView[] }) {
         aria-controls={listId}
         onClick={() => setOpen(!open)}
       >
-        {open ? 'Ocultar evidencia' : `Ver evidencia (${items.length})`}
+        {open ? 'Ocultar evidencia' : `Ver evidencia (${count})`}
       </button>
       {open && (
         <ol id={listId} aria-label="Evidencia">
           {items.map((e) => (
             <li key={`${e.marker}:${e.chunkId}`}>
+              <span className="origin origin-local">Documento local</span>
               <span className="source">{`[${e.marker}] ${e.filename}`}</span>
               {e.party !== null && (
                 <PartyBadge
@@ -286,6 +299,24 @@ function Evidence({ items }: { items: EvidenceView[] }) {
               </span>
               <span className="meta evidence-date">
                 {sourceDateText(e.publicationDate, e.documentVersion)}
+              </span>
+              <blockquote className="passage-text">{e.excerpt}</blockquote>
+            </li>
+          ))}
+          {external.map((e) => (
+            <li key={`${e.marker}:${e.sourceId}`}>
+              <span className="origin origin-external">Fuente externa</span>
+              <span className="external-marker">{`[${e.marker}]`}</span>{' '}
+              <ExternalSourceSummary
+                url={e.url}
+                title={e.title}
+                publisher={e.publisher}
+                publishedDate={e.publishedDate}
+                retrievedAt={e.retrievedAt}
+                sourceKind={e.sourceKind}
+              />
+              <span className={`relation relation-${e.relation}`}>
+                {EVIDENCE_RELATION_LABELS[e.relation]}
               </span>
               <blockquote className="passage-text">{e.excerpt}</blockquote>
             </li>
