@@ -279,3 +279,21 @@ async def test_injection_in_external_evidence_stays_untrusted(
   assert item.verdict is not None
   # The unknown marker is dropped: no evidence, no `supported`.
   assert item.verdict.status is VerificationStatus.INSUFFICIENT_EVIDENCE
+
+
+async def test_the_search_query_drops_citation_markers(env: Env) -> None:
+  # Data minimization: the provider gets the claim, not the markers that
+  # point into the debate's local or external evidence.
+  cited = 'Según la fuente externa [W1], el paro bajó un 3 % [F2] en 2024.'
+  provider = FakeSearchProvider(default_results=[INE])
+  llm = FakeLLM(
+    [
+      extraction(claim('i1', cited)),
+      verdicts(verdict('A1', 'contradicted', ('W1', 'contradicts'))),
+    ]
+  )
+
+  await run(env, llm, cited, search=service(env, provider))
+
+  [call] = provider.calls
+  assert call.query == ('Según la fuente externa, el paro bajó un 3 % en 2024.')

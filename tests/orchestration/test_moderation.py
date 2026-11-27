@@ -40,6 +40,7 @@ from tests.orchestration.test_pause_resume import (
 from tests.orchestration.test_runner import PARTY_IDS, Env, fake_llm, run_until
 
 env = test_runner.env
+pytestmark = test_runner.NO_THREAD_ERRORS
 
 NEW_TOPIC = '¿Cómo reducir el paro juvenil?'
 
@@ -82,6 +83,7 @@ def assert_unique_turns(rows: list[Intervention]) -> None:
 
 
 def service(env: Env, runner: DebateRunner) -> ModeratorCommandService:
+  env.track(runner)
   return ModeratorCommandService(
     runner=runner, connect=lambda: open_database(env.settings.database_path)
   )
@@ -365,12 +367,14 @@ class RecordingRetrieval:
 def documentary_runner(
   env: Env, llm: FakeLLM, retrieval: RecordingRetrieval
 ) -> DebateRunner:
-  return DebateRunner(
-    settings=env.settings,
-    inner_llm=llm,
-    sink=env.bus,
-    checkpointer=env.saver,
-    retrieval_provider=retrieval.provider,
+  return env.track(
+    DebateRunner(
+      settings=env.settings,
+      inner_llm=llm,
+      sink=env.bus,
+      checkpointer=env.saver,
+      retrieval_provider=retrieval.provider,
+    )
   )
 
 

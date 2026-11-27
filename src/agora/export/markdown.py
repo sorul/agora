@@ -3,6 +3,7 @@
 A pure function of the export document: no I/O, no LLM call.
 """
 
+import re
 from datetime import datetime
 
 from agora.api.analytics_schemas import DebateAnalyticsOut, UsageOut
@@ -28,8 +29,25 @@ def _yes(value: bool) -> str:
   return 'sí' if value else 'no'
 
 
+# Inline Markdown a stored text could form: links and images (`[`, `]`),
+# inline HTML and autolinks (`<`, `>`), emphasis (`*`, `~`), code (`` ` ``)
+# and table cells (`|`); `_` only where it can open or close emphasis.
+_INLINE_MARKUP = re.compile(r'([\\`*\[\]<>|~]|(?<!\w)_|_(?!\w))')
+# Block markers a text at the start of a list item could form.
+_BLOCK_START = re.compile(r'^([#>+=-])')
+_ORDERED_START = re.compile(r'^(\d+)([.)])')
+
+
 def _flat(text: str) -> str:
   return ' '.join(text.split())
+
+
+def _text(text: str) -> str:
+  """Stored or external text shown as text: one line, Markdown escaped
+  (still readable), so `[x](url)` from a web page never renders a link."""
+  escaped = _INLINE_MARKUP.sub(r'\\\1', _flat(text))
+  escaped = _BLOCK_START.sub(r'\\\1', escaped)
+  return _ORDERED_START.sub(r'\1\\\2', escaped)
 
 
 def _names(export: DebateExport) -> dict[str, str]:
@@ -43,8 +61,8 @@ def _names(export: DebateExport) -> dict[str, str]:
 
 def _source_name(filename: str, source: SourceOut | None) -> str:
   if source is not None and not source.available:
-    return f'{filename} {DELETED}'
-  return filename
+    return f'{_text(filename)} {DELETED}'
+  return _text(filename)
 
 
 def _citation(c: CitationOut, sources: dict[str, SourceOut]) -> str:
@@ -52,19 +70,19 @@ def _citation(c: CitationOut, sources: dict[str, SourceOut]) -> str:
   if c.page is not None:
     where.append(f'p. {c.page}')
   if c.section:
-    where.append(f'sección «{_flat(c.section)}»')
-  return f'- {", ".join(where)}: «{_flat(c.excerpt)}»'
+    where.append(f'sección «{_text(c.section)}»')
+  return f'- {", ".join(where)}: «{_text(c.excerpt)}»'
 
 
 def _external(c: ExternalCitationOut) -> str:
-  title = _flat(c.title) if c.title else 'sin título'
+  title = _text(c.title) if c.title else 'sin título'
   published = (
     c.published_date.isoformat() if c.published_date else 'desconocida'
   )
   return (
-    f'- [{c.marker}] fuente externa: {title} ({_flat(c.publisher)}), {c.url}'
+    f'- [{c.marker}] fuente externa: {title} ({_text(c.publisher)}), {c.url}'
     f' — publicada: {published}; recuperada: {_time(c.retrieved_at)}:'
-    f' «{_flat(c.excerpt)}»'
+    f' «{_text(c.excerpt)}»'
   )
 
 
@@ -142,11 +160,11 @@ def render_markdown(export: DebateExport) -> str:
   names = _names(export)
   sources = {s.document_id: s for s in export.sources}
   out = [
-    f'# {debate.title}',
+    f'# {_text(debate.title)}',
     '',
     f'> {export.disclaimer}',
     '',
-    f'- **Pregunta inicial:** {debate.question}',
+    f'- **Pregunta inicial:** {_text(debate.question)}',
     f'- **Estado:** {debate.status}'
     + (f' ({debate.status_reason})' if debate.status_reason else ''),
     '',
@@ -216,14 +234,14 @@ def render_markdown(export: DebateExport) -> str:
     for f in v.findings:
       speaker = names.get(f.speaker_id, f.speaker_id)
       out.append(
-        f'- [{f.ref}] {speaker}: «{_flat(f.quote)}» → '
+        f'- [{f.ref}] {speaker}: «{_text(f.quote)}» → '
         f'{f.status or "sin veredicto"} (resolución: {f.resolution})'
       )
       if f.explanation:
-        out.append(f'  - {_flat(f.explanation)}')
+        out.append(f'  - {_text(f.explanation)}')
       for e in f.evidence:
         name = _source_name(e.filename, sources.get(e.document_id))
-        out.append(f'  - {e.relation}: {name}: «{_flat(e.excerpt)}»')
+        out.append(f'  - {e.relation}: {name}: «{_text(e.excerpt)}»')
       for ev in f.external_evidence:
         out.append(f'  - {ev.relation}: {_external(ev)[2:]}')
     out.append('')
@@ -236,13 +254,13 @@ def render_markdown(export: DebateExport) -> str:
   out += ['', '## Contradicciones sin resolver', '']
   out += [
     f'- [{c.ref}] ronda {c.round_number}, '
-    f'{names.get(c.speaker_id, c.speaker_id)}: «{_flat(c.quote)}»'
+    f'{names.get(c.speaker_id, c.speaker_id)}: «{_text(c.quote)}»'
     for c in export.unresolved_contradictions
   ] or [NONE]
   out += ['', '## Fuentes', '']
   for s in export.sources:
     details = [
-      f'{k}: {v}'
+      f'{k}: {_text(str(v))}'
       for k, v in (
         ('título', s.source_title),
         ('versión', s.document_version),
@@ -261,9 +279,9 @@ def render_markdown(export: DebateExport) -> str:
       published = (
         x.published_date.isoformat() if x.published_date else ('desconocida')
       )
-      title = _flat(x.title) if x.title else 'sin título'
+      title = _text(x.title) if x.title else 'sin título'
       out.append(
-        f'- {title} ({_flat(x.publisher)}), {x.url} — tipo: {x.source_kind};'
+        f'- {title} ({_text(x.publisher)}), {x.url} — tipo: {x.source_kind};'
         f' publicada: {published}; recuperada: {_time(x.retrieved_at)}'
       )
   costs = export.costs

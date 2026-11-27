@@ -1,23 +1,30 @@
 """Payload cleaning of the diagnostic export."""
 
 from agora.observability.diagnostic_export import clean_payload
-from agora.observability.redaction import REDACTED
 
 
-def test_text_keys_are_dropped_at_any_depth_and_secrets_redacted() -> None:
+def test_only_the_known_keys_of_a_kind_are_kept_at_any_depth() -> None:
   cleaned = clean_payload(
+    'speaker_selected',
     {
       'rule': 'rotation',
       'Prompt': 'eres el portavoz',
-      'items': [{'content': 'texto', 'id': 'a'}, {'Thinking': 'oculto'}],
-      'nested': {'reasoning_content': 'pienso', 'count': 2},
-      'api_key': 'plain-value',
-    }
+      'claim': 'texto libre',
+      'ambiguity': {'candidates': ['a', 'b'], 'reasoning_content': 'pienso'},
+      'llm_rejected': {'cause': 'invalid', 'note': 'texto'},
+    },
   )
 
   assert cleaned == {
     'rule': 'rotation',
-    'items': [{'id': 'a'}, {}],
-    'nested': {'count': 2},
-    'api_key': REDACTED,
+    'ambiguity': {'candidates': ['a', 'b']},
+    'llm_rejected': {'cause': 'invalid'},
   }
+
+
+def test_unknown_kinds_export_no_payload_and_values_are_redacted() -> None:
+  assert clean_payload('unknown', {'reason': 'x', 'count': 2}) == {}
+  cleaned = clean_payload(
+    'execution_failed', {'reason': 'Bearer sk-abcdefghijklmnop1234'}
+  )
+  assert cleaned['reason'] != 'Bearer sk-abcdefghijklmnop1234'

@@ -2602,6 +2602,24 @@ retrieval logs and errors. Credentials, prompts, document, transcript
 and topic text and model reasoning are excluded. The UI button
 «Exportar diagnóstico» sits in the debate's diagnostics panel.
 
+Trace payloads keep only the known non-text keys of each trace kind
+(`ALLOWED_KEYS` in `observability/diagnostic_export.py`); any other key,
+and every key of an unknown kind, is dropped at any depth, so a new
+payload field stays out of the export until it is allowlisted.
+
+Reliability notes (Phase 6 review):
+
+- Startup recovery: each moderator command a restart settles records
+  one `moderator_command` event with `recovered: true`; a replay records
+  none.
+- WebSocket: acks and the events they confirm have no fixed order on
+  the socket (two tasks send them); clients match acks by `command_id`.
+- Markdown export: stored and external text (titles, publishers,
+  excerpts, filenames, quotes) is shown as text, with Markdown markup
+  escaped; intervention content is rendered as written.
+- Fact-check web search queries never carry citation markers (`[F1]`,
+  `[W1]`).
+
 ## Settings
 
 All settings are environment variables (or `.env`, never committed).

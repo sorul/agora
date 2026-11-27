@@ -1,6 +1,7 @@
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol
@@ -65,20 +66,40 @@ class RecordingBus(EventBus):
     return [e for e in self.events if e.type == type]
 
 
+# A thread error after a test (an aiosqlite write outliving the event
+# loop) fails the test module that sets `pytestmark = NO_THREAD_ERRORS`.
+NO_THREAD_ERRORS = pytest.mark.filterwarnings(
+  'error::pytest.PytestUnhandledThreadExceptionWarning'
+)
+
+
 @dataclass
 class Env:
   conn: aiosqlite.Connection
   saver: AsyncSqliteSaver
   bus: RecordingBus
   settings: Settings
+  # Shut down by the fixture: no run or background trace write outlives
+  # the test's event loop.
+  runners: list[DebateRunner] = field(default_factory=list)
+
+  def track(self, runner: DebateRunner) -> DebateRunner:
+    if runner not in self.runners:
+      self.runners.append(runner)
+    return runner
 
   def runner(self, inner: Any) -> DebateRunner:
-    return DebateRunner(
-      settings=self.settings,
-      inner_llm=inner,
-      sink=self.bus,
-      checkpointer=self.saver,
+    return self.track(
+      DebateRunner(
+        settings=self.settings,
+        inner_llm=inner,
+        sink=self.bus,
+        checkpointer=self.saver,
+      )
     )
+
+  async def close_runners(self) -> None:
+    await close_runners(self.runners)
 
   async def create(self, debate_id: str = 'd1', **config: Any) -> Debate:
     # No retrieval here, and fact-checking off unless a test asks for it:
@@ -99,6 +120,15 @@ class Env:
     return debate
 
 
+async def close_runners(runners: list[DebateRunner]) -> None:
+  """Stop every run, then wait for the background trace writes, so none
+  outlives the test's event loop (fixture teardown)."""
+  for runner in runners:
+    with contextlib.suppress(Exception):
+      await runner.shutdown()
+    await runner.flush_traces()
+
+
 @pytest.fixture
 async def env(tmp_path: Path) -> AsyncIterator[Env]:
   settings = Settings(_env_file=None, data_dir=tmp_path)
@@ -106,7 +136,11 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
   await apply_migrations(conn)
   await seed_personas(SqlitePersonaRepository(conn))
   async with open_checkpointer(settings.checkpoints_path) as saver:
-    yield Env(conn, saver, RecordingBus(), settings)
+    env = Env(conn, saver, RecordingBus(), settings)
+    try:
+      yield env
+    finally:
+      await env.close_runners()
   await conn.close()
 
 

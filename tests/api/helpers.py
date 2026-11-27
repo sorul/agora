@@ -120,6 +120,25 @@ def read_until(
   raise AssertionError('expected message never arrived')
 
 
+def read_until_all(
+  ws: WebSocketTestSession,
+  *predicates: Any,
+  limit: int = 5000,
+) -> list[dict[str, Any]]:
+  """Receive messages until each predicate held once, in any order: an
+  ack (sent by the command's task) and the events it confirms (sent by
+  the subscription's task) have no fixed order on the socket."""
+  pending = list(predicates)
+  messages: list[dict[str, Any]] = []
+  for _ in range(limit):
+    message = ws.receive_json()
+    messages.append(message)
+    pending = [p for p in pending if not p(message)]
+    if not pending:
+      return messages
+  raise AssertionError('expected messages never arrived')
+
+
 def is_final_status(message: dict[str, Any]) -> bool:
   return message['type'] == 'debate.status' and message['payload'][
     'status'

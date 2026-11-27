@@ -96,7 +96,6 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
 import aiosqlite
 
@@ -116,7 +115,10 @@ from agora.debate.errors import (
 )
 from agora.debate.models import MODERATOR_SPEAKER_ID, Intervention
 from agora.debate.moderation import parse_moderator_message, parse_topic_change
-from agora.orchestration.recovery import settled_command
+from agora.orchestration.recovery import (
+  command_trace_payload,
+  settled_command,
+)
 from agora.orchestration.runner import (
   DebateAlreadyRunningError,
   DebateBudgetExhaustedError,
@@ -188,16 +190,6 @@ REJECTION_MESSAGES: dict[str, str] = {
   ),
   COMMAND_INTERRUPTED: COMMAND_INTERRUPTED_MESSAGE,
 }
-
-
-# Payload keys of a command copied into its trace event: identifiers and
-# options only, never the moderator's text or a topic.
-TRACED_PAYLOAD_KEYS = (
-  'message_kind',
-  'addressed_to',
-  'refers_to_intervention_id',
-  'max_cost_eur',
-)
 
 
 @dataclass(frozen=True)
@@ -277,22 +269,10 @@ class ModeratorCommandService:
       return
     try:
       intervention = outcome.intervention
-      payload: dict[str, Any] = {
-        'command_id': record.command_id,
-        'type': record.type,
-        'outcome': record.status,
-        'code': record.code,
-        'expected_status': None
-        if command.expected_status is None
-        else command.expected_status.value,
-        'received_at': record.created_at.isoformat(),
-        'settled_at': record.settled_at.isoformat(),
-        'recovered': outcome.recovered,
-      }
-      payload.update(
-        (key, record.payload[key])
-        for key in TRACED_PAYLOAD_KEYS
-        if key in record.payload
+      payload = command_trace_payload(
+        record,
+        expected_status=command.expected_status,
+        recovered=outcome.recovered,
       )
       self._runner.trace_later(
         record.debate_id,
@@ -369,7 +349,11 @@ class ModeratorCommandService:
       observed_status=debate.status,
       created_at=received,
     )
-    await commands.insert_pending(recorded)
+    try:
+      await commands.insert_pending(recorded)
+    except DebateNotFoundError:
+      # Deleted after the read above (a DELETE does not take the lock).
+      return _Outcome(_record(debate_id, command, received, 'debate_not_found'))
     try:
       return await self._effect(commands, debate_id, command, received)
     except BaseException:

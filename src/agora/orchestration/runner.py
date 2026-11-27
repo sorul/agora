@@ -1199,6 +1199,10 @@ class DebateRunner:
     for thread_id in [debate_id, *sorted(self._orphan_threads)]:
       try:
         await self._checkpointer.adelete_thread(thread_id)
+      except asyncio.CancelledError:
+        # Cancelled (a client disconnect): retried like a failure.
+        self._orphan_threads.add(thread_id)
+        raise
       except Exception as error:
         self._orphan_threads.add(thread_id)
         logger.warning(

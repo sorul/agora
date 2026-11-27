@@ -48,28 +48,29 @@ consulted, exactly as before web search existed.
 
 Web search (`search`, given only when the global capability and the
 debate's `web_search_enabled` are on): after local retrieval, a claim is
-searched independently on the web (query: the claim's own text, never
-the debate history nor document text) only when it is `factual` (party
-positions are proved only by the party's own local documents;
-predictions, opinions and rhetoric are never verifiable) and either its
-local evidence is empty or it needs recent data or legal context (its
-text has a number, a percentage or year, or names a law or regulation,
-see `needs_external_evidence`). At most `max_searches_per_intervention`
-claims of one intervention are searched, each one once (its scope
-`claim:<id>`), within the service's own per-debate limit and budget.
-The results join the claim's evidence under markers `W1..Wn` (origin
-`external`) next to the local `E1..En` (origin `local`). Deterministic
-rules on top of the existing ones: supporting and contradicting evidence
-from local documents and external sources is a source conflict, never
-resolved in favor of the external side (`insufficient_evidence`, high
-uncertainty, explanation `_SOURCE_CONFLICT_TEXT`); a verdict whose
-decisive evidence is only external is flagged `external_only`
-(uncertainty at least `medium`); verdicts with external evidence are
-never cached. A failed search (timeout, provider error, budget or
-pricing refusal, limit) never produces a verdict: the claim is verified
-with its local evidence only, the failure code is kept in
-`RoundDiagnostics.web_search_failures`, and a claim left without any
-evidence says so in its explanation (`_SEARCH_FAILED_TEXT`).
+searched independently on the web (query: the claim's own text without
+citation markers, never the debate history nor document text) only when
+it is `factual` (party positions are proved only by the party's own
+local documents; predictions, opinions and rhetoric are never
+verifiable) and either its local evidence is empty or it needs recent
+data or legal context (its text has a number, a percentage or year, or
+names a law or regulation, see `needs_external_evidence`). At most
+`max_searches_per_intervention` claims of one intervention are searched,
+each one once (its scope `claim:<id>`), within the service's own
+per-debate limit and budget. The results join the claim's evidence under
+markers `W1..Wn` (origin `external`) next to the local `E1..En` (origin
+`local`). Deterministic rules on top of the existing ones: supporting
+and contradicting evidence from local documents and external sources is
+a source conflict, never resolved in favor of the external side
+(`insufficient_evidence`, high uncertainty, explanation
+`_SOURCE_CONFLICT_TEXT`); a verdict whose decisive evidence is only
+external is flagged `external_only` (uncertainty at least `medium`);
+verdicts with external evidence are never cached. A failed search
+(timeout, provider error, budget or pricing refusal, limit) never
+produces a verdict: the claim is verified with its local evidence only,
+the failure code is kept in `RoundDiagnostics.web_search_failures`, and
+a claim left without any evidence says so in its explanation
+(`_SEARCH_FAILED_TEXT`).
 
 A reply that fails to parse because the provider cut it (`finish_reason`
 `length`, or no reason and JSON that stops mid-structure) is retried once
@@ -297,6 +298,19 @@ def needs_external_evidence(claim: Claim, local_passages: int) -> bool:
   if claim.kind is not ClaimKind.FACTUAL:
     return False
   return local_passages == 0 or bool(_RECENT_OR_LEGAL.search(claim.text))
+
+
+# Citation markers (`[F1]`, `[W2]`, `[E1, E3]`) left in a claim's text:
+# they point into the debate's evidence and mean nothing to a provider.
+_CITATION_MARKER = re.compile(
+  r'\s*\[\s*[A-Za-z]{1,2}\d+(?:\s*[,;]\s*[A-Za-z]{1,2}\d+)*\s*\]'
+)
+
+
+def search_query(claim_text: str) -> str:
+  """The web search query of a claim: its text without citation markers
+  (data minimization, brief §6)."""
+  return _SPACE.sub(' ', _CITATION_MARKER.sub('', claim_text)).strip()
 
 
 def normalize_claim_text(text: str) -> str:
@@ -716,7 +730,7 @@ class _Run:
     self.diagnostics.web_searches += 1
     try:
       outcome = await search.search(
-        claim.text,
+        search_query(claim.text),
         agent_id=FACT_CHECKER_AGENT_ID,
         scope=f'claim:{claim.id}',
         round_number=self._round,

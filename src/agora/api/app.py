@@ -22,6 +22,7 @@ from agora.config import Settings, get_settings
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.llm.factory import build_inner_llm
 from agora.observability import configure_logging, shutdown_logging
+from agora.observability.trace import TraceRecorder
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.commands import ModeratorCommandService
 from agora.orchestration.directed_questions import settle_terminal_questions
@@ -48,6 +49,7 @@ from agora.persistence.sqlite.recovery_repository import (
 from agora.persistence.sqlite.settings_repository import (
   SqliteSettingsRepository,
 )
+from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from agora.personas.seed import seed_personas
 from agora.search.service import build_search_provider
 from agora.settings_store.service import SettingsStore
@@ -103,7 +105,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         SqliteRecoveryRepository(database), checkpointer, bus
       )
       # Then the commands a crash left pending, from those statuses.
-      await settle_pending_commands(SqliteRecoveryRepository(database))
+      recovery_trace = TraceRecorder(
+        lambda: SqliteTraceRepository.open(
+          lambda: open_database(resolved.database_path)
+        )
+      )
+      try:
+        await settle_pending_commands(
+          SqliteRecoveryRepository(database), recovery_trace
+        )
+      finally:
+        await recovery_trace.close()
       # And the directed questions left pending in an ended debate.
       await settle_terminal_questions(
         SqliteDirectedQuestionRepository(database), bus

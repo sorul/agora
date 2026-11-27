@@ -202,7 +202,16 @@ parent context, so each unit goes to one bounded sequential writer
   Route: delegated (research). Result: `odd/tasks/phase-6-search-
   providers.md` (recommend Perplexity Search API, runner-up Tavily).
   Real provider pending user authorization.
-- [ ] **T12** Reliability review. S9. Route: delegated. Inputs: T2b
+- [x] **T12** Reliability review. S9. Route: delegated (resumed after
+  a rate-limit cut). Fixed with RED→GREEN: test trace leak
+  (`close_runners`, NO_THREAD_ERRORS), diagnostic export allowlist,
+  recovery `moderator_command` events, cancelled-delete orphan,
+  `insert_pending` after delete → `debate_not_found`, flaky WS ack
+  ordering (`read_until_all`, `ack_for`), Markdown escaping, citation
+  markers stripped from fact-check queries. §11 review: no other
+  reproducible defect. 4 full runs: 1 hang (not reproduced, 18/18
+  under load), 2 single timing flakes. Risk: item 2 (export allowlist)
+  → verifier. Inputs: T2b
   verifier (S1/S2 PASS) probes in scratchpad `test_probe_t2b.py` to add
   as regression tests; notes: cancelled delete after commit skips the
   orphan-checkpoint list; uncaught `DebateNotFoundError` from

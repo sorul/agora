@@ -15,8 +15,9 @@ failed or cancelled LLM calls).
 Excluded by default (`EXCLUDED`): credentials (every value goes through
 `redact`), complete prompts, document and transcript text, the debate
 topic and moderator text, and any hidden model reasoning. Agora never
-stores prompts or reasoning; trace payloads are cleaned again here, so
-a key that could hold such text (`TEXT_KEYS`) is dropped at any depth.
+stores prompts or reasoning; trace payloads are cleaned again here:
+only the known non-text keys of each trace kind (`ALLOWED_KEYS`) are
+exported, so an unknown key is dropped at any depth.
 """
 
 import dataclasses
@@ -53,10 +54,10 @@ from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 
 __all__ = [
+  'ALLOWED_KEYS',
   'COMPONENTS',
   'EXCLUDED',
   'SCHEMA_VERSION',
-  'TEXT_KEYS',
   'build_diagnostic_export',
   'clean_payload',
 ]
@@ -73,28 +74,148 @@ EXCLUDED = (
   'model_reasoning',
 )
 
-# Payload keys dropped at any depth: they could carry prompt, document,
-# transcript or moderator text, or hidden model reasoning.
-TEXT_KEYS = frozenset(
-  {
-    'prompt',
-    'prompts',
-    'system_prompt',
-    'messages',
-    'content',
-    'text',
-    'query',
-    'passage',
-    'passages',
-    'chunk_text',
-    'document',
-    'topic',
-    'reasoning',
-    'reasoning_content',
-    'thinking',
-    'chain_of_thought',
-  }
-)
+# The payload keys exported per trace kind (dotted for nested mappings,
+# also inside lists): identifiers, codes, counts, scores,
+# timings and flags. Any other key, or a kind without an entry, is
+# dropped, so a new payload field never reaches the export with text.
+ALLOWED_KEYS: dict[str, frozenset[str]] = {
+  'speaker_selected': frozenset(
+    {
+      'reason',
+      'rule',
+      'sequence',
+      'deferred',
+      'eligible',
+      'ambiguity',
+      'ambiguity.candidates',
+      'ambiguity.signals',
+      'ambiguity.fallback',
+      'llm_called',
+      'llm_used',
+      'llm_call_id',
+      'llm_rejected',
+      'llm_rejected.cause',
+      'llm_rejected.speaker',
+      'fallback_reason',
+      'note',
+      'pending_challenges',
+      'pending_challenges.challenge',
+      'pending_challenges.question',
+      'pending_challenges.reply_request',
+    }
+  ),
+  'moderator_command': frozenset(
+    {
+      'command_id',
+      'type',
+      'outcome',
+      'code',
+      'expected_status',
+      'received_at',
+      'settled_at',
+      'recovered',
+      'message_kind',
+      'addressed_to',
+      'refers_to_intervention_id',
+      'max_cost_eur',
+    }
+  ),
+  'challenge': frozenset(
+    {
+      'event',
+      'challenge_id',
+      'kind',
+      'source',
+      'target',
+      'status',
+      'reason',
+      'acronym',
+    }
+  ),
+  'topic_changed': frozenset(
+    {'topic_chars', 'sequence', 'dropped_challenges', 'command_id'}
+  ),
+  'retrieval': frozenset(
+    {
+      'duration_ms',
+      'query_length',
+      'passages',
+      'candidates',
+      'top_score',
+      'min_score',
+      'document_ids',
+      'empty_reason',
+      'error',
+      'cache_hit',
+      'party_filter',
+      'party_quota',
+    }
+  ),
+  'verification': frozenset(
+    {
+      'attempt',
+      'status',
+      'error',
+      'claims_extracted',
+      'claims_verifiable',
+      'claims_verified',
+      'verdicts',
+      'verdicts.supported',
+      'verdicts.contradicted',
+      'verdicts.insufficient_evidence',
+      'evidence_ids',
+      'external_source_ids',
+      'extraction_cache_hit',
+      'verification_cache_hits',
+      'llm_calls',
+      'llm_call_ids',
+      'cost_eur',
+      'latency_ms',
+      'web_searches',
+      'web_search_failures',
+    }
+  ),
+  'memory_updated': frozenset(
+    {
+      'status',
+      'reason',
+      'version',
+      'covers_through_sequence',
+      'batch_size',
+      'chars',
+      'trimmed',
+      'dropped_items',
+      'downgraded_items',
+      'llm_call_id',
+      'model',
+    }
+  ),
+  'budget_paused': frozenset({'reason'}),
+  'execution_failed': frozenset({'stage', 'reason', 'error_type'}),
+  'openings_batch': frozenset(
+    {
+      'event',
+      'reason',
+      'concurrency',
+      'party_ids',
+      'persisted',
+      'failed',
+      'reserved_eur',
+    }
+  ),
+  'repetition': frozenset(
+    {
+      'kind',
+      'reason',
+      'challenge_id',
+      'compared_intervention_id',
+      'counterpart_id',
+      'ngram_score',
+      'embedding_score',
+      'after_topic_change',
+    }
+  ),
+}
 
 # The component that records each trace kind.
 COMPONENTS: dict[str, str] = {
@@ -125,16 +246,31 @@ _CONFIG_FIELDS = (
 )
 
 
-def clean_payload(value: Any) -> Any:
-  """`value` without `TEXT_KEYS` (at any depth), redacted."""
+def clean_payload(kind: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+  """`payload` of a `kind` event with only its `ALLOWED_KEYS` (at any
+  depth), redacted."""
+  allowed = ALLOWED_KEYS.get(kind, frozenset())
+  cleaned = _allowed(payload, allowed, '')
+  assert isinstance(cleaned, dict)
+  return cleaned
+
+
+def _allowed(value: Any, allowed: frozenset[str], path: str) -> Any:
   if isinstance(value, Mapping):
-    return {
-      str(k): REDACTED if is_secret_key(str(k)) else clean_payload(v)
-      for k, v in value.items()
-      if str(k).lower() not in TEXT_KEYS
-    }
+    kept: dict[str, Any] = {}
+    for key, item in value.items():
+      name = f'{path}{key}'
+      if name not in allowed:
+        continue
+      kept[str(key)] = (
+        REDACTED
+        if is_secret_key(str(key))
+        else _allowed(item, allowed, f'{name}.')
+      )
+    return kept
   if isinstance(value, list | tuple):
-    return [clean_payload(v) for v in value]
+    # Mappings in a list use the list key's paths.
+    return [_allowed(v, allowed, path) for v in value]
   return redact(value)
 
 
@@ -165,7 +301,7 @@ def _event(event: TraceEvent) -> dict[str, Any]:
     'round_number': event.round_number,
     'intervention_id': event.intervention_id,
     'agent_id': event.agent_id,
-    'payload': clean_payload(dict(event.payload)),
+    'payload': clean_payload(event.kind, event.payload),
   }
 
 

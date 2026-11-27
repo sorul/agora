@@ -3,7 +3,7 @@ embedder, Qdrant local mode and SQLite, all under `tmp_path`."""
 
 import asyncio
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,11 @@ from agora.persistence.sqlite.retrieval_log_repository import (
 )
 from agora.personas.seed import load_personas, seed_personas
 from tests.knowledge.stack import Stack, open_stack
-from tests.orchestration.test_runner import RecordingBus, run_until
+from tests.orchestration.test_runner import (
+  RecordingBus,
+  close_runners,
+  run_until,
+)
 
 PERSONAS = load_personas()
 PARTY_A, PARTY_B = PERSONAS[0].party.id, PERSONAS[1].party.id
@@ -54,12 +58,21 @@ class Env:
   runner_args: dict[str, Any]
   bus: RecordingBus
   knowledge: Stack
+  # Shut down by the fixture (see `test_runner.close_runners`).
+  runners: list[DebateRunner] = field(default_factory=list)
+
+  def track(self, runner: DebateRunner) -> DebateRunner:
+    if runner not in self.runners:
+      self.runners.append(runner)
+    return runner
 
   def runner(
     self, llm: FakeLLM, retrieval: RetrievalProvider | None
   ) -> DebateRunner:
-    return DebateRunner(
-      **self.runner_args, inner_llm=llm, retrieval_provider=retrieval
+    return self.track(
+      DebateRunner(
+        **self.runner_args, inner_llm=llm, retrieval_provider=retrieval
+      )
     )
 
   async def provider(self) -> RetrievalService:
@@ -111,12 +124,16 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
   bus = RecordingBus()
   try:
     async with open_checkpointer(settings.checkpoints_path) as saver:
-      yield Env(
+      env = Env(
         conn,
         {'settings': settings, 'sink': bus, 'checkpointer': saver},
         bus,
         knowledge,
       )
+      try:
+        yield env
+      finally:
+        await close_runners(env.runners)
   finally:
     await knowledge.close()
     await conn.close()

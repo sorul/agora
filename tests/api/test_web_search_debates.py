@@ -3,6 +3,7 @@ hashing embedder and the fake search provider; no network): external
 citations in the detail, the live events and the exports, apart from
 local documents; search costs in analytics; deletion cascades."""
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -135,3 +136,44 @@ def test_deleting_a_web_debate_cascades_its_external_citations(
     'external_sources',
   ):
     assert sql(web_client, f'SELECT COUNT(*) FROM {table}')[0][0] == 0
+
+
+def test_markdown_export_shows_external_text_as_text(
+  web_client: TestClient,
+) -> None:
+  debate_id, _ = _web_debate(web_client, fact_check_enabled=False)
+  sql(
+    web_client,
+    'UPDATE external_sources SET title = ?, publisher = ?, excerpt = ?'
+    ' WHERE debate_id = ?',
+    (
+      '[Pulse aquí](https://evil.example/x) <b>urgente</b>',
+      '**Editorial** `x`',
+      '# Titular ![img](https://evil.example/i.png) | celda',
+      debate_id,
+    ),
+  )
+
+  markdown = web_client.get(
+    f'/api/debates/{debate_id}/export', params={'format': 'markdown'}
+  ).text
+
+  # No unescaped link, image, inline HTML, emphasis, code or table cell.
+  assert not re.search(r'(?<!\\)[\[\]<>*`|]', _external_lines(markdown))
+  # Still readable: the words survive, only the markup is escaped.
+  assert r'\[Pulse aquí\](https://evil.example/x) \<b\>urgente\</b\>' in (
+    markdown
+  )
+  assert r'\*\*Editorial\*\* \`x\`' in markdown
+  assert r'«\# Titular !\[img\](https://evil.example/i.png)' in markdown
+  assert r'\| celda' in markdown
+
+
+def _external_lines(markdown: str) -> str:
+  """The lines that render the external sources' text, without their
+  own `[Wn]` markers."""
+  return '\n'.join(
+    re.sub(r'\[W\d+\]', '', line)
+    for line in markdown.splitlines()
+    if 'evil.example' in line
+  )
