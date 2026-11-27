@@ -24,7 +24,7 @@ import dataclasses
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, get_args
 
 import aiosqlite
 
@@ -34,6 +34,7 @@ from agora.analytics.service import (
   split_search,
 )
 from agora.billing.models import CostRecord
+from agora.debate.challenges import ChallengeKind
 from agora.debate.errors import DebateNotFoundError
 from agora.debate.models import Debate, DebateStatus
 from agora.observability.llm import provider_of
@@ -52,6 +53,7 @@ from agora.persistence.sqlite.retrieval_log_repository import (
 )
 from agora.persistence.sqlite.round_repository import SqliteRoundRepository
 from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
+from agora.verification.models import VerificationStatus
 
 __all__ = [
   'ALLOWED_KEYS',
@@ -99,9 +101,7 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
       'fallback_reason',
       'note',
       'pending_challenges',
-      'pending_challenges.challenge',
-      'pending_challenges.question',
-      'pending_challenges.reply_request',
+      *(f'pending_challenges.{kind}' for kind in get_args(ChallengeKind)),
     }
   ),
   'moderator_command': frozenset(
@@ -160,9 +160,7 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
       'claims_verifiable',
       'claims_verified',
       'verdicts',
-      'verdicts.supported',
-      'verdicts.contradicted',
-      'verdicts.insufficient_evidence',
+      *(f'verdicts.{status.value}' for status in VerificationStatus),
       'evidence_ids',
       'external_source_ids',
       'extraction_cache_hit',

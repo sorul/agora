@@ -188,7 +188,11 @@ async def test_exhausted_budget_then_set_budget_and_resume_finishes(
   assert (await status_of(env))[0] is DebateStatus.STOPPED
   stored = await interventions(env)
   assert stored[: len(before)] == before
-  assert len(stored) == 4
+  # Resuming finishes round 1: every party has its opening. The exact
+  # count is not pinned: a scripted question may add a reply turn.
+  assert len(stored) > len(before)
+  openers = {i.speaker_id for i in stored if i.round_number == 1}
+  assert len(openers) == 4
   assert_turns_valid(stored)
   total = await SqliteCostRepository(env.conn).total_for_debate('d1')
   assert spent < total <= Decimal('100')

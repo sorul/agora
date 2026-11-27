@@ -2,6 +2,7 @@
 recorded once per settled command, never for a replayed command id, and
 never able to fail a command."""
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -201,7 +202,14 @@ async def test_a_topic_change_records_topic_changed(
   await service.handle('d1', command('change_topic', 't1', topic=topic))
   await service.handle('d1', command('change_topic', 't1', topic=topic))
 
-  (event,) = await events(service, tmp_path, 'topic_changed')
+  # If the pause had not settled yet, the run applies the change itself
+  # and schedules its trace a little later: wait for it, bounded.
+  for _ in range(100):
+    found = await events(service, tmp_path, 'topic_changed')
+    if found:
+      break
+    await asyncio.sleep(0.05)
+  (event,) = found
   (traced,) = [
     e
     for e in await events(service, tmp_path, 'moderator_command')
