@@ -121,13 +121,16 @@ def _block(source: ExternalSource, marker: str | None = None) -> str:
   )
   title = clean_text(source.title or '', 300) or 'desconocido'
   excerpt = clean_text(source.excerpt, len(source.excerpt) + 1)
+  publisher = clean_text(source.publisher, 200)
   if marker is not None:
+    # Every provider-controlled field: none may pose as a citable marker.
     title, excerpt = _unmark(title), _unmark(excerpt)
+    publisher = _unmark(publisher)
   lines = [
     f'{UNTRUSTED_START} {label}',
     f'URL: {source.url}',
     f'Título: {title}',
-    f'Editor: {clean_text(source.publisher, 200)}',
+    f'Editor: {publisher}',
     'Fecha de publicación: '
     + (published.isoformat() if published else 'desconocida'),
     f'Recuperado: {source.retrieved_at.isoformat()}',
