@@ -1401,6 +1401,7 @@ Phase 6:
 | 25 | `intervention_citations.source_title`, `effective_date`, `publication_date`, `document_version`: the cited document's metadata snapshotted when the citation is written; rows stored before take it from documents that still exist, the others stay `NULL` (see [Export](#export)) |
 | 26 | `app_settings (key PRIMARY KEY, value JSON, updated_at)`: only the moderator's explicit overrides of whitelisted settings (see [Application settings](#application-settings)) |
 | 27 | `external_sources` (PK `debate_id, source_id`; url, title, publisher, published/updated dates, `retrieved_at`, excerpt, `source_kind`, provider, `query_hash`) and `external_searches` (search log: query, `query_hash`, scope, agent, provider, status, counts, `source_ids` JSON, `cost_call_id`, error); both cascade from `debates` (see [Web search](#web-search)) |
+| 28 | `intervention_external_citations` (intervention, position, `W` marker, `debate_id`, `source_id`) and `claim_external_evidence` (claim, position, marker, `debate_id`, `source_id`, relation); FKs to `external_sources (debate_id, source_id)`, cascading (see [Web search in debates](#web-search-in-debates-t8)) |
 
 ## Knowledge (local RAG)
 
@@ -1544,6 +1545,74 @@ export shows «Coste total» (`total_cost_eur`), the LLM cost and a
 Contract change: `AGORA_WEB_SEARCH_ENABLED` (previously rejected when
 `true`) no longer exists and is ignored if set; the capability is
 `AGORA_SEARCH_PROVIDER`.
+
+#### Web search in debates (T8)
+
+Wiring: `DebateRunner` builds one `ExternalSearchService` per run (the
+app passes its `search_provider`), sharing the run's `BudgetGuard`, cost
+ledger and `cost.updated` observer, only when the capability is on and
+the debate has `web_search_enabled`; otherwise no search object exists,
+`DebateContext.search` and the fact-check stage's `search` are `None`,
+and every prompt, verdict and payload field behaves exactly as before
+(pinned by golden digests of pre-T8 prompts, `tests/verification/
+golden_local.py`).
+
+| Actor | When it searches | Query | Bound |
+|-------|------------------|-------|-------|
+| Spokesperson | After local retrieval, only when the turn has fewer than `WEB_SEARCH_MIN_LOCAL_PASSAGES` (2) local passages above the retrieval minimum score (a failed retrieval counts as none) | The moderator's directed question the turn answers, else the current topic (initial question or latest topic change), ≤ 300 chars; never history nor document text | One search per intervention (scope = intervention id), plus the service limits; equivalent queries of the debate are served from storage, so speakers on one topic share one request |
+| Fact-checker | Only `factual` claims (party positions need the party's own local documents; predictions, opinions and rhetoric are `not_verifiable`) whose local evidence is empty or whose text has a number, `%` or year, or names a law or regulation (`needs_external_evidence`) | The claim's own text | `AGORA_SEARCH_MAX_PER_INTERVENTION` claims per intervention, one search per claim (scope `claim:<id>`), plus the per-debate limit |
+
+Citation format: local passages keep `[F1]`.. (speakers) and `[E1]`..
+(fact-checker); external sources are `[W1]`.. per turn or claim, in a
+separate «Fuentes externas recuperadas de internet» section of
+`render_untrusted_sources` blocks (verifier: `<fuentes_externas>`),
+after the local `<documentos>` block; `[Wn]`-like text inside any
+untrusted content is neutralized. Speakers are told to cite them as an
+external source, never as sufficient proof and never as proof of a
+party's position. `validate_citations` accepts only the `[Wn]` provided
+in that turn (an unknown or unprovided `[Wn]` is an invalid marker,
+like `[F9]`); valid ones become `Intervention.external_citations`
+(`ExternalCitation`: marker, `source_id`, url, title, publisher,
+`published_date`, `retrieved_at`, excerpt, `source_kind`, `origin`
+`external`). `evidence_status` counts local and external citations.
+
+Fact-checker rules on top of the existing ones (prompt and deterministic
+post-validation): external evidence never overrides local evidence by
+itself (supporting and contradicting evidence split across local and
+external sources is `insufficient_evidence`, high uncertainty, with an
+explanation acknowledging the source conflict); a verdict resting only
+on external evidence gets flag `external_only` and at least `medium`
+uncertainty; absence of results never implies falsity; official
+publications are not automatically correct; a party's documented
+proposal is kept apart from claims about its effects. Verdicts with
+external evidence are never cached. Local evidence refs carry `origin`
+`local`; external ones (`ExternalEvidenceRef`) `origin` `external` with
+their relation.
+
+Failures never block a turn nor fabricate evidence: any search error
+(timeout, provider error, budget or pricing refusal, limit reached) is
+logged (`search.skipped`) and the turn or claim goes on with local
+evidence only; a claim then left without any evidence says the web
+search failed. Requests that reached the provider leave their
+`external_searches` row (`failed`/`cancelled`, error code) and ledger
+row (`incomplete`); fact-check rounds of web debates add
+`web_searches`, `web_search_failures` and `external_source_ids` to the
+`verification` trace payload. A pause during a search cancels it: the
+search log and ledger rows are closed, no intervention nor citation row
+is written.
+
+Persistence (migration 28): `intervention_external_citations` and
+`claim_external_evidence` point at the debate's stored source (its first
+retrieval), cascade from their intervention / claim and from
+`external_sources`. REST detail and `intervention.completed` carry
+`external_citations`; findings (REST and `round.verified`) carry
+`external_evidence`; the JSON export adds `external_sources` (never
+mixed with the local `sources`) and a web search disclaimer; the
+Markdown export lists «Fuentes externas citadas (no son documentos
+locales)» per intervention, external evidence per finding and a
+«Fuentes externas» section with retrieval timestamps. External sources
+are never added to the local corpus (promotion is a separate, explicit
+user decision).
 
 ### Retrieval
 
@@ -1833,7 +1902,7 @@ post-validation relies on).
 | Programs | A program proves a party proposes something, not that the measure works. |
 | Dates and nuance | The verifier is told to weigh dates, scope and conditions, and follows the [temporal rules](#temporal-rules); metadata and source titles are neutralized like any passage. |
 | Untrusted data | Interventions, claims and passages sit inside `<intervenciones>`, `<afirmacion>` and `<documentos>` blocks marked as untrusted; `<`/`>` become guillemets and `[F..]`/`[E..]` become `(F..)`/`(E..)`, so no text can close a block or forge a marker. |
-| Local only | The fact-checker still uses only a local `RetrievalService`; `web_search_enabled` makes it refuse (`ExternalSourceDisabledError`) until its web search integration lands (Phase 6 T8). |
+| Local first | The fact-checker's retrieval is only the local `RetrievalService` (anything else is refused with `ExternalSourceDisabledError`); in a web search debate it may also search the web itself, see [Web search in debates](#web-search-in-debates-t8). |
 
 Bump `PROMPT_VERSION` (now `fact-check-v2`, bumped for the temporal
 rules) whenever a fact-check prompt

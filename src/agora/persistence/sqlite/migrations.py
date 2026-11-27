@@ -679,4 +679,41 @@ MIGRATIONS: tuple[str, ...] = (
   CREATE INDEX external_searches_debate_query
     ON external_searches (debate_id, query_hash);
   """,
+  # 28: Phase 6 external citations. `intervention_external_citations`
+  # lists the external sources an intervention cited (`marker` `W1`..,
+  # per turn) and `claim_external_evidence` those a verdict relied on
+  # (with their `relation`); both point at the debate's stored source
+  # (its exact first retrieval, so a historical citation stays
+  # inspectable) and cascade from the intervention / claim and from
+  # `external_sources` (itself cascading from `debates`).
+  """
+  CREATE TABLE intervention_external_citations (
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    marker TEXT NOT NULL,
+    debate_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY (intervention_id, position),
+    FOREIGN KEY (debate_id, source_id)
+      REFERENCES external_sources (debate_id, source_id) ON DELETE CASCADE
+  );
+  CREATE INDEX intervention_external_citations_source
+    ON intervention_external_citations (debate_id, source_id);
+
+  CREATE TABLE claim_external_evidence (
+    claim_id TEXT NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    marker TEXT NOT NULL,
+    debate_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    relation TEXT NOT NULL
+      CHECK (relation IN ('supports', 'contradicts', 'context')),
+    PRIMARY KEY (claim_id, position),
+    FOREIGN KEY (debate_id, source_id)
+      REFERENCES external_sources (debate_id, source_id) ON DELETE CASCADE
+  );
+  CREATE INDEX claim_external_evidence_source
+    ON claim_external_evidence (debate_id, source_id);
+  """,
 )

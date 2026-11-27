@@ -4,9 +4,9 @@ sources, the search log and the service limits."""
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from agora.config import Settings
 from agora.shared.types import UtcDatetime
@@ -72,6 +72,45 @@ class ExternalSource(BaseModel):
   source_kind: SourceKind
   provider: str
   query_hash: str
+
+
+ExternalMarker = Annotated[str, Field(pattern=r'^W[1-9]\d*$')]
+"""Per-turn (or per-claim) marker of an external source: `W1`, `W2`…,
+never confused with the local `F`/`E` markers."""
+
+
+class ExternalCitation(BaseModel):
+  """An external source as an intervention cited it (or a verdict used
+  it), under its per-turn marker: a snapshot of the stored source, with
+  `origin` always `external` so it is never mistaken for a local
+  document."""
+
+  model_config = ConfigDict(frozen=True)
+
+  marker: ExternalMarker
+  source_id: str
+  url: str
+  title: str | None
+  publisher: str
+  published_date: dt.date | None
+  retrieved_at: UtcDatetime
+  excerpt: str
+  source_kind: SourceKind
+  origin: Literal['external'] = 'external'
+
+  @classmethod
+  def of(cls, marker: str, source: ExternalSource) -> Self:
+    return cls(
+      marker=marker,
+      source_id=source.source_id,
+      url=source.url,
+      title=source.title,
+      publisher=source.publisher,
+      published_date=source.published_date,
+      retrieved_at=source.retrieved_at,
+      excerpt=source.excerpt,
+      source_kind=source.source_kind,
+    )
 
 
 class SearchRecord(BaseModel):

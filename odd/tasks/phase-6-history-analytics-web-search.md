@@ -130,7 +130,8 @@ parent context, so each unit goes to one bounded sequential writer
   `trace_later`; `GET /api/debates/{id}/diagnostics/export`; reason
   catalogue `phase-6-reason-codes.md`; fixed: failed retrievals counted
   as cache lookups. Full suite 1637 passed, but two earlier runs hung
-  (not reproduced). Risk: item 4 → verifier.
+  (not reproduced). Risk: item 4 → verifier: S8 PASS, hang not
+  reproduced (3 snapshot + 2 baseline full runs, stress loop).
 - [x] **T6** Application-level configuration (backend). S7. Route:
   delegated (parallel with T5). Migration 26 `app_settings`; registry
   of non-sensitive Settings/DebateConfig fields (bounds reused, secret
@@ -158,8 +159,21 @@ parent context, so each unit goes to one bounded sequential writer
   NAT64/compat/multicast/port 0 refused, bounded sanitizer, look-alikes
   stripped, Markdown total incl. search); parent recheck of the blocker
   PASS (12 probe tests, reproducer encoded).
-- [ ] **T8** Web search in spokespersons and fact-checker. S4, S5.
-  Route: delegated.
+- [x] **T8** Web search in spokespersons and fact-checker. S4, S5.
+  Route: delegated. Speaker searches only with <2 local passages above
+  the min score (1 per intervention, query = directed question or
+  topic); fact-checker only for factual claims without local evidence
+  or with figures/legal keywords; `[Wn]` markers validated per turn;
+  local/external conflict → `insufficient_evidence`; `external_only`
+  flag; migration 28 (`intervention_external_citations`,
+  `claim_external_evidence`); REST/WS/export `external_citations`,
+  `external_evidence`, `origin`. Local-only prompts byte-identical
+  (golden digests). Full suite 1675 passed before a 2-test schema-list
+  fix. Risk: item 2 (untrusted content reaches prompts) → verifier.
+- [ ] **T8b** Frontend for external citations/evidence and the
+  `external_only` flag, web search indicator in the debate view, and an
+  explicit "promote external source to the local corpus" action (API +
+  UI). S4, S10. Route: delegated.
 - [x] **T9** Frontend: navigation, history, management, exports. S1,
   S2, S10. Route: delegated. Commit `84fee7a`: six-section nav (active
   debate stays mounted), history filters/sort/pages, rename, confirmed
@@ -183,6 +197,14 @@ parent context, so each unit goes to one bounded sequential writer
   orphan-checkpoint list; uncaught `DebateNotFoundError` from
   `insert_pending` after a delete (pre-existing); known flaky
   `test_moderator_rows_are_acked_announced_and_in_the_snapshot`.
+  T5 verifier: five test files (orchestration test_budget_changes,
+  test_pause_resume, test_moderation, test_command_durability,
+  test_budget_verification) never flush `ModeratorCommandService`
+  background traces → closed-loop aiosqlite thread errors (likely cause
+  of the intermittent hang); diagnostic export filter is a denylist
+  (`claim`, `summary`, `excerpt` pass) → allowlist; startup recovery
+  settles commands without a `moderator_command` event; probes in
+  scratchpad `test_probe_t5.py`.
 - [ ] **T13** E2E scenarios, docs, `.env.example` additions, close and
   final report. S11, S12, S13. Route: delegated.
 

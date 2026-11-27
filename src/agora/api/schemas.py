@@ -354,6 +354,28 @@ class CitationOut(_Out):
     return cls.model_validate(citation.model_dump(mode='json'))
 
 
+class ExternalCitationOut(_Out):
+  """An external web source an intervention cited (`marker` `W1`.., per
+  turn) or a verdict used: always `origin` `external`, never a local
+  document. `retrieved_at` is when Agora retrieved it; `published_date`
+  is `None` when the provider did not give it (never invented);
+  `excerpt` is the provider's sanitized snippet (untrusted, never
+  sufficient proof by itself); `source_kind` one of `primary_source`,
+  `official_statistics`, `legislation`, `party_publication`,
+  `journalism`, `opinion`, `unknown`."""
+
+  marker: str
+  source_id: str
+  url: str
+  title: str | None
+  publisher: str
+  published_date: date | None
+  retrieved_at: datetime
+  excerpt: str
+  source_kind: str
+  origin: Literal['external'] = 'external'
+
+
 class InterventionCorrectionOut(_Out):
   """A contradicted claim the intervention explicitly corrects
   (`kind` `corrected`) or acknowledges (`acknowledged`) in natural
@@ -389,6 +411,10 @@ class InterventionOut(_Out):
   `evidence_status` is `None` for moderator rows, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
   markers that matched no passage retrieved for that turn.
+  `external_citations` (web search debates) lists the external sources
+  the turn cited with a `[Wn]` provided in that turn (`origin`
+  `external`), apart from the local `citations`; an unknown `[Wn]` is an
+  invalid marker.
 
   Moderator rows share the shape: `speaker_id` `moderator`, `kind`
   `moderator` (a message; `message_kind` `question`, `clarification`,
@@ -406,6 +432,7 @@ class InterventionOut(_Out):
   content: str
   addressed_to: list[str]
   citations: list[CitationOut]
+  external_citations: list[ExternalCitationOut] = Field(default_factory=list)
   evidence_status: str | None = None
   invalid_citation_markers: list[str] = Field(default_factory=list)
   created_at: datetime
@@ -523,6 +550,14 @@ class VerificationEvidenceOut(_Out):
   relation: str
   publication_date: date | None = None
   document_version: str | None = None
+  origin: Literal['local'] = 'local'
+
+
+class VerificationExternalEvidenceOut(ExternalCitationOut):
+  """An external source a verdict relies on (web search debates):
+  `marker` `W1`.. per claim, `relation` like local evidence."""
+
+  relation: str
 
 
 class VerificationFindingOut(_Out):
@@ -537,7 +572,12 @@ class VerificationFindingOut(_Out):
   (supporting and contradicting evidence from different versions or
   dates of one source or party: never resolved, `insufficient_evidence`),
   `undated_source` (rests only on undated documents) and
-  `multiple_versions` (rests on a source with other versions).
+  `multiple_versions` (rests on a source with other versions) and, in
+  web search debates, `external_only` (rests only on external search
+  results: uncertainty at least `medium`). `evidence` holds local
+  passages (`origin` `local`); `external_evidence` the external sources
+  the fact-checker found itself (`origin` `external`, with URL,
+  publisher, publication date and retrieval time).
 
   `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
   the debate) shown to the speakers. `resolution` (`open`,
@@ -569,6 +609,9 @@ class VerificationFindingOut(_Out):
   from_cache: bool
   verified_at: datetime | None
   evidence: list[VerificationEvidenceOut]
+  external_evidence: list[VerificationExternalEvidenceOut] = Field(
+    default_factory=list
+  )
   resolution: str = 'open'
   resolved_by_intervention_id: str | None = None
   resolved_at: datetime | None = None

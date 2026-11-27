@@ -58,6 +58,10 @@ def finding_report(item: VerifiedClaim) -> dict[str, Any]:
       e.model_dump(mode='json')
       for e in (() if verdict is None else verdict.evidence)
     ],
+    'external_evidence': [
+      e.model_dump(mode='json')
+      for e in (() if verdict is None else verdict.external_evidence)
+    ],
     'resolution': item.resolution.value,
     'resolved_by_intervention_id': item.resolved_by_intervention_id,
     'resolved_at': _iso(item.resolved_at),

@@ -750,18 +750,20 @@ async def test_requests_are_attributed_for_metering(env: Env) -> None:
   assert all(r.model == 'fake/fact-check' for r in llm.requests)
 
 
-async def test_web_search_is_refused(env: Env) -> None:
-  with pytest.raises(ExternalSourceDisabledError):
-    env.checker(FakeLLM(), web_search_enabled=True)
-  with pytest.raises(ExternalSourceDisabledError):
-    await env.checker(FakeLLM()).verify_round(
-      debate_id=DEBATE,
-      round_number=1,
-      question='q',
-      interventions=[],
-      participants=PARTICIPANTS,
-      web_search_enabled=True,
-    )
+async def test_without_a_search_service_nothing_is_searched(env: Env) -> None:
+  # Web search reaches the fact-checker only as a search service, built
+  # by the runner when the capability and the debate flag are both on.
+  checker = env.checker(FakeLLM())
+  result = await checker.verify_round(
+    debate_id=DEBATE,
+    round_number=1,
+    question='q',
+    interventions=[],
+    participants=PARTICIPANTS,
+  )
+
+  assert result.claims == ()
+  assert checker.last_diagnostics.web_search is False
 
 
 async def test_non_local_retrieval_is_refused(env: Env) -> None:

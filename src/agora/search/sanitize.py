@@ -13,7 +13,7 @@ import hashlib
 import html
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from agora.search.models import ExternalSource
 
@@ -41,6 +41,7 @@ LOOK_ALIKES = (
 )
 _DELIMITERS = re.compile(f'[«»<>{LOOK_ALIKES}]')
 _SPACES = re.compile(r'\s+')
+_MARKER_LIKE = re.compile(r'\[(\s*[A-Za-z]\d+[^\]]*)\]')
 _ELLIPSIS = '…'
 
 KIND_LABELS = {
@@ -88,30 +89,58 @@ def query_hash(query: str) -> str:
   return hashlib.sha256(key).hexdigest()[:32]
 
 
-def render_untrusted_sources(sources: Iterable[ExternalSource]) -> str:
+def render_untrusted_sources(
+  sources: Iterable[ExternalSource],
+  markers: Sequence[str] | None = None,
+) -> str:
   """Prompt section with external sources as delimited untrusted data;
-  empty without sources. Unknown metadata is shown as unknown."""
-  blocks = [_block(source) for source in sources]
+  empty without sources. Unknown metadata is shown as unknown.
+
+  With `markers` (one per source, e.g. `W1`), each block is labelled
+  with its citable marker instead of the bare source id; marker-like
+  sequences in titles and excerpts (`[W2]`, `[F1]`) become `(W2)`, so
+  external content can never pose as a citable marker."""
+  items = list(sources)
+  if markers is not None and len(markers) != len(items):
+    raise ValueError('one marker per source')
+  blocks = [
+    _block(source, None if markers is None else markers[n])
+    for n, source in enumerate(items)
+  ]
   if not blocks:
     return ''
   return '\n\n'.join([UNTRUSTED_INSTRUCTION, *blocks])
 
 
-def _block(source: ExternalSource) -> str:
+def _block(source: ExternalSource, marker: str | None = None) -> str:
   published = source.published_date
+  label = (
+    f'[{source.source_id}]'
+    if marker is None
+    else f'[{marker}] (id: {source.source_id})'
+  )
+  title = clean_text(source.title or '', 300) or 'desconocido'
+  excerpt = clean_text(source.excerpt, len(source.excerpt) + 1)
+  if marker is not None:
+    title, excerpt = _unmark(title), _unmark(excerpt)
   lines = [
-    f'{UNTRUSTED_START} [{source.source_id}]',
+    f'{UNTRUSTED_START} {label}',
     f'URL: {source.url}',
-    f'Título: {clean_text(source.title or "", 300) or "desconocido"}',
+    f'Título: {title}',
     f'Editor: {clean_text(source.publisher, 200)}',
     'Fecha de publicación: '
     + (published.isoformat() if published else 'desconocida'),
     f'Recuperado: {source.retrieved_at.isoformat()}',
     f'Tipo de fuente: {KIND_LABELS[source.source_kind]}',
-    f'Extracto: {clean_text(source.excerpt, len(source.excerpt) + 1)}',
+    f'Extracto: {excerpt}',
     UNTRUSTED_END,
   ]
   return '\n'.join(lines)
+
+
+def _unmark(text: str) -> str:
+  """`text` whose `[X9]`-like sequences become `(X9)`."""
+  return _MARKER_LIKE.sub(r'(\1)', text)
 
 
 def _drop_blocks(text: str) -> str:

@@ -29,6 +29,8 @@ FINDING_FIELDS = {
   'from_cache',
   'verified_at',
   'evidence',
+  # Web search debates (always present, empty otherwise).
+  'external_evidence',
 }
 EVIDENCE_FIELDS = {
   'marker',
@@ -38,6 +40,7 @@ EVIDENCE_FIELDS = {
   'party_id',
   'excerpt',
   'relation',
+  'origin',
   'publication_date',
   'document_version',
 }

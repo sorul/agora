@@ -5,6 +5,11 @@ They are inserted in the same transaction as their intervention, and new
 rows keep `'[]'` in the legacy `interventions.citations` JSON column.
 Reading prefers the table and falls back to the legacy JSON only when the
 table holds no row for that intervention (rows written before Phase 2).
+
+External citations (web search debates, migration 28) live in
+`intervention_external_citations`, one row per cited marker pointing at
+the debate's stored external source; they are inserted in the same
+transaction and read back joined with `external_sources`.
 """
 
 import json
@@ -43,6 +48,7 @@ from agora.debate.questions import DirectedQuestion
 from agora.knowledge.models import Citation
 from agora.persistence.sqlite.challenge_repository import expire_on_finish
 from agora.persistence.sqlite.question_repository import settle_pending
+from agora.search.models import ExternalCitation
 
 _CITATIONS = TypeAdapter(tuple[Citation, ...])
 
@@ -382,6 +388,20 @@ class SqliteDebateRepository:
           for position, c in enumerate(intervention.citations)
         ],
       )
+      await self._conn.executemany(
+        'INSERT INTO intervention_external_citations (intervention_id,'
+        ' position, marker, debate_id, source_id) VALUES (?, ?, ?, ?, ?)',
+        [
+          (
+            intervention.id,
+            position,
+            c.marker,
+            intervention.debate_id,
+            c.source_id,
+          )
+          for position, c in enumerate(intervention.external_citations)
+        ],
+      )
     except sqlite3.IntegrityError as error:
       if error.sqlite_errorname == 'SQLITE_CONSTRAINT_FOREIGNKEY':
         raise DebateNotFoundError(intervention.debate_id) from error
@@ -415,8 +435,13 @@ class SqliteDebateRepository:
       params.append(limit)
     async with self._conn.execute(query, params) as cursor:
       rows = await cursor.fetchall()
-    citations = await self._citations_for([row[0] for row in rows])
-    return [_to_intervention(row, citations.get(row[0])) for row in rows]
+    ids = [row[0] for row in rows]
+    citations = await self._citations_for(ids)
+    external = await self._external_citations_for(ids)
+    return [
+      _to_intervention(row, citations.get(row[0]), external.get(row[0], ()))
+      for row in rows
+    ]
 
   async def cited_sources(self, debate_id: str) -> dict[str, CitedSource]:
     """Per cited document, the latest snapshot its citations in the
@@ -469,6 +494,39 @@ class SqliteDebateRepository:
           )
     return {key: tuple(value) for key, value in found.items()}
 
+  async def _external_citations_for(
+    self, intervention_ids: list[str]
+  ) -> dict[str, tuple[ExternalCitation, ...]]:
+    found: dict[str, list[ExternalCitation]] = {}
+    for start in range(0, len(intervention_ids), 500):
+      batch = intervention_ids[start : start + 500]
+      placeholders = ', '.join('?' for _ in batch)
+      async with self._conn.execute(
+        'SELECT c.intervention_id, c.marker, s.source_id, s.url, s.title,'
+        ' s.publisher, s.published_date, s.retrieved_at, s.excerpt,'
+        ' s.source_kind FROM intervention_external_citations c'
+        ' JOIN external_sources s'
+        ' ON s.debate_id = c.debate_id AND s.source_id = c.source_id'
+        f' WHERE c.intervention_id IN ({placeholders})'
+        ' ORDER BY c.intervention_id, c.position',
+        batch,
+      ) as cursor:
+        for row in await cursor.fetchall():
+          found.setdefault(row[0], []).append(
+            ExternalCitation(
+              marker=row[1],
+              source_id=row[2],
+              url=row[3],
+              title=row[4],
+              publisher=row[5],
+              published_date=_date(row[6]),
+              retrieved_at=datetime.fromisoformat(row[7]),
+              excerpt=row[8],
+              source_kind=row[9],
+            )
+          )
+    return {key: tuple(value) for key, value in found.items()}
+
 
 def _date(value: str | None) -> date | None:
   return None if value is None else date.fromisoformat(value)
@@ -512,6 +570,7 @@ def _history_filter(query: HistoryQuery) -> tuple[str, list[Any]]:
 def _to_intervention(
   row: sqlite3.Row | tuple[Any, ...],
   citations: tuple[Citation, ...] | None,
+  external: tuple[ExternalCitation, ...] = (),
 ) -> Intervention:
   return Intervention(
     id=row[0],
@@ -525,6 +584,7 @@ def _to_intervention(
     citations=(
       citations if citations is not None else _CITATIONS.validate_json(row[8])
     ),
+    external_citations=external,
     created_at=datetime.fromisoformat(row[9]),
     truncated=bool(row[10]),
     event_seq=row[11],

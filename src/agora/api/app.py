@@ -111,12 +111,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved, SqliteDocumentRepository(database), write_lock
       )
       stack.push_async_callback(knowledge.close)
+      # `none` builds only the disabled adapter: no path to the web.
+      search_provider = build_search_provider(resolved)
       runner = DebateRunner(
         settings=resolved,
         inner_llm=build_inner_llm(resolved),
         sink=bus,
         checkpointer=checkpointer,
         retrieval_provider=knowledge.retrieval,
+        search_provider=search_provider,
       )
       stack.push_async_callback(runner.shutdown)
       commands = ModeratorCommandService(
@@ -125,8 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
       )
       # Runs before the runner's shutdown: in-flight commands settle first.
       stack.push_async_callback(commands.shutdown)
-      # `none` builds only the disabled adapter: no path to the web.
-      app.state.search_provider = build_search_provider(resolved)
+      app.state.search_provider = search_provider
       app.state.settings = resolved
       app.state.settings_store = store
       app.state.database = database

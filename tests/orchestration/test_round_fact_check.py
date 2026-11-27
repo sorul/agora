@@ -357,19 +357,20 @@ async def test_invalid_verifier_output_awaits_a_decision(env: Env) -> None:
   assert verification.error == 'invalid_output: claim_extraction'
 
 
-async def test_a_source_policy_refusal_awaits_a_decision(env: Env) -> None:
-  # Web search is rejected by the API and settings; the stage still never
-  # lets a debate configured with it reach a non-local source.
+async def test_the_debate_flag_without_the_capability_stays_local(
+  env: Env,
+) -> None:
+  # The API refuses the flag while no search provider is configured; a
+  # debate stored with it still never reaches a non-local source: no
+  # search object is built and the round is verified locally.
   await env.create(web_search_enabled=True)
   llm = documentary.fake_llm()
 
-  status = await run_until_settled(env, llm)
+  await env.run(llm, env.provider)
 
-  assert status is DebateStatus.AWAITING_VERIFICATION
-  [verification] = await verifications(env).list_rounds('d1')
-  assert verification.status is RoundVerificationStatus.FAILED
-  assert verification.error == 'external_source_disabled'
-  assert fact_check_requests(llm) == []
+  [verification, *_] = await verifications(env).list_rounds('d1')
+  assert verification.status is RoundVerificationStatus.COMPLETED
+  assert verification.error is None
 
 
 async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:

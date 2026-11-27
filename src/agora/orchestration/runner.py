@@ -6,6 +6,12 @@ shared between concurrent debates could commit or roll back another
 debate's half-done work; a private connection per run avoids that, and
 SQLite (WAL mode) serializes writes across connections.
 
+Web search: a run builds one `ExternalSearchService` (sharing its budget
+guard, cost ledger and `cost.updated` observer) only when a search
+provider is configured (`AGORA_SEARCH_PROVIDER`) and the debate has
+`web_search_enabled`; it is handed to the speak node and to the
+fact-check stage. Otherwise no search object exists.
+
 Outcomes:
 
 - a debate has no round or turn limit and never finishes by itself: it
@@ -162,7 +168,7 @@ from agora.billing.budget import (
   BudgetGuard,
   cost_eur,
 )
-from agora.billing.metered import CostUpdate
+from agora.billing.metered import CostObserver, CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.budget import BudgetChange, below_committed_message
@@ -248,6 +254,9 @@ from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
 )
+from agora.persistence.sqlite.external_source_repository import (
+  SqliteExternalSourceRepository,
+)
 from agora.persistence.sqlite.memory_summary_repository import (
   SqliteMemorySummaryRepository,
 )
@@ -269,6 +278,13 @@ from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from agora.persistence.sqlite.transaction import SqliteUnitOfWork, transaction
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
+)
+from agora.search.models import SearchLimits
+from agora.search.ports import SearchProvider
+from agora.search.service import (
+  ExternalSearchService,
+  build_search_provider,
+  search_capability_enabled,
 )
 from agora.shared.types import utc_now
 
@@ -402,8 +418,12 @@ class DebateRunner:
     connect: Connect | None = None,
     retrieval_provider: RetrievalProvider | None = None,
     open_trace: Callable[[], Awaitable[TraceStore]] | None = None,
+    search_provider: SearchProvider | None = None,
   ) -> None:
     self._settings = settings
+    # The web search adapter (`AGORA_SEARCH_PROVIDER`); only used by
+    # debates with `web_search_enabled` while the capability is on.
+    self._search_provider = search_provider
     self._inner = inner_llm
     self._sink = sink
     self._checkpointer = checkpointer
@@ -1287,6 +1307,14 @@ class DebateRunner:
     verifications = SqliteVerificationRepository(conn)
     challenges = SqliteChallengeRepository(conn)
     transactions = SqliteUnitOfWork(conn)
+    search = self._web_search(
+      conn,
+      debate,
+      budget=budget,
+      costs=costs,
+      lock=write_lock,
+      observer=publish_cost,
+    )
     memory = MemoryKeeper(
       debate_id=debate.id,
       initial_topic=debate.topic,
@@ -1349,6 +1377,10 @@ class DebateRunner:
         extraction_cache=verifications,
         retrieval_cache=retrieval_cache,
         trace=trace,
+        search=search,
+        max_searches_per_intervention=(
+          self._settings.search_max_per_intervention
+        ),
       ),
       status=debate.status,
       budget=budget,
@@ -1356,6 +1388,39 @@ class DebateRunner:
       max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
       write_lock=write_lock,
       repetition=self._repetition(conn),
+      search=search,
+    )
+
+  def _web_search(
+    self,
+    conn: aiosqlite.Connection,
+    debate: Debate,
+    *,
+    budget: BudgetGuard,
+    costs: SqliteCostRepository,
+    lock: asyncio.Lock,
+    observer: CostObserver,
+  ) -> ExternalSearchService | None:
+    """The run's web search: only when a provider is configured and the
+    debate opted in; otherwise `None` (no search object, no adapter
+    call). It shares the debate's budget guard and cost ledger."""
+    settings = self._settings
+    if not (
+      search_capability_enabled(settings) and debate.config.web_search_enabled
+    ):
+      return None
+    if self._search_provider is None:
+      self._search_provider = build_search_provider(settings)
+    return ExternalSearchService(
+      debate.id,
+      web_search_enabled=True,
+      provider=self._search_provider,
+      limits=SearchLimits.of(settings),
+      budget=budget,
+      costs=costs,
+      sources=SqliteExternalSourceRepository(conn, lock=lock),
+      fx_usd_to_eur=settings.usd_to_eur_rate,
+      observer=observer,
     )
 
   def _repetition(

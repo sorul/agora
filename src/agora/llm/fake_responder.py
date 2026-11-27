@@ -18,7 +18,10 @@ last marker listed in the block (`[F1]`, `[Fn]`), adds a
 provided. When no listed passage belongs to the speaker's party
 (`partido: <agent_acronym>`) it says that no documentation of its party
 was found. With an empty (or missing) block it cites nothing and marks
-its claim `[sin verificar]`.
+its claim `[sin verificar]`. In a web search debate, a turn without local
+passages but with external sources (`«datos no fiables» [W1]` blocks)
+cites the first one as an external source instead; prompts without such
+blocks get exactly the output they got before.
 
 When the prompt's «Verificación independiente» section lists open own
 contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
@@ -67,6 +70,7 @@ _LISTED_MARKER = re.compile(r'^\[(F\d+)\]', re.MULTILINE)
 _LISTED_PARTY = re.compile(
   r'^\[F\d+\] \([^\n]*?partido: ([^,)\n]+)[,)]', re.MULTILINE
 )
+_LISTED_EXTERNAL = re.compile(r'^«datos no fiables» \[(W\d+)\]', re.MULTILINE)
 _NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
 _HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80
@@ -142,7 +146,15 @@ class SpanishDebateResponder:
         sentences = [f'Pregunto a @{addressee}: {question}', *sentences]
     evidence = self._evidence_markers(request)
     # Before the opener so short word limits keep the citation.
-    grounded = [_grounded_sentence(evidence), _UNVERIFIED]
+    external = (
+      [] if evidence else _LISTED_EXTERNAL.findall(request.messages[-1].content)
+    )
+    grounded = [
+      _external_sentence(external[0])
+      if external
+      else _grounded_sentence(evidence),
+      _UNVERIFIED,
+    ]
     if evidence and not self._has_own_documents(request):
       grounded.append(_NO_OWN_DOCUMENTS)
     sentences[-1:-1] = grounded
@@ -204,6 +216,13 @@ class SpanishDebateResponder:
         if acronym != own and acronym not in found:
           found.append(acronym)
     return found
+
+
+def _external_sentence(marker: str) -> str:
+  return (
+    f'Según la fuente externa [{marker}], hay datos sobre esta cuestión, '
+    'aunque habría que contrastarlos.'
+  )
 
 
 def _grounded_sentence(markers: list[str]) -> str:

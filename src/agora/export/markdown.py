@@ -6,7 +6,7 @@ A pure function of the export document: no I/O, no LLM call.
 from datetime import datetime
 
 from agora.api.analytics_schemas import DebateAnalyticsOut, UsageOut
-from agora.api.schemas import CitationOut, InterventionOut
+from agora.api.schemas import CitationOut, ExternalCitationOut, InterventionOut
 from agora.debate.models import MODERATOR_SPEAKER_ID
 from agora.export.document import DebateExport, SourceOut
 
@@ -56,6 +56,18 @@ def _citation(c: CitationOut, sources: dict[str, SourceOut]) -> str:
   return f'- {", ".join(where)}: «{_flat(c.excerpt)}»'
 
 
+def _external(c: ExternalCitationOut) -> str:
+  title = _flat(c.title) if c.title else 'sin título'
+  published = (
+    c.published_date.isoformat() if c.published_date else 'desconocida'
+  )
+  return (
+    f'- [{c.marker}] fuente externa: {title} ({_flat(c.publisher)}), {c.url}'
+    f' — publicada: {published}; recuperada: {_time(c.retrieved_at)}:'
+    f' «{_flat(c.excerpt)}»'
+  )
+
+
 def _intervention(
   index: int,
   item: InterventionOut,
@@ -78,6 +90,9 @@ def _intervention(
   if item.citations:
     lines += ['', '**Citas:**', '']
     lines += [_citation(c, sources) for c in item.citations]
+  if item.external_citations:
+    lines += ['', '**Fuentes externas citadas (no son documentos locales):**']
+    lines += ['', *(_external(c) for c in item.external_citations)]
   if item.evidence_status:
     lines += ['', f'_Respaldo documental: {item.evidence_status}_']
   lines.append('')
@@ -209,6 +224,8 @@ def render_markdown(export: DebateExport) -> str:
       for e in f.evidence:
         name = _source_name(e.filename, sources.get(e.document_id))
         out.append(f'  - {e.relation}: {name}: «{_flat(e.excerpt)}»')
+      for ev in f.external_evidence:
+        out.append(f'  - {ev.relation}: {_external(ev)[2:]}')
     out.append('')
   out += ['## Correcciones', '']
   out += [
@@ -238,6 +255,17 @@ def render_markdown(export: DebateExport) -> str:
     out.append(f'- {_source_name(s.filename, s)}{suffix}')
   if not export.sources:
     out.append(NONE)
+  if export.external_sources:
+    out += ['', '## Fuentes externas', '']
+    for x in export.external_sources:
+      published = (
+        x.published_date.isoformat() if x.published_date else ('desconocida')
+      )
+      title = _flat(x.title) if x.title else 'sin título'
+      out.append(
+        f'- {title} ({_flat(x.publisher)}), {x.url} — tipo: {x.source_kind};'
+        f' publicada: {published}; recuperada: {_time(x.retrieved_at)}'
+      )
   costs = export.costs
   out += ['', '## Uso de tokens y costes', '', *_usage(costs), '']
   out += ['### Por función', '']

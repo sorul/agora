@@ -5,6 +5,13 @@ analytics read model (`agora.analytics`), so the export matches what the
 moderator sees and costs match `GET /api/debates/{id}/analytics`.
 Settings, environment values and provider credentials are never read
 into the export: the debate's `config` is its stored `DebateConfig`.
+
+Web search debates: external sources are never mixed with the local
+documents of `sources`. Each timeline item keeps its `external_citations`
+and each finding its `external_evidence` (origin `external`), and
+`external_sources` lists every external source cited or used, first use
+first, with its URL, publisher, publication date and retrieval time as
+stored when first retrieved.
 """
 
 from collections.abc import Iterable, Mapping
@@ -21,6 +28,7 @@ from agora.api.schemas import (
   DebateDetailOut,
   DebateOut,
   DirectedQuestionOut,
+  ExternalCitationOut,
   InterventionOut,
   PartyOut,
   RoundOut,
@@ -46,6 +54,16 @@ FACT_CHECK = (
 )
 NO_FACT_CHECK = (
   'No se ha realizado una verificación independiente de los hechos.'
+)
+WEB_SEARCH = (
+  'Este debate permitió búsquedas web: las fuentes externas se marcan '
+  'como externas, con su fecha de recuperación, y son datos no '
+  'verificados; ningún extracto basta por sí solo como prueba.'
+)
+WEB_FACT_CHECK = (
+  'Tras cada ronda, un verificador independiente evalúa las afirmaciones '
+  'con esos documentos y, cuando hace falta, con fuentes externas que '
+  'busca por su cuenta.'
 )
 
 
@@ -81,6 +99,20 @@ class SourceOut(_Out):
   document_version: str | None = None
   publication_date: date | None = None
   effective_date: date | None = None
+
+
+class ExternalSourceOut(_Out):
+  """An external web source cited by an intervention or used by a
+  verdict (origin `external`), as stored when first retrieved."""
+
+  source_id: str
+  url: str
+  title: str | None
+  publisher: str
+  published_date: date | None
+  retrieved_at: datetime
+  source_kind: str
+  origin: Literal['external'] = 'external'
 
 
 class CorrectionOut(_Out):
@@ -134,12 +166,39 @@ class DebateExport(_Out):
   corrections: list[CorrectionOut]
   unresolved_contradictions: list[ContradictionOut]
   sources: list[SourceOut]
+  external_sources: list[ExternalSourceOut] = []
   costs: DebateAnalyticsOut
   timestamps: TimestampsOut
 
 
-def disclaimer(fact_check_enabled: bool) -> str:
-  return f'{DISCLAIMER} {FACT_CHECK if fact_check_enabled else NO_FACT_CHECK}'
+def disclaimer(fact_check_enabled: bool, web_search: bool = False) -> str:
+  if not web_search:
+    check = FACT_CHECK if fact_check_enabled else NO_FACT_CHECK
+    return f'{DISCLAIMER} {check}'
+  check = WEB_FACT_CHECK if fact_check_enabled else NO_FACT_CHECK
+  return f'{DISCLAIMER} {WEB_SEARCH} {check}'
+
+
+def external_sources(detail: DebateDetailOut) -> list[ExternalSourceOut]:
+  """Every external source cited or used as evidence, first use first."""
+  used: list[ExternalCitationOut] = [
+    c for i in detail.interventions for c in i.external_citations
+  ]
+  used += [
+    e
+    for v in detail.verifications
+    for f in v.findings
+    for e in f.external_evidence
+  ]
+  found: dict[str, ExternalSourceOut] = {}
+  for c in used:
+    found.setdefault(
+      c.source_id,
+      ExternalSourceOut.model_validate(
+        c.model_dump(exclude={'marker', 'excerpt', 'relation'})
+      ),
+    )
+  return list(found.values())
 
 
 def model_uses(records: Iterable[CostRecord]) -> list[ModelUseOut]:
@@ -284,7 +343,10 @@ def build_export(
   ended = [r.ended_at for r in rounds if r.ended_at is not None]
   return DebateExport(
     generated_at=generated_at,
-    disclaimer=disclaimer(detail.debate.config.fact_check_enabled),
+    disclaimer=disclaimer(
+      detail.debate.config.fact_check_enabled,
+      detail.debate.config.web_search_enabled,
+    ),
     debate=detail.debate,
     debate_model=detail.debate.config.model or debate_model,
     parties=detail.participants,
@@ -298,6 +360,7 @@ def build_export(
     corrections=_corrections(timeline),
     unresolved_contradictions=_contradictions(detail.verifications),
     sources=_sources(detail, documents, cited or {}),
+    external_sources=external_sources(detail),
     costs=costs,
     timestamps=TimestampsOut(
       created_at=detail.debate.created_at,

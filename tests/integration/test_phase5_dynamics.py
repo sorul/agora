@@ -380,6 +380,9 @@ def downgrade_to_v17(path: Path) -> None:
       conn.execute(f'ALTER TABLE intervention_citations DROP COLUMN {column}')
     # Migration 26 added the application setting overrides.
     conn.execute('DROP TABLE app_settings')
+    # Migration 28 added the external citations and verdict evidence.
+    conn.execute('DROP TABLE intervention_external_citations')
+    conn.execute('DROP TABLE claim_external_evidence')
     # Migration 27 added the external evidence of web search.
     conn.execute('DROP TABLE external_searches')
     conn.execute('DROP TABLE external_sources')

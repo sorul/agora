@@ -40,7 +40,10 @@ The speak node first retrieves evidence for the turn
 (see `orchestration.grounding`), renders it into the documentary prompt
 and, after streaming, validates the cited `[Fn]` markers before the
 intervention is persisted; retrieval failures mean "no evidence", never
-a failed debate.
+a failed debate. In a web search debate (`DebateContext.search` set) a
+turn whose local evidence is insufficient also gets external sources
+(`[Wn]`, see `orchestration.grounding`); a failed search leaves it with
+its local evidence only.
 
 The `fact_check` node verifies every finished round, the last one
 included, before the next round starts (see
@@ -185,9 +188,13 @@ from agora.orchestration.events import EventSink
 from agora.orchestration.fact_check import RoundFactCheckStage
 from agora.orchestration.grounding import (
   EvidencePassage,
+  ExternalPassage,
   RetrievalProvider,
+  WebSearch,
   build_retrieval_query,
+  build_web_query,
   retrieve_evidence,
+  search_external,
   validate_citations,
 )
 from agora.orchestration.hybrid_coordinator import (
@@ -348,6 +355,10 @@ class DebateContext:
   # Repetition detection after each turn (`orchestration.repetition`);
   # `None` checks nothing.
   repetition: RepetitionDetection | None = None
+  # The run's web search (`search.service.ExternalSearchService`), only
+  # when the capability and the debate's `web_search_enabled` are on;
+  # `None` means no search object and no path to the web.
+  search: WebSearch | None = None
   by_party: dict[str, Participant] = field(init=False)
 
   def __post_init__(self) -> None:
@@ -880,6 +891,8 @@ class _PreparedTurn:
   answering: tuple[DirectedQuestion, Intervention] | None
   evidence: tuple[EvidencePassage, ...]
   correctable: int
+  # `None` without web search; else the turn's external sources.
+  external: tuple[ExternalPassage, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -964,6 +977,17 @@ async def _prepare_turn(
     cache=ctx.retrieval_cache,
     trace=ctx.trace,
   )
+  external = await search_external(
+    ctx.search,
+    evidence,
+    build_web_query(
+      memory.topic, None if answering is None else answering[1].content
+    ),
+    debate_id=ctx.debate_id,
+    agent_id=speaker.party.id,
+    round_number=coordinator.round_number,
+    intervention_id=live.intervention_id,
+  )
   messages = build_documentary_messages(
     question=memory.topic,
     speaker=speaker,
@@ -975,6 +999,7 @@ async def _prepare_turn(
     feedback=feedback,
     moderation=moderation,
     summary=summary,
+    external=external or (),
   )
   if digest is not None or ctx.memory is not None:
     _log_context_built(
@@ -1027,6 +1052,7 @@ async def _prepare_turn(
     answering=answering,
     evidence=evidence,
     correctable=correctable,
+    external=external,
   )
 
 
@@ -1126,7 +1152,7 @@ async def _persist_turn(
         'reason': invalid.reason,
       },
     )
-  outcome = validate_citations(content, turn.evidence)
+  outcome = validate_citations(content, turn.evidence, turn.external)
   intervention = Intervention(
     id=live.intervention_id,
     debate_id=ctx.debate_id,
@@ -1138,6 +1164,7 @@ async def _persist_turn(
     addressed_to=addressed_to,
     truncated=streamed.truncated,
     citations=outcome.citations,
+    external_citations=outcome.external_citations,
     evidence_status=outcome.evidence_status,
     invalid_citation_markers=outcome.invalid_markers,
   )

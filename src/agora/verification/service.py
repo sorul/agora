@@ -43,7 +43,33 @@ A claim the verifier left out keeps no verdict; when the verifier
 returned none of the requested verdicts the round fails. Invalid JSON,
 schema violations and LLM errors record the round as `failed` and raise
 `VerificationFailedError`; `BudgetExceededError` records it as `paused`
-and propagates. Only the local corpus is ever consulted.
+and propagates. Without a search service only the local corpus is ever
+consulted, exactly as before web search existed.
+
+Web search (`search`, given only when the global capability and the
+debate's `web_search_enabled` are on): after local retrieval, a claim is
+searched independently on the web (query: the claim's own text, never
+the debate history nor document text) only when it is `factual` (party
+positions are proved only by the party's own local documents;
+predictions, opinions and rhetoric are never verifiable) and either its
+local evidence is empty or it needs recent data or legal context (its
+text has a number, a percentage or year, or names a law or regulation,
+see `needs_external_evidence`). At most `max_searches_per_intervention`
+claims of one intervention are searched, each one once (its scope
+`claim:<id>`), within the service's own per-debate limit and budget.
+The results join the claim's evidence under markers `W1..Wn` (origin
+`external`) next to the local `E1..En` (origin `local`). Deterministic
+rules on top of the existing ones: supporting and contradicting evidence
+from local documents and external sources is a source conflict, never
+resolved in favor of the external side (`insufficient_evidence`, high
+uncertainty, explanation `_SOURCE_CONFLICT_TEXT`); a verdict whose
+decisive evidence is only external is flagged `external_only`
+(uncertainty at least `medium`); verdicts with external evidence are
+never cached. A failed search (timeout, provider error, budget or
+pricing refusal, limit) never produces a verdict: the claim is verified
+with its local evidence only, the failure code is kept in
+`RoundDiagnostics.web_search_failures`, and a claim left without any
+evidence says so in its explanation (`_SEARCH_FAILED_TEXT`).
 
 A reply that fails to parse because the provider cut it (`finish_reason`
 `length`, or no reason and JSON that stops mid-structure) is retried once
@@ -67,6 +93,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from pydantic import BaseModel
 
@@ -91,6 +118,7 @@ from agora.llm.ports import (
 )
 from agora.observability.llm import log_llm_cache_hit
 from agora.personas.models import Participant
+from agora.search.models import SearchOutcome
 from agora.shared.types import utc_now
 from agora.verification.errors import VerificationFailedError
 from agora.verification.models import (
@@ -100,6 +128,7 @@ from agora.verification.models import (
   ClaimVerdict,
   EvidenceRef,
   EvidenceRelation,
+  ExternalEvidenceRef,
   RoundVerification,
   RoundVerificationStatus,
   SourceContext,
@@ -121,6 +150,7 @@ from agora.verification.prompts import (
   ClaimView,
   InterventionView,
   NumberedPassage,
+  NumberedSource,
   build_extraction_messages,
   build_verification_messages,
   neutralize,
@@ -165,6 +195,20 @@ _TEMPORAL_CONFLICT_TEXT = (
 _DOWNGRADED_TEXT = (
   'Ningún fragmento válido respalda ni contradice la afirmación.'
 )
+_SOURCE_CONFLICT_TEXT = (
+  'Los documentos locales y las fuentes externas apuntan en direcciones '
+  'opuestas: se reconoce el conflicto entre fuentes y no se resuelve a '
+  'favor de ninguna.'
+)
+_SEARCH_FAILED_TEXT = (
+  'No se han recuperado fragmentos del corpus local y la búsqueda web no '
+  'ha podido completarse: no hay evidencia para evaluar la afirmación.'
+)
+_RECENT_OR_LEGAL = re.compile(
+  r'\d|%|\b(?:ley|leyes|real decreto|decreto|reglamento|normativa|boe|'
+  r'directiva|constituci[oó]n)\b',
+  re.IGNORECASE,
+)
 _SPACE = re.compile(r'\s+')
 _TRAILING = re.compile(r'[\s.,;:!?¡¿]+$')
 
@@ -191,17 +235,28 @@ class RoundDiagnostics:
   evidence_chunk_ids: list[str] = field(default_factory=list)
   llm_call_ids: list[str] = field(default_factory=list)
   failure: str | None = None
+  # Web search debates only (`web_search` true): searches launched (or
+  # answered from the debate's stored results), failure codes, and the
+  # external source ids the verdicts used.
+  web_search: bool = False
+  web_searches: int = 0
+  web_search_failures: list[str] = field(default_factory=list)
+  external_source_ids: list[str] = field(default_factory=list)
 
   def count(self, verdicts: Sequence[ClaimVerdict]) -> None:
     self.claims_verified = len(verdicts)
     self.verdicts = {}
     chunks: dict[str, None] = {}
+    external: dict[str, None] = {}
     for verdict in verdicts:
       status = verdict.status.value
       self.verdicts[status] = self.verdicts.get(status, 0) + 1
       for evidence in verdict.evidence:
         chunks[evidence.chunk_id] = None
+      for source in verdict.external_evidence:
+        external[source.source_id] = None
     self.evidence_chunk_ids = list(chunks)
+    self.external_source_ids = list(external)
 
 
 @dataclass(frozen=True)
@@ -211,6 +266,8 @@ class _Pending:
   claim: Claim
   passages: tuple[NumberedPassage, ...]
   cache_key: str | None
+  external: tuple[NumberedSource, ...] = ()
+  search_failed: bool = False
 
   @property
   def sources(self) -> dict[str, SourceContext]:
@@ -219,6 +276,27 @@ class _Pending:
       for p in self.passages
       if p.source is not None
     }
+
+
+class FactCheckSearch(Protocol):
+  """The part of `ExternalSearchService` the fact-checker uses."""
+
+  async def search(
+    self,
+    query: str,
+    *,
+    agent_id: str,
+    scope: str,
+    round_number: int = 0,
+    intervention_id: str | None = None,
+  ) -> SearchOutcome: ...
+
+
+def needs_external_evidence(claim: Claim, local_passages: int) -> bool:
+  """The fact-checker's selective search rule (see the module doc)."""
+  if claim.kind is not ClaimKind.FACTUAL:
+    return False
+  return local_passages == 0 or bool(_RECENT_OR_LEGAL.search(claim.text))
 
 
 def normalize_claim_text(text: str) -> str:
@@ -241,7 +319,8 @@ class FactChecker:
     *,
     retrieval: RetrievalProvider | None,
     model: str,
-    web_search_enabled: bool = False,
+    search: FactCheckSearch | None = None,
+    max_searches_per_intervention: int = 2,
     max_claims_per_intervention: int = 3,
     max_claims_per_round: int = 12,
     max_passages_per_claim: int = 4,
@@ -253,10 +332,6 @@ class FactChecker:
     extraction_cache: ExtractionCache | None = None,
     retrieval_cache: RetrievalCache | None = None,
   ) -> None:
-    if web_search_enabled:
-      raise ExternalSourceDisabledError(
-        'the fact-checker only consults the local corpus'
-      )
     if min(max_claims_per_intervention, max_claims_per_round) < 1:
       raise ValueError('claim limits must be positive')
     if min(max_passages_per_claim, max_passage_chars) < 1:
@@ -277,6 +352,9 @@ class FactChecker:
     self._extraction_model = extraction_model or model
     self._extraction_cache = extraction_cache
     self._retrieval_cache = retrieval_cache
+    # `None`: local corpus only (no search object, no path to the web).
+    self._search = search
+    self._max_searches = max(0, max_searches_per_intervention)
     self.last_diagnostics = RoundDiagnostics()
 
   @property
@@ -295,15 +373,10 @@ class FactChecker:
     question: str,
     interventions: Sequence[Intervention],
     participants: Sequence[Participant],
-    web_search_enabled: bool = False,
     attempt: int = 1,
   ) -> RoundFactCheck:
     """Verify the round and persist it under `attempt`; a `completed`
     round is returned from storage without any call."""
-    if web_search_enabled:
-      raise ExternalSourceDisabledError(
-        'the fact-checker only consults the local corpus'
-      )
     existing = await self._repo.get_round(debate_id, round_number)
     if existing is not None and (
       existing.status is RoundVerificationStatus.COMPLETED
@@ -383,8 +456,9 @@ class _Run:
     }
     self._documents: dict[str, Document | None] = {}
     self._corpus: list[Document] | None = None
+    self._searched: dict[str, int] = {}
     self.llm_calls = 0
-    self.diagnostics = RoundDiagnostics()
+    self.diagnostics = RoundDiagnostics(web_search=checker._search is not None)
 
   async def execute(
     self, interventions: Sequence[Intervention]
@@ -618,8 +692,62 @@ class _Run:
           source=await self._source(passage.chunk.document_id),
         )
       )
+    external, failed = await self._external(claim, len(passages))
     return _Pending(
-      claim, tuple(numbered), await self._cache_key(claim, passages)
+      claim,
+      tuple(numbered),
+      None if external else await self._cache_key(claim, passages),
+      external=external,
+      search_failed=failed,
+    )
+
+  async def _external(
+    self, claim: Claim, local_passages: int
+  ) -> tuple[tuple[NumberedSource, ...], bool]:
+    """The claim's external sources (none without a search service or
+    when the rule does not apply) and whether its search failed."""
+    search = self._c._search
+    if search is None or not needs_external_evidence(claim, local_passages):
+      return (), False
+    used = self._searched.get(claim.intervention_id, 0)
+    if used >= self._c._max_searches:
+      return (), False
+    self._searched[claim.intervention_id] = used + 1
+    self.diagnostics.web_searches += 1
+    try:
+      outcome = await search.search(
+        claim.text,
+        agent_id=FACT_CHECKER_AGENT_ID,
+        scope=f'claim:{claim.id}',
+        round_number=self._round,
+        intervention_id=claim.intervention_id,
+      )
+    except Exception as error:
+      # Never a fabricated result: local evidence only, failure noted.
+      code = (
+        getattr(error, 'code', None)
+        or getattr(error, 'reason', None)
+        or type(error).__name__
+      )
+      self.diagnostics.web_search_failures.append(str(code))
+      logger.warning(
+        'Debate %s: fact-check web search failed (%s); local evidence only',
+        self._debate_id,
+        code,
+        extra={
+          'event': 'search.skipped',
+          'debate_id': self._debate_id,
+          'agent_id': FACT_CHECKER_AGENT_ID,
+          'error': str(code),
+        },
+      )
+      return (), True
+    return (
+      tuple(
+        NumberedSource(marker=f'W{n}', source=source)
+        for n, source in enumerate(outcome.sources, start=1)
+      ),
+      False,
     )
 
   async def _document(self, document_id: str) -> Document | None:
@@ -736,9 +864,11 @@ class _Run:
   async def _early_verdict(self, item: _Pending) -> ClaimVerdict | None:
     """Deterministic or cached verdict, or `None` when a call is needed."""
     claim = item.claim
-    if not item.passages:
+    if not item.passages and not item.external:
       return _deterministic(
-        claim, VerificationStatus.INSUFFICIENT_EVIDENCE, _NO_EVIDENCE_TEXT
+        claim,
+        VerificationStatus.INSUFFICIENT_EVIDENCE,
+        _SEARCH_FAILED_TEXT if item.search_failed else _NO_EVIDENCE_TEXT,
       )
     if claim.target_party_id is not None and not any(
       p.passage.party_id == claim.target_party_id for p in item.passages
@@ -785,12 +915,13 @@ class _Run:
     """Verdicts of one batched call; identical claims share one entry."""
     if not pending:
       return []
-    groups: dict[tuple[str, str, str], list[_Pending]] = {}
+    groups: dict[tuple[str, str, str, str], list[_Pending]] = {}
     for item in pending:
       key = (
         normalize_claim_text(item.claim.text),
         item.claim.kind.value,
         item.claim.target_party_id or '',
+        ' '.join(e.source.source_id for e in item.external),
       )
       groups.setdefault(key, []).append(item)
     views: dict[str, list[_Pending]] = {}
@@ -803,6 +934,7 @@ class _Run:
           claim=members[0].claim,
           target_label=self._target_label(members[0].claim),
           passages=members[0].passages,
+          external=members[0].external,
         )
         for ref, members in views.items()
       ]
@@ -912,10 +1044,19 @@ def _from_verifier(
   item: _Pending, raw: VerifierVerdict, model: str
 ) -> ClaimVerdict:
   by_marker = {p.marker: p for p in item.passages}
+  by_web = {e.marker: e for e in item.external}
   evidence: list[EvidenceRef] = []
+  external: list[ExternalEvidenceRef] = []
   used: set[str] = set()
   for ref in raw.evidence:
     marker = ref.marker.strip().strip('[]')
+    found = by_web.get(marker)
+    if found is not None and marker not in used:
+      used.add(marker)
+      external.append(
+        ExternalEvidenceRef.of(marker, found.source, ref.relation)
+      )
+      continue
     numbered = by_marker.get(marker)
     if numbered is None or marker in used:
       continue  # unknown markers are dropped, never fabricated
@@ -944,6 +1085,7 @@ def _from_verifier(
     model=model,
     cache_key=item.cache_key,
     from_cache=False,
+    external=tuple(external),
   )
 
 
@@ -958,6 +1100,7 @@ def _settle(
   model: str | None,
   cache_key: str | None,
   from_cache: bool,
+  external: tuple[ExternalEvidenceRef, ...] = (),
 ) -> ClaimVerdict:
   """Apply the deterministic rules to a verifier (or cached) outcome.
 
@@ -974,15 +1117,24 @@ def _settle(
       else e.model_copy(update={'relation': EvidenceRelation.CONTEXT})
       for e in evidence
     )
-  relations = {e.relation for e in evidence}
-  conflicting = {
+  relations = {e.relation for e in evidence} | {e.relation for e in external}
+  decisive_relations = {
     EvidenceRelation.SUPPORTS,
     EvidenceRelation.CONTRADICTS,
-  } <= relations
+  }
+  conflicting = decisive_relations <= relations
+  # Local and external evidence pointing in opposite directions.
+  cross = (
+    conflicting
+    and bool({e.relation for e in evidence} & decisive_relations)
+    and bool({e.relation for e in external} & decisive_relations)
+    and not decisive_relations <= {e.relation for e in evidence}
+  )
   flags: list[VerdictFlag] = []
   temporal = conflicting and _temporal_conflict(evidence, sources)
   if status is VerificationStatus.NOT_VERIFIABLE:
     evidence = ()
+    external = ()
   elif temporal:
     flags.append(VerdictFlag.TEMPORAL_CONFLICT)
     status = VerificationStatus.INSUFFICIENT_EVIDENCE
@@ -993,7 +1145,7 @@ def _settle(
     VerificationStatus.CONTRADICTED,
   ):
     status = VerificationStatus.INSUFFICIENT_EVIDENCE
-    explanation = _CONFLICT_TEXT
+    explanation = _SOURCE_CONFLICT_TEXT if cross else _CONFLICT_TEXT
     uncertainty = Uncertainty.HIGH
   elif (
     status is VerificationStatus.SUPPORTED
@@ -1016,12 +1168,20 @@ def _settle(
       flags.append(VerdictFlag.MULTIPLE_VERSIONS)
     if flags and uncertainty is Uncertainty.LOW:
       uncertainty = Uncertainty.MEDIUM
+  elif external_decisive := _decisive(status, external):
+    # A search snippet alone is never sufficient proof by itself.
+    flags.append(VerdictFlag.EXTERNAL_ONLY)
+    if all(e.published_date is None for e in external_decisive):
+      flags.append(VerdictFlag.UNDATED_SOURCE)
+    if uncertainty is Uncertainty.LOW:
+      uncertainty = Uncertainty.MEDIUM
   return ClaimVerdict(
     claim_id=claim.id,
     status=status,
     explanation=explanation,
     uncertainty=uncertainty,
     evidence=evidence,
+    external_evidence=external,
     flags=tuple(flags),
     model=model,
     cache_key=cache_key,
@@ -1029,9 +1189,9 @@ def _settle(
   )
 
 
-def _decisive(
-  status: VerificationStatus, evidence: Sequence[EvidenceRef]
-) -> list[EvidenceRef]:
+def _decisive[R: (EvidenceRef, ExternalEvidenceRef)](
+  status: VerificationStatus, evidence: Sequence[R]
+) -> list[R]:
   """The evidence a `supported` / `contradicted` verdict rests on."""
   relation = {
     VerificationStatus.SUPPORTED: EvidenceRelation.SUPPORTS,

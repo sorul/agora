@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from agora.knowledge.models import Citation
+from agora.search.models import ExternalCitation
 from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
 
 NonNegativeInt = Annotated[int, Field(ge=0)]
@@ -302,6 +303,9 @@ class Intervention(BaseModel):
   `evidence_status` is `None` for moderator rows. `citations` holds only
   markers validated against the passages retrieved for that turn;
   `invalid_citation_markers` keeps the others verbatim (e.g. `'[F9]'`).
+  `external_citations` (web search debates only) holds the external
+  sources the turn validly cited (`[W1]`..), kept apart from the local
+  `citations`; an unknown `[Wn]` is an invalid marker like `[F9]`.
 
   Moderator rows (`kind` in `MODERATOR_KINDS`) are never a party's turn:
   `message_kind` (only for `moderator`) says what the moderator asks
@@ -321,6 +325,7 @@ class Intervention(BaseModel):
   content: str
   addressed_to: tuple[str, ...] = ()
   citations: tuple[Citation, ...] = ()
+  external_citations: tuple[ExternalCitation, ...] = ()
   evidence_status: EvidenceStatus | None = None
   invalid_citation_markers: tuple[str, ...] = ()
   truncated: bool = False
