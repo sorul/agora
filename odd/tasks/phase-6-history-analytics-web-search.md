@@ -225,7 +225,10 @@ parent context, so each unit goes to one bounded sequential writer
   (`claim`, `summary`, `excerpt` pass) → allowlist; startup recovery
   settles commands without a `moderator_command` event; probes in
   scratchpad `test_probe_t5.py`.
-- [ ] **T13** E2E scenarios, docs, `.env.example` additions, close and
+- [x] **T13** (e2e `293a323`, docs `5a5d31b`, env lines in
+  `phase-6-env-example-additions.md`; T12 verifier blocker — allowlist
+  dropped `not_verifiable`/`clarification` — fixed in `c833770` with
+  three timing-only test fixes) E2E scenarios, docs, `.env.example` additions, close and
   final report. S11, S12, S13. Route: delegated.
 
 ## Log
@@ -244,3 +247,13 @@ parent context, so each unit goes to one bounded sequential writer
   `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`.
 - **L4** Baseline on 6f42275: backend 1427 passed, 2 skipped (180 s);
   frontend 379 passed. RDD off (global), so no native review.
+- **L5** (2026-11-27) Close. 20 commits `d531205..c833770` on the
+  branch (194 files, +24038/−1508 incl. tests and docs). Final checks:
+  backend full suite 3× 1728 passed, 2 skipped (no hang); frontend 466
+  passed, typecheck, lint and build clean; ruff, ruff format, mypy
+  clean. Independent verifiers ran for T2, T2b, T5, T7, T8, T12; every
+  blocker was fixed and rechecked. No real LLM or search request was
+  made; the real search provider (Perplexity recommended) awaits the
+  user's authorization. `.env.example` not edited (user-owned; reading
+  it was denied): lines in `phase-6-env-example-additions.md`. Not
+  pushed or merged (user's decision).
