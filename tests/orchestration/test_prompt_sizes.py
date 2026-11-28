@@ -3,8 +3,9 @@
 A deterministic measurement (no paid call): the debate runs over the
 real local stack (hashing embedder, Qdrant local mode, SQLite under
 `tmp_path`) and every request the fake receives is measured by purpose.
-`BASELINE` holds the sizes measured before the Phase 5 T8 optimizations;
-the run must never exceed them, so prompts can only shrink.
+`BASELINE` holds the sizes measured before the Phase 5 T8 optimizations,
+raised once for the Phase 6.1 prompt rules; the run must never exceed
+them, so prompts can only shrink.
 """
 
 import hashlib
@@ -34,12 +35,17 @@ TOPIC = '¿Cómo mejorar el acceso a la vivienda?'
 
 # purpose -> (calls, total prompt chars, largest prompt chars), measured
 # on this fixture before the T8 prompt dedup (the T8 caches leave prompt
-# text unchanged).
+# text unchanged), then raised once by Phase 6.1 for its intended prompt
+# rules (T1 speaker «Cómo intervenir» and epistemic categories, T3
+# claim priorities, `<afirmaciones_previas>` and the proposal/outcome
+# rule). Previous values: claim_extraction (3, 8939, 3063), coordination
+# (1, 1885, 1885), fact_check (3, 10098, 3366), intervention (9, 55176,
+# 7679); summary is unchanged.
 BASELINE: dict[str, tuple[int, int, int]] = {
-  'claim_extraction': (3, 8939, 3063),
-  'coordination': (1, 1885, 1885),
-  'fact_check': (3, 10098, 3366),
-  'intervention': (9, 55176, 7679),
+  'claim_extraction': (3, 12058, 4086),
+  'coordination': (1, 1886, 1886),
+  'fact_check': (3, 11268, 3756),
+  'intervention': (9, 63443, 8632),
   'summary': (1, 3368, 3368),
 }
 
@@ -55,8 +61,9 @@ class StableResponder(SpanishDebateResponder):
 
 
 def grounded_llm() -> FakeLLM:
-  """The stable fake, but every extracted claim restates programme A,
-  so claims find evidence and reach the verification call."""
+  """The stable fake, but every extracted claim restates programme A as
+  party A's position, so claims find evidence and reach the verification
+  call."""
   debate = StableResponder()
 
   def respond(request: LLMRequest) -> str:
@@ -64,7 +71,10 @@ def grounded_llm() -> FakeLLM:
       return debate(request)
     data = json.loads(debate(request))
     for claim in data['claims']:
-      claim.update(kind='factual', text=PROGRAM_A, target_party_id=None)
+      # A position: a program never proves a factual claim (brief §8).
+      claim.update(
+        kind='party_position', text=PROGRAM_A, target_party_id=PARTY_A
+      )
     return json.dumps(data, ensure_ascii=False)
 
   return FakeLLM(responder=respond)

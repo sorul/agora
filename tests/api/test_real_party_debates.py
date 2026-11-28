@@ -8,12 +8,12 @@ from fastapi.testclient import TestClient
 
 from agora.api.app import create_app
 from agora.config import Settings
+from agora.llm.fake_responder import NO_OWN_DOCUMENTS
 from tests.api.helpers import create_debate, is_final_status, read_until
 
 PARTY_IDS = ['psoe', 'vox', 'democracia21']
 NAMES = {'psoe': 'PSOE', 'vox': 'Vox', 'democracia21': 'Democracia 21'}
 HANDLES = {'PSOE': 'psoe', 'VOX': 'vox', 'D21': 'democracia21'}
-NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
 MENTION = re.compile(r'(?<![\w@])@([A-Z][A-Z0-9]{1,9})(?!\w)')
 
 # `democracia21` has no document on purpose.

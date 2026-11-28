@@ -152,7 +152,7 @@ def test_query_combines_question_and_latest_intervention_bounded() -> None:
   )
   assert query == '¿Vivienda?\nreciente'
   long = build_retrieval_query('¿Vivienda?', [intervention('x' * 5000)])
-  assert len(long) == MAX_QUERY_CHARS
+  assert len(long) <= MAX_QUERY_CHARS
 
 
 class FakeLogs:

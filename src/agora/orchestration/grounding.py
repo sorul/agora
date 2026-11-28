@@ -1,13 +1,15 @@
 """Documentary grounding: evidence retrieval and citation validation.
 
-Before a documentary intervention the speak node retrieves local passages
-for a bounded query (the debate question plus the latest intervention)
-and numbers them `F1..Fn` in the order retrieval returns them. With the
-speaker's `party_id` a share of the passages is reserved for that
-party's own documents (`RetrievalService.search_for_party`): `F1..Fk`
-are the own-party block (by score), then the global block (by score,
-any party, duplicates removed). Without a party the search is global
-and the order is the plain rank order.
+Before a documentary intervention the speak node retrieves local
+passages for a bounded query (the debate question, the moderator's
+message the turn answers and the latest intervention without citation
+markers, tags or mentions, cut on a word boundary) and numbers them
+`F1..Fn` in the order retrieval returns them. With the speaker's
+`party_id` a share of the passages is reserved for that party's own
+documents (`RetrievalService.search_for_party`): `F1..Fk` are the
+own-party block (by score), then the global block (by score, any party,
+duplicates removed). Without a party the search is global and the order
+is the plain rank order.
 After streaming, `validate_citations` parses the `[Fn]` markers of the
 generated text (also grouped as `[F1, F3]` or chained as `[F1][F2]`) and
 keeps only those that match a passage retrieved for that same turn;
@@ -37,9 +39,12 @@ one search per intervention (its `scope`, also bounded by the service's
 per-intervention and per-debate limits), and the query is only the
 moderator's directed question that the turn answers, else the
 moderator's latest message to the speaker (or to every party) since its
-last turn, else the current topic (the initial question or the moderator's latest topic change),
-bounded to `MAX_WEB_QUERY_CHARS`: never conversation history nor local
-document text. Equivalent queries of the debate are answered by the
+last turn, else the current topic (the initial question or the
+moderator's latest topic change), reformulated neutrally: mentions,
+opinion-soliciting framing and loaded wording are dropped and official
+data, studies and evaluations are asked for (`build_web_query`, no LLM
+call), bounded to `MAX_WEB_QUERY_CHARS`: never conversation history nor
+local document text. Equivalent queries of the debate are answered by the
 service from its stored results (no new request), so several speakers
 on one topic share one search. The results are numbered `W1..Wn` for
 the turn; `validate_citations` then accepts only the `[Wn]` provided in
@@ -51,9 +56,11 @@ on with its local evidence only: no source is ever fabricated. Without
 the capability no search object exists and none of this runs.
 
 The count can say "enough" while the passages are only on the topic and
-do not answer the question; the speaker then says so ("no consta…",
-"nuestros documentos no abordan…"). `declares_missing_evidence` detects
-that declaration (Spanish patterns, no LLM call) while the turn streams;
+do not answer the question; the speaker then says so ("nuestro programa
+no lo detalla…", "no tenemos datos…"). `declares_missing_evidence`
+detects that declaration (Spanish patterns, no LLM call; only own-party
+or first-person admissions, never a rebuttal such as "el PP no
+aborda…") while the turn streams;
 a turn that made it without searching pauses its stream and searches
 once (`force`): with sources the stream stops and the turn is generated
 again with them, without sources the stream goes on (see
@@ -131,6 +138,67 @@ _MISSING_EVIDENCE = re.compile(
 )
 
 
+_CLAUSE_ENDS = '.;!?\n'
+# The clause speaks for the speaker or its party.
+_OWN_VOICE = re.compile(
+  r'\b(?:nosotros|nosotras|nuestro|nuestra|nuestros|nuestras|mi|mis)\b',
+  re.IGNORECASE,
+)
+# The clause is about another party: a mention, an article before an
+# acronym («el PP», «del PSOE»), «de <Nombre>», a possessive of another
+# party («su programa», «vuestra propuesta») or a third person pronoun.
+_OTHER_PARTY = re.compile(
+  r'@\w'
+  r'|\b(?i:el|la|los|las|del|de)\s+[A-ZÁÉÍÓÚÑ][\wÁÉÍÓÚÑáéíóúñ-]*'
+  r'|\b(?i:su|sus|vuestro|vuestra|vuestros|vuestras)\s+(?i:programa|'
+  r'programas|documentos?|propuestas?|plan|planes|modelo|medidas?)\b'
+  r'|\b(?i:ustedes|vosotros|ellos|ellas)\b'
+)
+# Retrieval query noise: citation and epistemic markers, bracketed tags
+# and `@` mentions.
+_QUERY_NOISE = re.compile(r'\[[^\]\n]{0,40}\]|(?<![\w@])@\w+')
+_SPACE_BEFORE_PUNCT = re.compile(r'\s+([,.;:!?])')
+_MENTION = re.compile(r'(?<![\w@])@\w+,?')
+WEB_QUERY_SUFFIX = ': datos oficiales, estudios y evaluaciones'
+# Opinion-soliciting framing at the start of a moderator message.
+_OPINION_FRAMING = re.compile(
+  r'^(?:'
+  r'(?:quiero|quisiera|queremos|me\s+gustar[ií]a|nos\s+gustar[ií]a)\s+'
+  r'(?:saber|conocer|escuchar|o[ií]r)\s+'
+  r'|(?:(?:cu[aá]l|qu[eé])\s+es\s+)'
+  r')?'
+  r'(?:(?:vuestra|vuestras|su|sus|tu|tus)\s+'
+  r'(?:opini[oó]n|opiniones|postura|posici[oó]n|valoraci[oó]n)\s+'
+  r'(?:sobre|acerca\s+de|respecto\s+(?:a|de)|ante|de|en)\s+'
+  r'|qu[eé]\s+(?:opin[aá]is|opinan|opinas|opina|pens[aá]is|piensan|'
+  r'piensas|piensa|(?:os|les|te|le)\s+parece)\s+'
+  r'(?:de|sobre|acerca\s+de|respecto\s+(?:a|de))?\s*'
+  r'|(?:est[aá]is|est[aá]n|est[aá]s|est[aá])\s+a\s+favor\s+o\s+en\s+'
+  r'contra\s+(?:de\s+)?'
+  r')',
+  re.IGNORECASE,
+)
+# Loaded wording that presumes a conclusion.
+_LOADED: tuple[tuple[re.Pattern[str], str], ...] = (
+  (
+    re.compile(
+      r'\s+(?:que|quienes?)\s+(?:avale|avalen|demuestre|demuestren|'
+      r'respalde|respalden|confirme|confirmen|justifique|justifiquen|'
+      r'refute|refuten|desmienta|desmientan)\b',
+      re.IGNORECASE,
+    ),
+    ' sobre',
+  ),
+  (
+    re.compile(
+      r'\b(?:serios?|serias?|rigurosos?|rigurosas?|fiables?)\b\s*',
+      re.IGNORECASE,
+    ),
+    '',
+  ),
+)
+
+
 class WebSearch(Protocol):
   """The part of `ExternalSearchService` the speak node uses."""
 
@@ -184,13 +252,37 @@ def build_retrieval_query(
   question: str,
   recent: Sequence[Intervention],
   *,
+  moderator: str | None = None,
   max_chars: int = MAX_QUERY_CHARS,
 ) -> str:
-  """The question plus the most recent intervention, at most `max_chars`."""
-  parts = [question.strip()]
+  """The question, the moderator's message the turn answers (when it
+  differs from the question) and the most recent intervention without
+  citation markers, tags or mentions; at most `max_chars`, cut on a
+  word boundary."""
+  parts = [_query_text(question)]
+  asked = _query_text(moderator or '')
+  if asked and asked != parts[0]:
+    parts.append(asked)
   if recent:
-    parts.append(recent[-1].content.strip())
-  return '\n'.join(p for p in parts if p)[:max_chars]
+    parts.append(_query_text(_QUERY_NOISE.sub(' ', recent[-1].content)))
+  return _cut_words('\n'.join(p for p in parts if p), max_chars)
+
+
+def _query_text(text: str) -> str:
+  """One line, single spaces, no space before punctuation."""
+  return _SPACE_BEFORE_PUNCT.sub(r'\1', ' '.join(text.split()))
+
+
+def _cut_words(text: str, limit: int) -> str:
+  """`text` cut to `limit` characters on a word boundary (a single word
+  longer than `limit` is cut hard)."""
+  if len(text) <= limit:
+    return text
+  cut = text[: limit + 1]
+  boundary = max(cut.rfind(' '), cut.rfind('\n'))
+  if boundary <= 0:
+    return text[:limit]
+  return cut[:boundary].rstrip()
 
 
 def number_passages(
@@ -241,7 +333,9 @@ def validate_citations(
     elif marker not in cited:
       cited.add(marker)
       if found is not None:
-        citations.append(_citation(found.passage))
+        citations.append(
+          _citation(found.passage).model_copy(update={'marker': marker})
+        )
       elif source is not None:
         web.append(ExternalCitation.of(marker, source.source))
   if not evidence and not by_web:
@@ -275,8 +369,25 @@ def needs_web_search(evidence: Sequence[EvidencePassage]) -> bool:
 
 
 def declares_missing_evidence(text: str) -> bool:
-  """Whether a turn says its documents do not cover the question."""
-  return _MISSING_EVIDENCE.search(text) is not None
+  """Whether a turn says its own documents do not cover the question.
+
+  Only first-person or own-party admissions count: a matching phrase
+  whose clause is about another party («el PP no aborda…», «su programa
+  no detalla…», «según el PSOE, no hay datos…») or names one with an
+  `@` mention after it is a rebuttal, not a gap, unless the clause also
+  speaks for the speaker («nosotros», «nuestro programa»…)."""
+  for match in _MISSING_EVIDENCE.finditer(text):
+    start = max(text.rfind(c, 0, match.start()) for c in _CLAUSE_ENDS) + 1
+    ends = [
+      i for i in (text.find(c, match.end()) for c in _CLAUSE_ENDS) if i >= 0
+    ]
+    prefix = text[start : match.start()]
+    suffix = text[match.end() : min(ends, default=len(text))]
+    if _OWN_VOICE.search(prefix):
+      return True
+    if not _OTHER_PARTY.search(prefix) and '@' not in suffix:
+      return True
+  return False
 
 
 def latest_moderator_prompt(
@@ -297,11 +408,28 @@ def latest_moderator_prompt(
 def build_web_query(
   topic: str, directed: str | None, moderator: str | None = None
 ) -> str:
-  """What the turn answers: the directed question, else the moderator's
-  latest message to the speaker, else the current topic; bounded, never
-  history nor document text."""
+  """A neutral, evidence-seeking query about what the turn answers: the
+  directed question, else the moderator's latest message to the
+  speaker, else the current topic. Mentions, opinion-soliciting framing
+  («vuestra opinión sobre», «qué pensáis de»…) and loaded wording
+  («serio», «que avale»…) are dropped and the subject is asked for
+  official data, studies and evaluations (deterministic, no LLM call);
+  bounded, never history nor document text."""
   text = (directed or '').strip() or (moderator or '').strip() or topic.strip()
-  return ' '.join(text.split())[:MAX_WEB_QUERY_CHARS]
+  subject = _neutral_subject(text) or _neutral_subject(topic) or text
+  room = MAX_WEB_QUERY_CHARS - len(WEB_QUERY_SUFFIX)
+  return _cut_words(' '.join(subject.split()), room) + WEB_QUERY_SUFFIX
+
+
+def _neutral_subject(text: str) -> str:
+  """`text` without mentions, opinion framing, loaded wording and
+  question or closing punctuation."""
+  plain = ' '.join(_MENTION.sub(' ', text).split())
+  plain = plain.strip(' ¿?¡!.,;:')
+  for pattern, replacement in _LOADED:
+    plain = pattern.sub(replacement, plain)
+  plain = _OPINION_FRAMING.sub('', plain, count=1)
+  return ' '.join(plain.split()).strip(' ¿?¡!.,;:')
 
 
 async def search_external(

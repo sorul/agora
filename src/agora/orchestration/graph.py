@@ -104,6 +104,8 @@ from uuid import uuid4
 from langgraph.graph import START, StateGraph
 
 from agora.billing.budget import BudgetExceededError, BudgetGuard
+from agora.billing.metered import call_end_reason
+from agora.billing.models import CallEndReason
 from agora.debate.challenges import Challenge, ChallengeStatus
 from agora.debate.models import (
   Debate,
@@ -218,9 +220,12 @@ from agora.orchestration.parallel_openings import (
   opening_batch,
 )
 from agora.orchestration.prompts import (
+  DISCUSSED_LIMIT,
   ChallengeNote,
   TurnContext,
   build_documentary_messages,
+  challenge_excerpt,
+  discussed_line,
 )
 from agora.orchestration.repetition import (
   RepetitionDetection,
@@ -981,11 +986,22 @@ async def _prepare_turn(
     repeated_sequence=await _repeated_sequence(
       ctx, transcript, speaker.party.id
     ),
+    restated=_restated(ctx, transcript, speaker.party.id),
+    discussed=(
+      () if digest is not None else _discussed(ctx, transcript, memory.recent)
+    ),
+  )
+  moderator_prompt = (
+    answering[1].content
+    if answering is not None
+    else latest_moderator_prompt(transcript, speaker.party.id)
   )
   feedback = await ctx.feedback_candidates(coordinator.round_number)
   evidence = await retrieve_evidence(
     ctx.retrieval,
-    build_retrieval_query(memory.topic, memory.query_context),
+    build_retrieval_query(
+      memory.topic, memory.query_context, moderator=moderator_prompt
+    ),
     debate_id=ctx.debate_id,
     round_number=coordinator.round_number,
     agent_id=speaker.party.id,
@@ -1123,6 +1139,8 @@ async def _stream_turn(
 
   events = ctx.llm.stream(turn.request)
   read_to_end = True
+  # Why the stream is closed early, for the call's cost record.
+  end_reason: CallEndReason | None = None
   try:
     async for event in events:
       if isinstance(event, StreamCompleted):
@@ -1141,16 +1159,19 @@ async def _stream_turn(
       await emit(limiter.feed(event.text))
       if limiter.done:
         read_to_end = False
+        end_reason = 'cancelled_word_limit'
         break
       if on_gap is not None and declares_missing_evidence(live.text):
         gap, on_gap = on_gap, None
         found = await gap()
         if found:
+          end_reason = 'cancelled_web_search_retry'
           return _StreamedTurn(
             content=live.text, truncated=False, requested=[], web_retry=found
           )
   finally:
-    await _close(events)
+    with call_end_reason(end_reason):
+      await _close(events)
   if not limiter.truncated:
     await emit(limiter.finish())
   return _StreamedTurn(
@@ -1386,6 +1407,21 @@ async def _detect_and_store(
         'debate_id': ctx.debate_id,
         'intervention_id': intervention.id,
         'exemption': check.exemption,
+      },
+    )
+  for found in check.restated:
+    detection.restated[intervention.id] = found
+    logger.info(
+      'Repetition check of %s: restates intervention %s of %s',
+      intervention.id,
+      found.compared_intervention_id,
+      found.counterpart_id,
+      extra={
+        'event': 'repetition.restated',
+        'debate_id': ctx.debate_id,
+        'intervention_id': intervention.id,
+        'counterpart_id': found.counterpart_id,
+        'compared_intervention_id': found.compared_intervention_id,
       },
     )
   if not check.flags:
@@ -1988,18 +2024,78 @@ def _challenge_notes(
   speaker_id: str,
   transcript: Sequence[Intervention],
 ) -> tuple[ChallengeNote, ...]:
-  """The pending challenges addressed to the speaker, for its prompt."""
-  sequences = {i.id: i.sequence for i in transcript}
-  return tuple(
-    ChallengeNote(
-      source=ctx.by_party[c.source_agent_id],
-      kind=c.kind,
-      sequence=sequences.get(c.source_intervention_id),
+  """The pending challenges addressed to the speaker, for its prompt,
+  each with the sentence of its turn that addressed the speaker."""
+  rows = {i.id: i for i in transcript}
+  acronym = ctx.by_party[speaker_id].party.acronym
+  notes: list[ChallengeNote] = []
+  for c in pending:
+    if (
+      c.is_reply_request
+      or c.target_agent_id != speaker_id
+      or c.source_agent_id not in ctx.by_party
+    ):
+      continue
+    source = rows.get(c.source_intervention_id)
+    notes.append(
+      ChallengeNote(
+        source=ctx.by_party[c.source_agent_id],
+        kind=c.kind,
+        sequence=None if source is None else source.sequence,
+        excerpt=(
+          None if source is None else challenge_excerpt(source.content, acronym)
+        ),
+      )
     )
-    for c in pending
-    if not c.is_reply_request
-    and c.target_agent_id == speaker_id
-    and c.source_agent_id in ctx.by_party
+  return tuple(notes)
+
+
+def _restated(
+  ctx: DebateContext, transcript: Sequence[Intervention], speaker_id: str
+) -> tuple[int, str, int] | None:
+  """`(own sequence, other acronym, other sequence)` when the speaker's
+  last turn restated another party's turn this run (see
+  `orchestration.repetition`), else `None`."""
+  if ctx.repetition is None:
+    return None
+  last = next(
+    (
+      i
+      for i in reversed(transcript)
+      if i.is_party_turn and i.speaker_id == speaker_id
+    ),
+    None,
+  )
+  found = None if last is None else ctx.repetition.restated.get(last.id)
+  if last is None or found is None or found.counterpart_id not in ctx.by_party:
+    return None
+  other = ctx.by_party[found.counterpart_id].party.acronym
+  return (last.sequence, other, found.compared_sequence)
+
+
+def _discussed(
+  ctx: DebateContext,
+  transcript: Sequence[Intervention],
+  recent: Sequence[Intervention],
+) -> tuple[str, ...]:
+  """One short line per party turn of the current topic older than the
+  turns the prompt shows in full (the latest `DISCUSSED_LIMIT`); used
+  only without a memory summary, which already covers them."""
+  changes = [i for i in transcript if i.kind is InterventionKind.TOPIC_CHANGE]
+  floor = changes[-1].sequence if changes else 0
+  shown = {i.id for i in recent}
+  oldest = min((i.sequence for i in recent), default=None)
+  older = [
+    i
+    for i in transcript
+    if i.is_party_turn
+    and i.sequence > floor
+    and i.id not in shown
+    and (oldest is None or i.sequence < oldest)
+    and i.speaker_id in ctx.by_party
+  ][-DISCUSSED_LIMIT:]
+  return tuple(
+    discussed_line(i, ctx.by_party[i.speaker_id].party.acronym) for i in older
   )
 
 

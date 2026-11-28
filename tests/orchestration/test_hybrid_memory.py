@@ -56,7 +56,7 @@ async def test_older_turns_are_summarized_incrementally(env: Env) -> None:
 
   turns = await SqliteDebateRepository(env.conn).list_interventions('d1')
   ids = [t.id for t in turns]
-  assert len(ids) == 11
+  assert len(ids) == 12
   first, second = of_purpose(llm, 'summary')
   assert batch_ids(first) == ids[:4]
   assert batch_ids(second) == ids[4:8]
