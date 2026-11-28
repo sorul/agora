@@ -390,3 +390,55 @@ async def test_missing_evidence_never_searches_without_web_search(
   assert constructed == []
   assert web.provider_spy.calls == []
   assert interventions[0].content == MISSING
+
+
+TAIL = ' '.join(['Seguimos argumentando sobre la sanidad pública.'] * 20)
+
+
+def _tokens_before_cancel(env: WebEnv, intervention_id: str) -> str:
+  text = ''
+  for event in env.bus.events:
+    if event.intervention_id != intervention_id:
+      continue
+    if event.type == 'intervention.cancelled':
+      return text
+    if event.type == 'intervention.token':
+      text += event.payload['text']
+  raise AssertionError('the turn was never cancelled')
+
+
+async def test_the_first_generation_stops_once_the_gap_is_declared(
+  web: WebEnv,
+) -> None:
+  await _create(web, HOUSING, parallel_openings=False)
+  llm = fake_llm(f'{MISSING} {TAIL}', RETRIED)
+
+  interventions = await web.run(llm, web.provider)
+
+  first = interventions[0]
+  assert first.content == RETRIED
+  shown = _tokens_before_cancel(web, first.id)
+  # Cut right after the declaration: the rest was never streamed.
+  assert 'No consta' in shown
+  assert 'Seguimos argumentando' not in shown
+
+
+async def test_without_web_results_the_same_stream_goes_on(
+  tmp_path: Path,
+) -> None:
+  spy = FakeSearchProvider(default_results=[])
+  async for env in _env(tmp_path, spy):
+    await _create(env, HOUSING, parallel_openings=False)
+    llm = fake_llm(f'{MISSING} {TAIL}')
+
+    interventions = await env.run(llm, env.provider)
+
+    first = interventions[0]
+    # Nothing found: the paused stream is read to its end, no new call.
+    assert first.content.startswith(MISSING)
+    assert 'Seguimos argumentando' in first.content
+    assert [c.query for c in spy.calls] == [HOUSING]
+    turns = [
+      r for r in llm.requests if r.metadata.get('intervention_id') == first.id
+    ]
+    assert len(turns) == 1

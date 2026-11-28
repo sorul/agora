@@ -52,9 +52,11 @@ the capability no search object exists and none of this runs.
 The count can say "enough" while the passages are only on the topic and
 do not answer the question; the speaker then says so ("no consta…",
 "nuestros documentos no abordan…"). `declares_missing_evidence` detects
-that declaration (Spanish patterns, no LLM call); a turn that made it
-without searching searches once (`force`) and, when the web returns
-sources, is generated again with them (see `orchestration.graph`).
+that declaration (Spanish patterns, no LLM call) while the turn streams;
+a turn that made it without searching pauses its stream and searches
+once (`force`): with sources the stream stops and the turn is generated
+again with them, without sources the stream goes on (see
+`orchestration.graph`).
 
 Each passage carries its document's temporal metadata (`SourceContext`),
 joined from SQLite by `document_id` with one `list_documents` query per

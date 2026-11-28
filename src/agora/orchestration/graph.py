@@ -95,7 +95,7 @@ import contextlib
 import dataclasses
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Literal
@@ -779,8 +779,9 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         pending=pending,
         addressed_by=addressed_by,
       )
-    streamed = await _stream_turn(ctx, turn)
-    turn, streamed = await _retry_with_web(ctx, turn, streamed)
+    streamed = await _stream_turn(ctx, turn, _gap_search(ctx, turn))
+    if streamed.web_retry:
+      turn, streamed = await _retry_with_web(ctx, turn, streamed.web_retry)
     updated, stored = await _persist_turn(ctx, coordinator, turn, streamed)
     updated = await _check_repetition(ctx, updated, turn, stored)
     ctx.auto_pause_due = True
@@ -915,6 +916,9 @@ class _StreamedTurn:
   content: str
   truncated: bool
   requested: list[CorrectionMarker]
+  # The stream was stopped early to regenerate the turn with these web
+  # sources (the speaker declared a gap in its documents).
+  web_retry: tuple[ExternalPassage, ...] = ()
 
 
 async def _prepare_turn(
@@ -1079,10 +1083,17 @@ async def _prepare_turn(
 
 
 async def _stream_turn(
-  ctx: DebateContext, turn: _PreparedTurn
+  ctx: DebateContext,
+  turn: _PreparedTurn,
+  on_gap: Callable[[], Awaitable[tuple[ExternalPassage, ...]]] | None = None,
 ) -> _StreamedTurn:
   """Announce the turn and stream it under the word limit; every event
-  carries the turn's own intervention id."""
+  carries the turn's own intervention id.
+
+  `on_gap` (web search debates) is awaited once, with the stream paused,
+  as soon as the streamed text declares missing local evidence: when it
+  returns sources the stream stops there (`web_retry`); otherwise the
+  same stream is read on to its end."""
   config = ctx.debate.config
   live = turn.live
   await ctx.sink.publish(
@@ -1128,6 +1139,13 @@ async def _stream_turn(
       if limiter.done:
         read_to_end = False
         break
+      if on_gap is not None and declares_missing_evidence(live.text):
+        gap, on_gap = on_gap, None
+        found = await gap()
+        if found:
+          return _StreamedTurn(
+            content=live.text, truncated=False, requested=[], web_retry=found
+          )
   finally:
     await _close(events)
   if not limiter.truncated:
@@ -1141,34 +1159,44 @@ async def _stream_turn(
   )
 
 
-async def _retry_with_web(
-  ctx: DebateContext, turn: _PreparedTurn, streamed: _StreamedTurn
-) -> tuple[_PreparedTurn, _StreamedTurn]:
-  """A web search debate turn that did not search, but whose speaker
-  declared its documents do not cover the question, searches once and,
-  when the web returns sources, is generated again with them: the first
-  text is discarded (`intervention.cancelled`, `web_search_retry`) and
-  the same intervention streams anew. Without sources (none found, a
-  failure, a limit or the budget) the first text is kept."""
-  if (
-    turn.messages_with is None
-    or turn.external
-    or not declares_missing_evidence(streamed.content)
-  ):
-    return turn, streamed
+def _gap_search(
+  ctx: DebateContext, turn: _PreparedTurn
+) -> Callable[[], Awaitable[tuple[ExternalPassage, ...]]] | None:
+  """The search a web search debate turn runs when its speaker declares
+  its documents do not cover the question; `None` when the turn has no
+  web search or already searched."""
+  if turn.messages_with is None or turn.external:
+    return None
   live = turn.live
-  external = await search_external(
-    ctx.search,
-    turn.evidence,
-    turn.web_query,
-    debate_id=ctx.debate_id,
-    agent_id=live.party_id,
-    round_number=live.round_number,
-    intervention_id=live.intervention_id,
-    force=True,
-  )
-  if not external:
-    return turn, streamed
+
+  async def search() -> tuple[ExternalPassage, ...]:
+    return (
+      await search_external(
+        ctx.search,
+        turn.evidence,
+        turn.web_query,
+        debate_id=ctx.debate_id,
+        agent_id=live.party_id,
+        round_number=live.round_number,
+        intervention_id=live.intervention_id,
+        force=True,
+      )
+      or ()
+    )
+
+  return search
+
+
+async def _retry_with_web(
+  ctx: DebateContext,
+  turn: _PreparedTurn,
+  external: tuple[ExternalPassage, ...],
+) -> tuple[_PreparedTurn, _StreamedTurn]:
+  """Discard the stopped first text (`intervention.cancelled`,
+  `web_search_retry`) and stream the same intervention anew with the
+  web sources found for its declared gap."""
+  live = turn.live
+  assert turn.messages_with is not None
   logger.info(
     'Debate %s: %s declared missing evidence; retrying %s with %d web sources',
     ctx.debate_id,
