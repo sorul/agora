@@ -115,7 +115,7 @@ def test_search_provider_accepts_only_known_values(
   monkeypatch.setenv('AGORA_SEARCH_PROVIDER', 'fake')
   assert Settings(_env_file=None).search_provider == 'fake'
   with pytest.raises(ValueError):
-    Settings(_env_file=None, search_provider='perplexity')  # type: ignore[arg-type]
+    Settings(_env_file=None, search_provider='tavily')  # type: ignore[arg-type]
 
 
 def test_search_limits_have_safe_bounds() -> None:

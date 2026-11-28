@@ -251,13 +251,17 @@ Disabled by default, behind two switches:
 1. **Server**: `AGORA_SEARCH_PROVIDER` in `.env`. `none` (default)
    builds no search adapter, so no debate can reach the web. `fake`
    returns canned results for tests and demos (no network, fake price).
-   No real provider is implemented yet; the Perplexity Search API is the
-   recommended one, pending authorization.
+   `perplexity` uses the [Perplexity Search API](https://docs.perplexity.ai/guides/search-quickstart)
+   (real, paid: USD 0.005 per successful request, reserved on the debate
+   budget) and needs `AGORA_SEARCH_API_KEY` in `.env`; startup fails
+   without it.
 2. **Debate**: «Búsqueda web externa (opcional)», accepted only when
    the server has a provider.
 
 When enabled, a spokesperson searches only when the local documents
-give too little evidence, and the fact-checker only for factual claims
+give too little evidence, or when it says they do not cover the question
+(«no consta…»): then the turn is written again with the web results.
+The fact-checker searches only for factual claims
 without local evidence or with figures or legal references. External
 content is treated as untrusted data: sanitized, never followed as
 instructions, cited as `[Wn]` apart from local citations, and never

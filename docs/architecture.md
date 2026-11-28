@@ -1526,14 +1526,24 @@ a separate capability with its own service and adapters (see
 
 `agora.search` (Phase 6). Two switches, both off by default (D5):
 
-- Global capability: `AGORA_SEARCH_PROVIDER` (`none` | `fake`). `none`
+- Global capability: `AGORA_SEARCH_PROVIDER` (`none` | `fake` |
+  `perplexity`). `none`
   builds only `DisabledSearchProvider`, which refuses every request at
   the adapter (`ExternalSourceDisabledError`); there is no code path to
   the web. `fake` is the deterministic `FakeSearchProvider` (canned
-  results, fixed fake price) for tests and local demos. Real providers
-  need explicit authorization; the evaluation recommends the Perplexity
-  Search API. A provider key (`AGORA_SEARCH_API_KEY`, `SecretStr`) is
-  `.env`-only, never logged, never in the settings registry or the API.
+  results, fixed fake price) for tests and local demos. `perplexity` is
+  `PerplexitySearchProvider` (`search/perplexity.py`, authorized by the
+  user on 2026-11-28): `POST https://api.perplexity.ai/search` with a
+  Bearer key, sending only the bounded query, `max_results` (≤20),
+  `country` and `search_language_filter`; results map `title`, `url`,
+  `snippet`, `date` and `last_updated` (absent or unreadable dates stay
+  unknown) and the publisher comes from the URL host. Fixed price USD
+  0.005 per request; failed answers are not billed, interrupted requests
+  are. 429, 5xx and connection failures are retryable; error messages
+  never carry the provider's text or the key. A provider key
+  (`AGORA_SEARCH_API_KEY`, `SecretStr`) is `.env`-only, required by
+  `perplexity` (startup refuses it missing), never logged, never in the
+  settings registry or the API.
 - Per debate: `DebateConfig.web_search_enabled`. Creating (or
   duplicating) a debate with it `true` while the capability is `none`
   is `422` («La búsqueda web no está disponible…»).
@@ -1589,7 +1599,7 @@ golden_local.py`).
 
 | Actor | When it searches | Query | Bound |
 |-------|------------------|-------|-------|
-| Spokesperson | After local retrieval, only when the turn has fewer than `WEB_SEARCH_MIN_LOCAL_PASSAGES` (2) local passages above the retrieval minimum score (a failed retrieval counts as none) | The moderator's directed question the turn answers, else the current topic (initial question or latest topic change), ≤ 300 chars; never history nor document text | One search per intervention (scope = intervention id), plus the service limits; equivalent queries of the debate are served from storage, so speakers on one topic share one request |
+| Spokesperson | After local retrieval, only when the turn has fewer than `WEB_SEARCH_MIN_LOCAL_PASSAGES` (2) local passages above the retrieval minimum score (a failed retrieval counts as none), or when a turn that did not search declares its documents do not cover the question (`declares_missing_evidence`: «no consta», «no abordan», «no aportan estudios», «carecemos de datos», «no hemos encontrado evidencia», «sin datos»…; no LLM call). The declaration is checked while the turn streams: the stream pauses at it and the turn searches once; if the web returns sources the stream stops there (the rest is never generated), the partial text is discarded (`intervention.cancelled`, `web_search_retry`) and the turn is generated again with them (one extra LLM call, of which the first one's output was cut short); without sources the same stream goes on to its end (no extra call) | The moderator's directed question the turn answers, else the moderator's latest message sent to the speaker or to every party after the speaker's last turn (`latest_moderator_prompt`), else the current topic (initial question or latest topic change), ≤ 300 chars; never history nor document text | One search per intervention (scope = intervention id), plus the service limits; equivalent queries of the debate are served from storage, so speakers on one topic share one request |
 | Fact-checker | Only `factual` claims (party positions need the party's own local documents; predictions, opinions and rhetoric are `not_verifiable`) whose local evidence is empty or whose text has a number, `%` or year, or names a law or regulation (`needs_external_evidence`) | The claim's own text | `AGORA_SEARCH_MAX_PER_INTERVENTION` claims per intervention, one search per claim (scope `claim:<id>`), plus the per-debate limit |
 
 Citation format: local passages keep `[F1]`.. (speakers) and `[E1]`..
@@ -2114,7 +2124,7 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/debates/{id}/diagnostics/export` | Download (`<title slug>-diagnostics.json`) of the debate's diagnostics, any status (see [Diagnostic export](#diagnostic-export)); `404` unknown |
 | `GET` | `/api/analytics` | Global analytics over every debate (see [Usage and cost analytics](#usage-and-cost-analytics)) |
 | `GET` | `/api/debates/{id}/analytics` | One debate's analytics; `404` unknown |
-| `GET` | `/api/debates/{id}/external-sources` | The debate's stored external sources (`source_id`, url, title, publisher, `published_date` or `null`, `retrieved_at`, excerpt, `source_kind`) with `promoted` and the local `document_id`; `404` unknown debate |
+| `GET` | `/api/debates/{id}/external-sources` | The debate's stored external sources (`source_id`, url, title, publisher, `published_date` or `null`, `retrieved_at`, excerpt, `source_kind`) with `promoted`, the local `document_id`, `retrieved_by` (agents whose searches returned it: party ids or `fact_checker`, each once in search order) and `cited_by` (parties citing it in an intervention); `404` unknown debate. The UI folds them in «Fuentes externas del debate (N)», grouped by party (debate order), then «Verificador independiente», then «Sin atribuir» |
 | `POST` | `/api/debates/{id}/external-sources/{source_id}/promote` | `{confirm: true, party_id?}` -> `201` local document (see [Promoting an external source](#promoting-an-external-source)); `400` without `confirm: true`; `404` unknown debate or source; `409` already promoted (`detail.type` `already_promoted`, `document_id`) or same content as another document (`duplicate`); `422` unknown or inactive party; `200` persisted ingestion failure; `503` knowledge unavailable |
 | `GET` | `/api/settings` | `{application, debate_defaults}`: every whitelisted setting (see [Application settings](#application-settings)) |
 | `PATCH` | `/api/settings` | `{key: value, ...}`, all or none -> `200` like `GET`; `422` (`loc ['body', key]`, Spanish `msg`) for an unknown or non-whitelisted key (`unknown_setting`), an environment-locked key (`locked_by_env`) or an invalid value |
@@ -2673,8 +2683,8 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
 | `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
 | `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` (rounded up) and of the character budget reserved for the speaker's party in documentary turns (0–1; `0` disables). |
-| `AGORA_SEARCH_PROVIDER` | `none` | Web search capability: `none` (no adapter, no path to the web) or `fake` (deterministic fake provider). Replaces the obsolete `AGORA_WEB_SEARCH_ENABLED`, now ignored. |
-| `AGORA_SEARCH_API_KEY` | unset | Reserved for a real provider; `.env`-only secret, never logged nor exposed. |
+| `AGORA_SEARCH_PROVIDER` | `none` | Web search capability: `none` (no adapter, no path to the web), `fake` (deterministic fake provider) or `perplexity` (Perplexity Search API, real paid requests). Replaces the obsolete `AGORA_WEB_SEARCH_ENABLED`, now ignored. |
+| `AGORA_SEARCH_API_KEY` | unset | Perplexity API key, required when `AGORA_SEARCH_PROVIDER=perplexity`; `.env`-only secret, never logged nor exposed. |
 | `AGORA_SEARCH_MAX_PER_DEBATE` / `_MAX_PER_INTERVENTION` | `10` / `2` | Launched searches per debate (0–200) and per intervention or claim (0–20). |
 | `AGORA_SEARCH_MAX_RESULTS` | `5` | Sources kept per search (1–20). |
 | `AGORA_SEARCH_MAX_EXCERPT_CHARS` / `_MAX_QUERY_CHARS` | `800` / `200` | Excerpt (100–4000) and query (20–500) size limits. |
@@ -2964,7 +2974,7 @@ interventions read 'Intervención recortada al límite de palabras'.
 
 | Limitation | Impact |
 |------------|--------|
-| No real search provider | Only `none` and `fake` exist. The evaluation recommends the Perplexity Search API (runner-up Tavily, `odd/tasks/phase-6-search-providers.md`); a real adapter needs explicit authorization, an account and `.env` credentials, and has never been validated against a live provider. |
+| Real search provider unvalidated | The Perplexity adapter is covered only by mocked HTTP tests; it has not been run against the live API in this repository. Its result quality for Spanish sources is unmeasured. |
 | URL checks are lexical | No code fetches URLs today; any future fetch must resolve the host and re-check every address before connecting (DNS rebinding, redirects). |
 | Summary quality unmeasured | Memory summaries and coordinator choices are only exercised with FakeLLM; their quality with a real model needs authorized real-model runs. FakeLLM text varies only with concurrent call order, so tests assert structure. |
 | Failed vs cancelled calls | The ledger stores both as `incomplete`; analytics report them together (`failed_vs_cancelled_split` unavailable). |
@@ -2995,7 +3005,6 @@ them. The Phase 6 web search lines, and the obsolete
 |------|-------|
 | OCR for scanned PDFs | Later |
 | Semantic checking of the visible correction wording | Later |
-| A real web search provider (Perplexity Search API recommended; needs authorization) | Later |
 
 ## Reference repositories
 

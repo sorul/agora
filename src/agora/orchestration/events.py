@@ -46,8 +46,10 @@ Event types and payload fields:
   `addressed_to`, `refers_to_intervention_id`) or `topic_change`
   (`content` is the new topic).
 - `intervention.cancelled`: `reason` (`moderator_stop`,
-  `server_shutdown`, `moderator_pause`, or `moderator_message` when a
-  moderator message cut the turn); the partial text is discarded.
+  `server_shutdown`, `moderator_pause`, `moderator_message` when a
+  moderator message cut the turn, or `web_search_retry` when the turn
+  is generated again with web sources: a new `intervention.started` with
+  the same id follows); the partial text is discarded.
 - `cost.updated`: `total_eur`, `by_agent`, `remaining_eur`,
   `committed_eur` (the ledger total, or the live guard's spent plus
   reserved when higher: what `set_budget` must not go below),

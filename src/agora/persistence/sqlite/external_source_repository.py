@@ -137,6 +137,23 @@ class SqliteExternalSourceRepository:
     )
     return [_search(row) for row in rows]
 
+  async def cited_by(self, debate_id: str) -> dict[str, list[str]]:
+    """The speakers citing each source of the debate in an intervention,
+    each listed once, in intervention order."""
+    rows = await self._rows(
+      'SELECT c.source_id, i.speaker_id'
+      ' FROM intervention_external_citations c'
+      ' JOIN interventions i ON i.id = c.intervention_id'
+      ' WHERE c.debate_id = ? ORDER BY i.sequence, c.position',
+      (debate_id,),
+    )
+    citing: dict[str, list[str]] = {}
+    for source_id, speaker_id in rows:
+      speakers = citing.setdefault(source_id, [])
+      if speaker_id not in speakers:
+        speakers.append(speaker_id)
+    return citing
+
   async def completed_search(
     self, debate_id: str, query_hash: str
   ) -> SearchRecord | None:
