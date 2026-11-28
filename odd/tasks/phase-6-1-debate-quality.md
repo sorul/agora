@@ -66,15 +66,15 @@ local, stopped).
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
 | T0 | all | inline | done (investigation, see L2) | — |
-| T1 | S1 S2 S7 S11 (speaker side) + speaker web query (S5) | delegated writer (parallel) | written; 13 run tests outside surface to update | |
-| T2 | S3 S4 | delegated writer (parallel) | written | |
-| T3 | S5 (search/*) S6 S11 (verifier side) | delegated writer (parallel) | written; 7 cross-unit test failures pending seam check | |
-| T4 | S8 S9 S10 | delegated writer (parallel) | written; seams pending | |
+| T1 | S1 S2 S7 S11 (speaker side) + speaker web query (S5) | delegated writer (parallel) | done | c13068b |
+| T2 | S3 S4 | delegated writer (parallel) | done | cce1bd8 |
+| T3 | S5 (search/*) S6 S11 (verifier side) | delegated writer (parallel) | done | 9464de6 |
+| T4 | S8 S9 S10 | delegated writer (parallel) | done | 4cab065 |
 
 Seams the parent closes after the writers: populate `Citation.marker`
 (`F{n}`) in `grounding.py`; pass the gap-retry end reason from
 `graph.py` to the metered client; `party_domains` in `runner.py:1418`.
-| T5 | S11 S12 S13 | inline (seam check, eval, report) | pending | |
+| T5 | S11 S12 S13 | inline (seam check, eval, report) + delegated integration fixer | done | 1ad8995, bd91aec, report |
 
 Route evidence: Writer trigger (a) — four independent units with
 disjoint edit surfaces, each several files and 100+ lines, launched
@@ -180,3 +180,14 @@ together; parent owns git, one seam check (full suite) at the end.
   real debate baseline = 16 analyst phrases, 6 headings, 4 bullets,
   9,042 input tokens per published turn; manual acceptance in
   `docs/phase-6-1-evaluation.md`.
+- **L8** (2026-11-28) Integration fixer: 43 → 0 failures (fake drift and
+  intended shifts; no assertion weakened; fake responder seeded by call
+  count + speaker). Commits cce1bd8, 9464de6, 4cab065, c13068b, 1ad8995.
+  Independent verifier (risk items 1, 3, 4): S1-S3, S5, S7-S10, S12 met;
+  blockers B1 dedup merged opposite claims, B2 text fallback rewrote
+  genuine «Ñandú»/Catalan «Ò»; non-blocking pause-note race. One
+  correction batch bd91aec fixed all three; recheck: D21 1254 → 0 kept,
+  full suite 1968 passed / 2 skipped, ruff/mypy clean; frontend 478
+  passed, build clean. RDD off globally (no native review). Final report
+  `docs/phase-6-1-report.md`. Next: user decisions (push/PR/merge,
+  `.env.example` lines, reprocess --apply, real-provider acceptance run).
