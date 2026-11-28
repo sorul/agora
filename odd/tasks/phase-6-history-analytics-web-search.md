@@ -257,3 +257,12 @@ parent context, so each unit goes to one bounded sequential writer
   user's authorization. `.env.example` not edited (user-owned; reading
   it was denied): lines in `phase-6-env-example-additions.md`. Not
   pushed or merged (user's decision).
+- **L6** (2026-11-28) User reported «Terminar ronda» "did nothing": the
+  round was closed and verified as designed, but the UI showed no
+  verification in progress and accepted a second click as a no-op. User:
+  "Deberia mantenerse pulsado el boton de terminar ronda y comenzar
+  rapidamente en la UI el bloque de verificacion independiente." Fixed in
+  `91f0621` (pending verification block on `round.completed`, button
+  held pressed while verifying); frontend 472 passed. Branch closed and
+  merged into `main` on the user's request ("cierra la rama con un
+  commit y mergea con main").
