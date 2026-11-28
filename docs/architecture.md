@@ -1526,14 +1526,24 @@ a separate capability with its own service and adapters (see
 
 `agora.search` (Phase 6). Two switches, both off by default (D5):
 
-- Global capability: `AGORA_SEARCH_PROVIDER` (`none` | `fake`). `none`
+- Global capability: `AGORA_SEARCH_PROVIDER` (`none` | `fake` |
+  `perplexity`). `none`
   builds only `DisabledSearchProvider`, which refuses every request at
   the adapter (`ExternalSourceDisabledError`); there is no code path to
   the web. `fake` is the deterministic `FakeSearchProvider` (canned
-  results, fixed fake price) for tests and local demos. Real providers
-  need explicit authorization; the evaluation recommends the Perplexity
-  Search API. A provider key (`AGORA_SEARCH_API_KEY`, `SecretStr`) is
-  `.env`-only, never logged, never in the settings registry or the API.
+  results, fixed fake price) for tests and local demos. `perplexity` is
+  `PerplexitySearchProvider` (`search/perplexity.py`, authorized by the
+  user on 2026-11-28): `POST https://api.perplexity.ai/search` with a
+  Bearer key, sending only the bounded query, `max_results` (≤20),
+  `country` and `search_language_filter`; results map `title`, `url`,
+  `snippet`, `date` and `last_updated` (absent or unreadable dates stay
+  unknown) and the publisher comes from the URL host. Fixed price USD
+  0.005 per request; failed answers are not billed, interrupted requests
+  are. 429, 5xx and connection failures are retryable; error messages
+  never carry the provider's text or the key. A provider key
+  (`AGORA_SEARCH_API_KEY`, `SecretStr`) is `.env`-only, required by
+  `perplexity` (startup refuses it missing), never logged, never in the
+  settings registry or the API.
 - Per debate: `DebateConfig.web_search_enabled`. Creating (or
   duplicating) a debate with it `true` while the capability is `none`
   is `422` («La búsqueda web no está disponible…»).
@@ -2673,8 +2683,8 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
 | `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
 | `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` (rounded up) and of the character budget reserved for the speaker's party in documentary turns (0–1; `0` disables). |
-| `AGORA_SEARCH_PROVIDER` | `none` | Web search capability: `none` (no adapter, no path to the web) or `fake` (deterministic fake provider). Replaces the obsolete `AGORA_WEB_SEARCH_ENABLED`, now ignored. |
-| `AGORA_SEARCH_API_KEY` | unset | Reserved for a real provider; `.env`-only secret, never logged nor exposed. |
+| `AGORA_SEARCH_PROVIDER` | `none` | Web search capability: `none` (no adapter, no path to the web), `fake` (deterministic fake provider) or `perplexity` (Perplexity Search API, real paid requests). Replaces the obsolete `AGORA_WEB_SEARCH_ENABLED`, now ignored. |
+| `AGORA_SEARCH_API_KEY` | unset | Perplexity API key, required when `AGORA_SEARCH_PROVIDER=perplexity`; `.env`-only secret, never logged nor exposed. |
 | `AGORA_SEARCH_MAX_PER_DEBATE` / `_MAX_PER_INTERVENTION` | `10` / `2` | Launched searches per debate (0–200) and per intervention or claim (0–20). |
 | `AGORA_SEARCH_MAX_RESULTS` | `5` | Sources kept per search (1–20). |
 | `AGORA_SEARCH_MAX_EXCERPT_CHARS` / `_MAX_QUERY_CHARS` | `800` / `200` | Excerpt (100–4000) and query (20–500) size limits. |
@@ -2964,7 +2974,7 @@ interventions read 'Intervención recortada al límite de palabras'.
 
 | Limitation | Impact |
 |------------|--------|
-| No real search provider | Only `none` and `fake` exist. The evaluation recommends the Perplexity Search API (runner-up Tavily, `odd/tasks/phase-6-search-providers.md`); a real adapter needs explicit authorization, an account and `.env` credentials, and has never been validated against a live provider. |
+| Real search provider unvalidated | The Perplexity adapter is covered only by mocked HTTP tests; it has not been run against the live API in this repository. Its result quality for Spanish sources is unmeasured. |
 | URL checks are lexical | No code fetches URLs today; any future fetch must resolve the host and re-check every address before connecting (DNS rebinding, redirects). |
 | Summary quality unmeasured | Memory summaries and coordinator choices are only exercised with FakeLLM; their quality with a real model needs authorized real-model runs. FakeLLM text varies only with concurrent call order, so tests assert structure. |
 | Failed vs cancelled calls | The ledger stores both as `incomplete`; analytics report them together (`failed_vs_cancelled_split` unavailable). |
@@ -2995,7 +3005,6 @@ them. The Phase 6 web search lines, and the obsolete
 |------|-------|
 | OCR for scanned PDFs | Later |
 | Semantic checking of the visible correction wording | Later |
-| A real web search provider (Perplexity Search API recommended; needs authorization) | Later |
 
 ## Reference repositories
 

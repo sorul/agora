@@ -27,11 +27,12 @@ the user pasted and against `Settings` (`src/agora/config.py`).
 # --- Optional web search (Phase 6) -----------------------------------
 # Search provider. `none` (default) builds no search adapter at all, so
 # no debate can reach the web. `fake` returns canned results for tests
-# and local demos (no network, fake price). Real providers are not
-# implemented yet (Perplexity Search API recommended, pending approval).
-# Accepted: none | fake
+# and local demos (no network, fake price). 'perplexity' uses the
+# Perplexity Search API (real, paid: USD 0.005 per request, reserved on
+# the debate budget) and requires AGORA_SEARCH_API_KEY.
+# Accepted: none | fake | perplexity
 AGORA_SEARCH_PROVIDER=none
-# API key of a future real provider. Never logged nor shown in the UI.
+# Perplexity API key. Never logged nor shown in the UI.
 # AGORA_SEARCH_API_KEY=
 # Searches allowed per debate (0-200) and per intervention or claim (0-20).
 AGORA_SEARCH_MAX_PER_DEBATE=10

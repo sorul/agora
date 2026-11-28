@@ -88,7 +88,17 @@ Sleep = Callable[[float], Awaitable[None]]
 
 def build_search_provider(settings: Settings) -> SearchProvider:
   """The configured adapter: `none` builds only the disabled adapter
-  (no code path to the web); `fake` the deterministic fake provider."""
+  (no code path to the web); `fake` the deterministic fake provider;
+  `perplexity` the Perplexity Search API (its key is required by the
+  settings)."""
+  if settings.search_provider == 'perplexity':
+    from agora.search.perplexity import PerplexitySearchProvider
+
+    assert settings.search_api_key is not None
+    return PerplexitySearchProvider(
+      api_key=settings.search_api_key,
+      timeout_seconds=settings.search_timeout_seconds,
+    )
   if settings.search_provider == 'fake':
     return FakeSearchProvider(
       price_usd_per_request=settings.search_fake_price_usd_per_request

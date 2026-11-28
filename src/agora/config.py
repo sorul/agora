@@ -13,7 +13,7 @@ LLMBackend = Literal['fake', 'litellm']
 # Only local embedders exist; `hashing` is a deterministic dev/test backend.
 EmbeddingBackend = Literal['sentence_transformers', 'hashing']
 # `none` disables web search; real providers are added once authorized.
-SearchProviderName = Literal['none', 'fake']
+SearchProviderName = Literal['none', 'fake', 'perplexity']
 
 
 class Settings(BaseSettings):
@@ -136,10 +136,10 @@ class Settings(BaseSettings):
   # External web search (Phase 6, `agora.search`). The provider is the
   # global capability: `none` builds no search adapter at all (only the
   # disabled one, which refuses every request), `fake` the deterministic
-  # fake provider for tests and local demos. Each debate still opts in
-  # with `DebateConfig.web_search_enabled`. Real providers need explicit
-  # authorization; their key, `search_api_key`, is read from `.env` only
-  # and never logged nor returned by the API.
+  # fake provider for tests and local demos, `perplexity` the Perplexity
+  # Search API (real, paid requests; needs `search_api_key`). Each debate
+  # still opts in with `DebateConfig.web_search_enabled`. The key is read
+  # from `.env` only and never logged nor returned by the API.
   search_provider: SearchProviderName = 'none'
   search_api_key: SecretStr | None = None
   # Launched searches per debate, and per intervention or claim.
@@ -167,6 +167,10 @@ class Settings(BaseSettings):
       # Otherwise a single full chunk could never fit the context budget.
       raise ValueError(
         'retrieval_max_context_chars must be at least chunk_size'
+      )
+    if self.search_provider == 'perplexity' and self.search_api_key is None:
+      raise ValueError(
+        'AGORA_SEARCH_API_KEY is required by the perplexity search provider'
       )
     return self
 
