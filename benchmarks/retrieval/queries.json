@@ -1,0 +1,120 @@
+{
+  "description": "Annotated retrieval benchmark over the local party programmes (Phase 6.1, S3). Relevance is deterministic: a retrieved chunk is relevant when its folded text (MacRoman mojibake repaired, accents removed, lowercase) matches one of the topic's `relevant` regular expressions and it is not on an `irrelevant_pages` page. A reference passage is found when a retrieved chunk of its document matches its `pattern`. Patterns were written by reading the documents, independently of the retrieval code.",
+  "k": 6,
+  "documents": [
+    {
+      "document_id": "doc-5c82b54685aa5676",
+      "filename": "democracia_21.pdf",
+      "party_id": "democracia21",
+      "source_type": "party_program",
+      "irrelevant_pages": []
+    },
+    {
+      "document_id": "doc-5a801e1a54b7d57e",
+      "filename": "pp.pdf",
+      "party_id": "pp",
+      "source_type": "party_program",
+      "irrelevant_pages": [7],
+      "note": "page 7 is the table of contents"
+    },
+    {
+      "document_id": "doc-4f4e0778efeb8808",
+      "filename": "psoe.pdf",
+      "party_id": "psoe",
+      "source_type": "party_program",
+      "irrelevant_pages": [2, 3, 4],
+      "note": "pages 2-4 are the table of contents"
+    }
+  ],
+  "parties": ["democracia21", "pp", "psoe"],
+  "topics": [
+    {
+      "topic": "Healthcare",
+      "query": "¿Qué opináis de la privatización de la sanidad pública y de la gestión privada de los hospitales?",
+      "relevant": [
+        "sanidad|sanitari|hospital|listas? de espera|quirofano|atencion primaria|centros? de salud|pacientes|\\bmedic(o|os|a|as|ina)\\b"
+      ],
+      "references": [
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "rendimiento maximo de quirofanos"},
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "despolitizacion total de la direccion hospitalar"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "pacto de estado por la sanidad publica"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "reduciremos las listas de espera"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "privatizacion de la sanidad"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "acabar con las listas de espera"}
+      ]
+    },
+    {
+      "topic": "Housing",
+      "query": "¿Cómo vais a garantizar el acceso a una vivienda asequible y qué haréis con los precios del alquiler?",
+      "relevant": ["vivienda|alquiler|inquilin|hipotec|desahuci|okupa|\\bsuelo\\b"],
+      "references": [
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "pacto de reconciliacion del alquiler"},
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "construir barrios, no bloques"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "deduccion en el irpf por el alquiler"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "suelo y vivienda asequible"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "parque publico"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "impuesto progresivo a las viviendas de grandes tenedores"}
+      ]
+    },
+    {
+      "topic": "Taxation",
+      "query": "¿Vais a subir o bajar los impuestos? ¿Qué proponéis sobre el IRPF?",
+      "relevant": ["impuest|fiscal|tribut|irpf|\\biva\\b|deduccion|bonificacion|recaudacion"],
+      "references": [
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "bonificaciones ambiciosas en el irpf"},
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "deducciones en el irpf"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "bajaremos el irpf"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "impuesto de transmisiones patrimoniales reducido"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "impuesto sobre los solares"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "impuesto progresivo"}
+      ]
+    },
+    {
+      "topic": "Electoral reform",
+      "query": "¿Qué reforma de la ley electoral y del sistema de listas proponéis?",
+      "relevant": ["electoral|listas (abiertas|cerradas|desbloqueadas|flexibles)|circunscripcion|\\bvoto|elecciones"],
+      "references": [
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "adios listas cerradas"},
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "reforma de la ley electoral"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "voto por correo"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "edad de voto a los 16"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "circunscripcion exterior"}
+      ]
+    },
+    {
+      "topic": "Judicial independence",
+      "query": "¿Cómo garantizaréis la independencia judicial y la renovación del Consejo General del Poder Judicial?",
+      "relevant": ["jueces|judicial|cgpj|fiscal general|fiscalia|tribunal constitucional|tribunal supremo|administracion de justicia|justicia de calidad|magistrad"],
+      "references": [
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "consejo general del poder judicial (\\(cgpj\\)|despolitizado)"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "fiscal general del estado no dependera del gobierno"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "los jueces elegiran a los jueces"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "renovado el consejo general del poder judicial"}
+      ]
+    },
+    {
+      "topic": "Immigration",
+      "query": "¿Qué política de inmigración defendéis y cómo gestionaréis la inmigración irregular?",
+      "relevant": ["inmigra|migra(nte|ntes|toria|torio|cion|ciones)|irregular|regulariz|asilo|refugiad|nacionalidad|control de (sus |las |nuestras )?fronteras"],
+      "references": [
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "la inmigracion ilegal no sera rentable"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "inmigracion se ajustara a la capacidad real de acogida"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "politica migratoria regular, humana y eficaz"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "vias legales y seguras"}
+      ]
+    },
+    {
+      "topic": "Energy",
+      "query": "¿Cuál es vuestro modelo energético? ¿Qué haréis con la energía nuclear y las renovables?",
+      "relevant": ["energ|nuclear|renovable|electricidad|electrico|\\bluz\\b|descarboniz|hidrogeno|fotovoltaic|eolic"],
+      "references": [
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "grandes baterias"},
+        {"document_id": "doc-5c82b54685aa5676", "pattern": "suministro renovable"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "estrategia nacional de energia nuclear"},
+        {"document_id": "doc-5a801e1a54b7d57e", "pattern": "consejo de seguridad nuclear"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "las renovables han dejado de ser"},
+        {"document_id": "doc-4f4e0778efeb8808", "pattern": "lideres en energias renovables"}
+      ]
+    }
+  ]
+}

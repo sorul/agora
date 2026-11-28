@@ -7,12 +7,14 @@ from collections.abc import Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
+from agora.knowledge.lexical import normalized_bm25
 from agora.knowledge.models import (
   RetrievalFilters,
   RetrievalResult,
   RetrievedPassage,
 )
 from agora.knowledge.ports import Embedder, VectorIndex, VersionedIndex
+from agora.knowledge.toc import is_table_of_contents
 
 # Why a search returned no passage (see `RetrievalReport.empty_reason`).
 EMPTY_NO_DOCUMENTS = 'no_documents'
@@ -53,6 +55,15 @@ class RetrievalService:
   (the best one is always admitted when it fits the whole budget), so a
   few long own passages cannot crowd the global ones out; the room they
   leave goes to the global ranking.
+
+  Candidates are ranked before selection (`_rank`): each search fetches
+  `candidate_multiplier` times the passages it needs, drops tables of
+  contents when `filter_toc`, and orders them by the dense score plus
+  `lexical_weight` times a BM25 score normalized over the pool
+  (`agora.knowledge.lexical`). The admission floor stays the dense
+  score: `min_score` still rejects passages, lexical overlap never
+  admits one, and the returned `score` is the dense score. The defaults
+  (1, 0.0, False) are the plain dense ranking.
   """
 
   def __init__(
@@ -64,6 +75,9 @@ class RetrievalService:
     min_score: float,
     max_context_chars: int,
     own_party_share: float = 0.0,
+    candidate_multiplier: int = 1,
+    lexical_weight: float = 0.0,
+    filter_toc: bool = False,
   ) -> None:
     if index.space_id != embedder.space_id:
       raise ValueError('the index and the embedder use different spaces')
@@ -71,6 +85,10 @@ class RetrievalService:
       raise ValueError('top_k and max_context_chars must be positive')
     if not 0 <= own_party_share <= 1:
       raise ValueError('own_party_share must be between 0 and 1')
+    if candidate_multiplier < 1 or lexical_weight < 0:
+      raise ValueError(
+        'candidate_multiplier must be positive and lexical_weight >= 0'
+      )
     self._embedder = embedder
     self._index = index
     self._top_k = top_k
@@ -78,6 +96,9 @@ class RetrievalService:
     self._max_context_chars = max_context_chars
     self._own_limit = _share_of(top_k, own_party_share)
     self._own_chars = _share_of(max_context_chars, own_party_share)
+    self._multiplier = candidate_multiplier
+    self._lexical_weight = lexical_weight
+    self._filter_toc = filter_toc
 
   @property
   def corpus_version(self) -> int:
@@ -131,10 +152,11 @@ class RetrievalService:
     if not query.strip():
       return RetrievalReport(result=RetrievalResult(), latency_ms=0.0)
     started = time.perf_counter()
+    wanted = limit or self._top_k
     candidates = await asyncio.to_thread(
-      self._search_sync, query, filters, limit or self._top_k, vector
+      self._search_sync, query, filters, wanted * self._multiplier, vector
     )
-    passages = self._select(_by_score(candidates))
+    passages = self._select(self._rank(query, candidates), cap=wanted)
     top = max((c.score for c in candidates), default=None)
     return RetrievalReport(
       result=RetrievalResult(passages=passages),
@@ -164,7 +186,9 @@ class RetrievalService:
       self._search_party_sync, query, party_id, vector
     )
     passages = self._select(
-      self._own_part(own), _by_score(overall), cap=self._top_k
+      self._own_part(self._rank(query, own)),
+      self._rank(query, overall),
+      cap=self._top_k,
     )
     unique = {c.chunk.chunk_id: c.score for c in (*own, *overall)}
     top = max(unique.values(), default=None)
@@ -187,14 +211,32 @@ class RetrievalService:
       return EMPTY_BELOW_MIN_SCORE
     return EMPTY_FILTERED_OUT
 
-  def _own_part(
-    self, own: Iterable[RetrievedPassage]
+  def _rank(
+    self, query: str, candidates: Iterable[RetrievedPassage]
   ) -> list[RetrievedPassage]:
-    """The best own passages within the own slots and the own share of
-    the char budget; the first one only needs to fit the whole budget."""
+    """Candidates best first: dense score, without tables of contents
+    when `filter_toc`, plus the weighted lexical score."""
+    ranked = _by_score(candidates)
+    if self._filter_toc:
+      ranked = [p for p in ranked if not is_table_of_contents(p.chunk.text)]
+    if self._lexical_weight <= 0 or len(ranked) < 2:
+      return ranked
+    lexical = normalized_bm25(query, [p.chunk.text for p in ranked])
+    hybrid = {
+      p.chunk.chunk_id: p.score + self._lexical_weight * score
+      for p, score in zip(ranked, lexical, strict=True)
+    }
+    return sorted(ranked, key=lambda p: hybrid[p.chunk.chunk_id], reverse=True)
+
+  def _own_part(
+    self, own: Sequence[RetrievedPassage]
+  ) -> list[RetrievedPassage]:
+    """The best own passages (already ranked) within the own slots and
+    the own share of the char budget; the first one only needs to fit
+    the whole budget."""
     chosen: list[RetrievedPassage] = []
     used = 0
-    for passage in _by_score(own)[: self._own_limit]:
+    for passage in own[: self._own_limit]:
       size = len(passage.chunk.text)
       if passage.score < self._min_score or size > self._max_context_chars:
         continue
@@ -211,10 +253,10 @@ class RetrievalService:
       vector = self._embedder.embed_query(query)
     own = self._index.search(
       vector,
-      limit=self._own_limit,
+      limit=self._own_limit * self._multiplier,
       filters=RetrievalFilters(party_ids=(party_id,)),
     )
-    overall = self._index.search(vector, limit=self._top_k)
+    overall = self._index.search(vector, limit=self._top_k * self._multiplier)
     return own, overall
 
   def _search_sync(

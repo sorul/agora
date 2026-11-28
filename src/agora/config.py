@@ -132,6 +132,15 @@ class Settings(BaseSettings):
   # Measured on the local index (e5-small, «vivienda»): a party's best
   # chunks score ~0.85-0.88, so `retrieval_min_score` applies unchanged.
   retrieval_own_party_share: Annotated[float, Field(ge=0, le=1)] = 0.5
+  # Hybrid ranking (Phase 6.1, `RetrievalService`): each search fetches
+  # this many times the passages it needs from the dense index, drops
+  # tables of contents and reorders the pool by the dense score plus
+  # `retrieval_lexical_weight` times a pool-normalized BM25 score. The
+  # admission floor stays `retrieval_min_score` on the dense score. A
+  # multiplier of 1 with weight 0 and no TOC filter is the dense ranking.
+  retrieval_candidate_multiplier: Annotated[int, Field(ge=1, le=10)] = 4
+  retrieval_lexical_weight: Annotated[float, Field(ge=0, le=1)] = 0.02
+  retrieval_filter_toc: bool = True
 
   # External web search (Phase 6, `agora.search`). The provider is the
   # global capability: `none` builds no search adapter at all (only the

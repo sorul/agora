@@ -1,0 +1,53 @@
+{
+  "source": "Democracia 21 programme (doc-5c82b54685aa5676), pypdf 7.1.0 page.extract_text() of fonts without /ToUnicode and /Encoding (MacRoman codes read as Latin-1). Each case is a line copied from the real extraction and its expected repair.",
+  "cases": [
+    {
+      "raw": "QUE CADA EURO SALVE VIDAS: GESTIîN INTELIGENTE PARA ",
+      "expected": "QUE CADA EURO SALVE VIDAS: GESTIÓN INTELIGENTE PARA "
+    },
+    {
+      "raw": "LLEVAR LA SANIDAD PòBLICA A LO MçS ALTO:  ",
+      "expected": "LLEVAR LA SANIDAD PÚBLICA A LO MÁS ALTO:  "
+    },
+    {
+      "raw": "Tu Historial Cl\u0092nico, Contigo en Cualquier Parte de Espa\u0096a: nuestro historial m\u008edico ",
+      "expected": "Tu Historial Clínico, Contigo en Cualquier Parte de España: nuestro historial médico "
+    },
+    {
+      "raw": "tiempo real, bajo supervisi\u0097n humana, el uso de presupuestos, quir\u0097fanos, camas, ",
+      "expected": "tiempo real, bajo supervisión humana, el uso de presupuestos, quirófanos, camas, "
+    },
+    {
+      "raw": " CîDIGO \u0083TICO DE GOBIERNO OBLIGATORIO ",
+      "expected": " CÓDIGO ÉTICO DE GOBIERNO OBLIGATORIO "
+    },
+    {
+      "raw": " 8 A\u0084OS COMO MçXIMO ",
+      "expected": " 8 AÑOS COMO MÁXIMO "
+    },
+    {
+      "raw": "presupuestaci\u0097n plurianual Ñrevisable cada tres a\u0096osÑ que fije la inversi\u0097n",
+      "expected": "presupuestación plurianual —revisable cada tres años— que fije la inversión"
+    },
+    {
+      "raw": "(ictus, epilepsia avanzada, da\u0096o cerebralÉ) como para ",
+      "expected": "(ictus, epilepsia avanzada, daño cerebral…) como para "
+    },
+    {
+      "raw": "(las Òbater\u0092as de calorÓ) para electrificar el calor",
+      "expected": "(las “baterías de calor”) para electrificar el calor"
+    },
+    {
+      "raw": "acumular antig\u009fedad, abriremos un proceso de escucha ",
+      "expected": "acumular antigüedad, abriremos un proceso de escucha "
+    },
+    {
+      "raw": "SER UNA POTENCIA ENERGÉTICA y la financiaci\u0097n de España",
+      "expected": "SER UNA POTENCIA ENERGÉTICA y la financiación de España"
+    }
+  ],
+  "untouched": [
+    "LA SANIDAD PÚBLICA, GESTIÓN Y ENERGÉTICA: Él dijo «sí» — año, François, naïve, CAFÉ.",
+    "François y André visitaron Peñíscola: Ñandú, cigüeña, árbol."
+  ]
+}
