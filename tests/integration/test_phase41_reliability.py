@@ -52,6 +52,7 @@ from tests.integration.test_phase4_moderation import (
   read_token,
   read_until,
 )
+from tests.orchestration.test_round_fact_check import scripted_verdicts
 
 SENTINEL = '⟦METADATOS⟧'
 # Visible correction wording no lexicon would recognize.
@@ -65,12 +66,11 @@ INTERRUPTED = (
   'El servidor se reinició antes de confirmar el comando; revisa el estado '
   'del debate.'
 )
-PROGRAM = PROGRAMS['programa_a.txt'][1]
+PROGRAM_PARTY, PROGRAM = PROGRAMS['programa_a.txt']
 INSERT_CORRECTION = 'INSERT INTO intervention_corrections'
 # `SqliteModeratorCommandRepository.save`, which settles a pending row.
 SETTLE_COMMAND = 'INSERT INTO moderator_commands'
 SETTLE_CONFLICT = 'ON CONFLICT (debate_id, command_id) DO UPDATE'
-_CLAIM_REF = re.compile(r'<afirmacion ref="(A\d+)"')
 _REF = re.compile(r'V-[0-9a-f]{6,64}')
 # What must never reach the audience.
 LEAKS = ('⟦', '⟧', 'METADATOS', 'V-', 'RECTIFICO', 'correcciones')
@@ -95,31 +95,18 @@ class ReliabilityLLM(ScenarioLLM):
       purpose = request.metadata.get('purpose')
       round_number = int(request.metadata.get('round_number', '0'))
       if purpose == 'claim_extraction' and round_number in self.contradict:
-        # Factual claims restating a program, so evidence is retrieved.
+        # Party A's positions restating its program, so evidence is
+        # retrieved (a program never proves a factual claim, brief §8).
         data = json.loads(default(request))
         for claim in data['claims']:
           claim.update(
-            kind='factual',
+            kind='party_position',
             text=f'{PROGRAM} ({next(counter)})',
-            target_party_id=None,
+            target_party_id=PROGRAM_PARTY,
           )
         return json.dumps(data, ensure_ascii=False)
       if purpose == 'fact_check' and round_number in self.contradict:
-        refs = _CLAIM_REF.findall(request.messages[-1].content)
-        return json.dumps(
-          {
-            'verdicts': [
-              {
-                'claim_ref': ref,
-                'status': 'contradicted',
-                'explanation': 'El fragmento [E1] dice lo contrario.',
-                'uncertainty': 'low',
-                'evidence': [{'marker': 'E1', 'relation': 'contradicts'}],
-              }
-              for ref in refs
-            ]
-          }
-        )
+        return scripted_verdicts(request.messages[-1].content)
       raw = default(request)
       if purpose == 'intervention' and self.rewrite is not None:
         return self.rewrite(request, raw)

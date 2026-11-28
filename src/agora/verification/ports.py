@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
-from agora.knowledge.models import Document
+from agora.knowledge.models import Chunk, Document
 from agora.verification.models import (
   CachedVerdict,
   Claim,
@@ -154,3 +154,10 @@ class DocumentLookup(Protocol):
   async def list_documents(self) -> list[Document]:
     """All stored documents (to find other versions of a source)."""
     ...
+
+
+class ChunkLookup(Protocol):
+  """A stored chunk by id (`KnowledgeRuntime.get_chunk`): the full text
+  of a passage a speaker cited, for the fact-checker's evidence."""
+
+  async def get_chunk(self, chunk_id: str) -> Chunk | None: ...

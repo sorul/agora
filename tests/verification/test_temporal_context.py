@@ -99,7 +99,7 @@ async def test_passages_show_dates_versions_and_unknowns(env: Env) -> None:
   assert 'publicado: desconocida, versión: desconocida' in user.content
   assert 'no necesariamente la actual' in system.content
   assert 'Un documento más antiguo no es falso' in system.content
-  assert PROMPT_VERSION == 'fact-check-v2'
+  assert PROMPT_VERSION == 'fact-check-v3'
 
 
 async def test_older_version_does_not_contradict_the_newer(env: Env) -> None:

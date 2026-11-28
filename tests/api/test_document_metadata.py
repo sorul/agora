@@ -3,7 +3,6 @@ re-embedding, source versions and validation (hashing embedder, Qdrant
 local mode, FakeLLM; no network)."""
 
 import json
-import re
 from typing import Any
 
 import pytest
@@ -23,6 +22,7 @@ from tests.api.test_documentary_debates import (
   run_debate,
   upload_programs,
 )
+from tests.orchestration.test_round_fact_check import scripted_verdicts
 
 PARTY = PARTY_IDS[0]
 TEXT = 'Vivienda pública en alquiler asequible para jóvenes.'
@@ -314,9 +314,10 @@ METRO = 'Ampliaremos el metro y bajaremos el precio del abono de transporte.'
 
 
 class SupportingVerifier(FakeLLM):
-  """Debate turns as usual; extracted claims are restated as the program
-  text (so passages are retrieved) and every verified claim is
-  `supported` by its first passage."""
+  """Debate turns as usual; extracted claims are restated as the first
+  party's program position (so passages are retrieved; a program proves a
+  position, never a fact) and every verified claim is `supported` by its
+  passages."""
 
   def __init__(self) -> None:
     super().__init__(responder=SpanishDebateResponder())
@@ -327,7 +328,12 @@ class SupportingVerifier(FakeLLM):
       self.requests.append(request)
       claims = json.loads(FactCheckResponder()(request))['claims']
       restated = [
-        {**c, 'kind': 'factual', 'target_party_id': None, 'text': METRO}
+        {
+          **c,
+          'kind': 'party_position',
+          'target_party_id': PARTY,
+          'text': METRO,
+        }
         for c in claims
       ]
       content = json.dumps({'claims': restated}, ensure_ascii=False)
@@ -337,20 +343,8 @@ class SupportingVerifier(FakeLLM):
     if purpose != 'fact_check':
       return await super().complete(request)
     self.requests.append(request)
-    refs = re.findall(r'<afirmacion ref="(A\d+)"', request.messages[1].content)
-    content = json.dumps(
-      {
-        'verdicts': [
-          {
-            'claim_ref': ref,
-            'status': 'supported',
-            'explanation': 'Un fragmento lo recoge.',
-            'uncertainty': 'low',
-            'evidence': [{'marker': 'E1', 'relation': 'supports'}],
-          }
-          for ref in refs
-        ]
-      }
+    content = scripted_verdicts(
+      request.messages[1].content, 'supported', 'supports'
     )
     return LLMResponse(
       content=content, model=request.model or 'fake', usage=None

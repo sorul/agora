@@ -18,11 +18,16 @@ from tests.verification.conftest import (
 
 from agora.llm.fake import FakeLLM
 
+# Recomputed for phase 6.1 (`fact-check-v3`: claim selection rules and
+# the shared passage table); without web search the local prompts and
+# verdicts still match each other exactly (see `test_web_fact_check`).
 GOLDEN_DIGEST = (
-  '73a3512a63ba27f060ea589646b938037c20bd65f134fe2f71216c4245f4bf16'
+  '42ba29cf81c457ffc1ac9713c48f055b3e49a86cad1bfab71ae223489465c276'
 )
+# Recomputed for phase 6.1 (T1 speaker rules: «Cómo intervenir», the
+# epistemic categories and no mandated «No consta…» sentence).
 SPEAKER_DIGEST = (
-  '3e2c7c27a278933da9fada7fb89908972a9c6f53adc8ed7a7255df8f4a5df0e8'
+  '226a1b8eba50933143d135e3a8d5fdf5e64f4a36a9553a59940ab291b33a9569'
 )
 
 CONTENT = (

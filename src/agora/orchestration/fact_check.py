@@ -74,6 +74,7 @@ from agora.verification.models import (
   VerifiedClaim,
 )
 from agora.verification.ports import (
+  ChunkLookup,
   DocumentLookup,
   ExtractionCache,
   VerificationRepository,
@@ -157,6 +158,7 @@ class RoundFactCheckStage:
     trace: TraceRecorder | None = None,
     search: FactCheckSearch | None = None,
     max_searches_per_intervention: int = 2,
+    chunks: ChunkLookup | None = None,
   ) -> None:
     self._llm = llm
     self._repo = verifications
@@ -177,6 +179,9 @@ class RoundFactCheckStage:
     # The run's web search (`None`: local corpus only, as before).
     self._search = search
     self._max_searches = max_searches_per_intervention
+    # Full text of the chunks speakers cited (`KnowledgeRuntime`); `None`
+    # looks for them by a search restricted to the cited document.
+    self._chunks = chunks
     self._pausing = False
 
   def cancel_as_pause(self) -> None:
@@ -364,6 +369,7 @@ class RoundFactCheckStage:
         extraction_model=self._extraction_model,
         extraction_cache=self._extraction_cache,
         retrieval_cache=self._retrieval_cache,
+        chunks=self._chunks,
       )
       await asyncio.wait_for(
         checker.verify_round(
@@ -548,6 +554,9 @@ def verification_payload(
     'evidence_ids': diagnostics.evidence_chunk_ids[:DIAGNOSTIC_EVIDENCE_IDS],
     'verification_cache_hits': diagnostics.verification_cache_hits,
     'extraction_cache_hit': diagnostics.extraction_cache_hit,
+    'claims_deduplicated': diagnostics.claims_deduplicated,
+    'claims_equivalent_to_earlier': (diagnostics.claims_equivalent_to_earlier),
+    'cited_passages': diagnostics.cited_passages,
     'llm_calls': len(diagnostics.llm_call_ids),
     'llm_call_ids': list(diagnostics.llm_call_ids),
     'latency_ms': round(latency_ms, 1),

@@ -50,6 +50,7 @@ from tests.orchestration.test_runner import run_until
 env = documentary.env
 
 _CLAIM_REF = re.compile(r'<afirmacion ref="(A\d+)"')
+_OWN_FRAGMENTS = re.compile(r'<fragmentos ref="(A\d+)">([^<]*)</fragmentos>')
 
 
 def fact_check_requests(llm: FakeLLM) -> list[LLMRequest]:
@@ -67,9 +68,34 @@ def speaker_requests(llm: FakeLLM, round_number: int) -> list[LLMRequest]:
   ]
 
 
+def scripted_verdicts(
+  content: str, status: str = 'contradicted', relation: str = 'contradicts'
+) -> str:
+  """A scripted verifier reply: every claim of the request gets `status`,
+  citing each of its own passages (`<fragmentos>`) with `relation`. Only
+  the target party's passages stay decisive; the others become context."""
+  verdicts = [
+    {
+      'claim_ref': ref,
+      'status': status,
+      'explanation': 'Los fragmentos lo deciden.',
+      'uncertainty': 'low',
+      'evidence': [
+        {'marker': marker.strip(), 'relation': relation}
+        for marker in markers.split(',')
+        if marker.strip()
+      ],
+    }
+    for ref, markers in _OWN_FRAGMENTS.findall(content)
+  ]
+  return json.dumps({'verdicts': verdicts})
+
+
 def contradicting_llm() -> FakeLLM:
-  """Every extracted claim restates program A and is contradicted by the
-  first passage: a scripted verdict the fake fact-checker never gives."""
+  """Every extracted claim restates program A as party A's position and is
+  contradicted by its passages: a scripted verdict the fake fact-checker
+  never gives. A position, not a factual claim: a program proves what a
+  party proposes, never a fact (brief §8)."""
   debate = SpanishDebateResponder()
 
   def respond(request: LLMRequest) -> str:
@@ -77,24 +103,12 @@ def contradicting_llm() -> FakeLLM:
     if purpose == 'claim_extraction':
       data = json.loads(debate(request))
       for claim in data['claims']:
-        claim.update(kind='factual', text=PROGRAM_A, target_party_id=None)
+        claim.update(
+          kind='party_position', text=PROGRAM_A, target_party_id=PARTY_A
+        )
       return json.dumps(data, ensure_ascii=False)
     if purpose == 'fact_check':
-      refs = _CLAIM_REF.findall(request.messages[-1].content)
-      return json.dumps(
-        {
-          'verdicts': [
-            {
-              'claim_ref': ref,
-              'status': 'contradicted',
-              'explanation': 'El fragmento [E1] dice lo contrario.',
-              'uncertainty': 'low',
-              'evidence': [{'marker': 'E1', 'relation': 'contradicts'}],
-            }
-            for ref in refs
-          ]
-        }
-      )
+      return scripted_verdicts(request.messages[-1].content)
     return debate(request)
 
   return FakeLLM(responder=respond)
