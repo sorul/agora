@@ -9,13 +9,14 @@ from typing import Any
 import pytest
 
 from agora.billing.budget import BudgetExceededError
-from agora.debate.models import EvidenceStatus
+from agora.debate.models import EvidenceStatus, Intervention, InterventionKind
 from agora.knowledge.models import Chunk, RetrievedPassage
 from agora.orchestration.grounding import (
   WEB_SEARCH_MIN_LOCAL_PASSAGES,
   ExternalPassage,
   build_web_query,
   declares_missing_evidence,
+  latest_moderator_prompt,
   needs_web_search,
   number_external,
   number_passages,
@@ -287,3 +288,82 @@ def test_declared_missing_evidence_is_detected(text: str) -> None:
 )
 def test_ordinary_turns_do_not_declare_missing_evidence(text: str) -> None:
   assert not declares_missing_evidence(text)
+
+
+def _row(
+  sequence: int,
+  speaker: str,
+  content: str,
+  *,
+  kind: InterventionKind = InterventionKind.REPLY,
+  to: tuple[str, ...] = (),
+) -> Intervention:
+  return Intervention(
+    id=f'i{sequence}',
+    debate_id='d1',
+    round_number=1,
+    sequence=sequence,
+    speaker_id=speaker,
+    kind=kind,
+    content=content,
+    addressed_to=to,
+  )
+
+
+STUDIES = '¿Encontráis algún estudio serio sobre la sanidad privada?'
+
+
+def test_the_latest_moderator_message_since_the_speakers_turn_is_used() -> None:
+  transcript = [
+    _row(1, 'pp', 'Apertura del PP.'),
+    _row(2, 'moderator', 'Mensaje viejo', kind=InterventionKind.MODERATOR),
+    _row(3, 'pp', 'Respuesta del PP.'),
+    _row(4, 'moderator', STUDIES, kind=InterventionKind.MODERATOR),
+    _row(5, 'psoe', 'Turno del PSOE.'),
+  ]
+
+  assert latest_moderator_prompt(transcript, 'pp') == STUDIES
+
+
+def test_a_message_to_another_party_is_not_the_speakers_prompt() -> None:
+  transcript = [
+    _row(1, 'pp', 'Apertura del PP.'),
+    _row(
+      2, 'moderator', STUDIES, kind=InterventionKind.MODERATOR, to=('psoe',)
+    ),
+  ]
+
+  assert latest_moderator_prompt(transcript, 'pp') is None
+  assert latest_moderator_prompt(transcript, 'psoe') == STUDIES
+
+
+def test_a_message_already_answered_is_not_used_again() -> None:
+  transcript = [
+    _row(1, 'moderator', STUDIES, kind=InterventionKind.MODERATOR),
+    _row(2, 'pp', 'Ya respondí.'),
+  ]
+
+  assert latest_moderator_prompt(transcript, 'pp') is None
+
+
+def test_the_query_prefers_directed_then_moderator_then_topic() -> None:
+  assert build_web_query('Tema', 'Dirigida', 'Mensaje') == 'Dirigida'
+  assert build_web_query('Tema', None, 'Mensaje') == 'Mensaje'
+  assert build_web_query('Tema', None, None) == 'Tema'
+
+
+@pytest.mark.parametrize(
+  'text',
+  [
+    'Nuestros documentos no aportan estudios al respecto.',
+    'Carecemos de datos sobre los efectos de la externalización.',
+    'No contamos con informes que lo avalen.',
+    'No hemos encontrado evidencia de ese beneficio.',
+    'No hay ningún estudio en nuestra documentación.',
+    'Nuestro programa no ofrece cifras sobre ello.',
+    'No disponemos de estudios propios.',
+    'Falta documentación para responder con rigor.',
+  ],
+)
+def test_other_wordings_of_a_gap_are_detected(text: str) -> None:
+  assert declares_missing_evidence(text)

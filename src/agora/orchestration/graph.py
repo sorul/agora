@@ -195,6 +195,7 @@ from agora.orchestration.grounding import (
   build_retrieval_query,
   build_web_query,
   declares_missing_evidence,
+  latest_moderator_prompt,
   retrieve_evidence,
   search_external,
   validate_citations,
@@ -995,7 +996,9 @@ async def _prepare_turn(
     trace=ctx.trace,
   )
   web_query = build_web_query(
-    memory.topic, None if answering is None else answering[1].content
+    memory.topic,
+    None if answering is None else answering[1].content,
+    latest_moderator_prompt(transcript, speaker.party.id),
   )
   external = await search_external(
     ctx.search,

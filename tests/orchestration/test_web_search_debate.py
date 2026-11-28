@@ -14,6 +14,7 @@ import pytest
 
 from agora.config import Settings
 from agora.debate.models import DebateStatus, Intervention
+from agora.debate.moderation import parse_moderator_message
 from agora.orchestration import runner as runner_module
 from agora.orchestration.checkpointing import open_checkpointer
 from agora.orchestration.runner import DebateRunner
@@ -36,7 +37,7 @@ from tests.orchestration.test_documentary_debate import (
   Env,
   fake_llm,
 )
-from tests.orchestration.test_runner import RecordingBus
+from tests.orchestration.test_runner import RecordingBus, run_until
 
 UNRELATED = '¿Cuál es la tasa de paro juvenil?'
 HOUSING = '¿Cómo mejorar el acceso a la vivienda?'
@@ -442,3 +443,30 @@ async def test_without_web_results_the_same_stream_goes_on(
       r for r in llm.requests if r.metadata.get('intervention_id') == first.id
     ]
     assert len(turns) == 1
+
+
+STUDIES = '¿Encontráis algún estudio serio que avale la sanidad privada?'
+
+
+async def test_a_gap_after_a_moderator_message_searches_that_message(
+  web: WebEnv,
+) -> None:
+  # The moderator's message (to every party, not a directed question)
+  # is what the next speaker answers, so it is the web query: never the
+  # topic, whose stored results would be recycled.
+  await _create(
+    web,
+    HOUSING,
+    parallel_openings=False,
+    pause_after_each_intervention=True,
+  )
+  runner = web.runner(
+    fake_llm('Apertura sobre vivienda.', MISSING), web.provider
+  )
+  await runner.start('d1')
+  await run_until(web, runner, 'd1', rounds=3)
+  await runner.moderate('d1', parse_moderator_message({'text': STUDIES}))
+  await runner.resume('d1')
+  await run_until(web, runner, 'd1', rounds=3)
+
+  assert [c.query for c in web.provider_spy.calls] == [STUDIES]

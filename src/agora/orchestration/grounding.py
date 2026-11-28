@@ -35,8 +35,9 @@ only when the turn's local evidence is insufficient: fewer than
 score (an empty result or a failed retrieval included). It makes at most
 one search per intervention (its `scope`, also bounded by the service's
 per-intervention and per-debate limits), and the query is only the
-moderator's directed question that the turn answers, else the current
-topic (the initial question or the moderator's latest topic change),
+moderator's directed question that the turn answers, else the
+moderator's latest message to the speaker (or to every party) since its
+last turn, else the current topic (the initial question or the moderator's latest topic change),
 bounded to `MAX_WEB_QUERY_CHARS`: never conversation history nor local
 document text. Equivalent queries of the debate are answered by the
 service from its stored results (no new request), so several speakers
@@ -72,7 +73,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
-from agora.debate.models import EvidenceStatus, Intervention
+from agora.debate.models import EvidenceStatus, Intervention, InterventionKind
 from agora.knowledge.cache import RetrievalCache
 from agora.knowledge.metadata import source_context
 from agora.knowledge.models import (
@@ -110,14 +111,22 @@ WEB_SEARCH_MIN_LOCAL_PASSAGES = 2
 MAX_WEB_QUERY_CHARS = 300
 # A speaker declaring its documents do not cover the question (Spanish).
 _MISSING_EVIDENCE = re.compile(
+  # «no consta», «no abordan», «no aportan estudios»…
   r'\bno\s+(?:consta|constan|figura|figuran|aparece|aparecen|recoge|'
   r'recogen|aborda|abordan|menciona|mencionan|trata|tratan|incluye|'
   r'incluyen|contempla|contemplan|especifica|especifican|detalla|'
-  r'detallan)\b'
-  r'|\bno\s+(?:hay|tenemos|disponemos\s+de|existe|existen)\s+'
+  r'detallan|aporta|aportan|ofrece|ofrecen|contiene|contienen|cubre|'
+  r'cubren|cita|citan|respalda|respaldan|documenta|documentan)\b'
+  # «no hay / no tenemos / no contamos con / carecemos de … datos»
+  r'|(?:\bno\s+(?:hay|tenemos|disponemos\s+de|contamos\s+con|existe|'
+  r'existen|hemos\s+encontrado|encontramos|tengo|dispongo\s+de)|'
+  r'\bcarecemos\s+de|\bcarezco\s+de)\s+'
   r'(?:\w+\s+){0,3}?(?:documentaci[oó]n|datos|informaci[oó]n|'
-  r'documentos?|evidencias?|fuentes?|referencias?)\b'
-  r'|\bsin\s+(?:documentaci[oó]n|datos|evidencias?|fuentes?)\b',
+  r'documentos?|evidencias?|fuentes?|referencias?|estudios?|informes?|'
+  r'cifras|pruebas)\b'
+  # «sin datos», «falta documentación»
+  r'|\b(?:sin|falta|faltan|falta\s+de)\s+(?:documentaci[oó]n|datos|'
+  r'evidencias?|fuentes?|estudios?|informes?|cifras)\b',
   re.IGNORECASE,
 )
 
@@ -270,10 +279,28 @@ def declares_missing_evidence(text: str) -> bool:
   return _MISSING_EVIDENCE.search(text) is not None
 
 
-def build_web_query(topic: str, directed: str | None) -> str:
-  """The directed question the turn answers, else the current topic,
-  bounded: never history nor document text."""
-  text = (directed or '').strip() or topic.strip()
+def latest_moderator_prompt(
+  transcript: Sequence[Intervention], speaker_id: str
+) -> str | None:
+  """The latest moderator message the speaker has not answered yet: sent
+  after its last turn, to every party or to it. `None` without one."""
+  for item in reversed(transcript):
+    if item.speaker_id == speaker_id:
+      return None
+    if item.kind is InterventionKind.MODERATOR and (
+      not item.addressed_to or speaker_id in item.addressed_to
+    ):
+      return item.content
+  return None
+
+
+def build_web_query(
+  topic: str, directed: str | None, moderator: str | None = None
+) -> str:
+  """What the turn answers: the directed question, else the moderator's
+  latest message to the speaker, else the current topic; bounded, never
+  history nor document text."""
+  text = (directed or '').strip() or (moderator or '').strip() or topic.strip()
   return ' '.join(text.split())[:MAX_WEB_QUERY_CHARS]
 
 
