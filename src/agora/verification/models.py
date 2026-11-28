@@ -8,6 +8,10 @@ a claim is true.
 Absence of evidence yields `insufficient_evidence`, never `contradicted`:
 a claim is contradicted only when a retrieved passage contradicts it.
 Predictions, opinions and rhetoric are always `not_verifiable`.
+
+In a web search debate a verdict may also rest on external sources
+(`ClaimVerdict.external_evidence`, origin `external`, markers `W1`..),
+always kept apart from the local evidence (origin `local`).
 """
 
 import hashlib
@@ -16,12 +20,13 @@ from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agora.knowledge.models import CITATION_EXCERPT_MAX_CHARS
 from agora.knowledge.models import SourceContext as SourceContext  # re-export
+from agora.search.models import ExternalCitation, ExternalSource
 from agora.shared.types import NonEmptyStr, UtcDatetime, utc_now
 
 CLAIM_TEXT_MAX_CHARS = 500
@@ -79,11 +84,15 @@ class VerdictFlag(StrEnum):
   TEMPORAL_CONFLICT = 'temporal_conflict'
   UNDATED_SOURCE = 'undated_source'
   MULTIPLE_VERSIONS = 'multiple_versions'
+  # Web search debates: the decisive evidence is only external search
+  # results (a snippet alone is never sufficient proof: uncertainty at
+  # least `medium`).
+  EXTERNAL_ONLY = 'external_only'
 
 
 class RoundVerificationStatus(StrEnum):
-  """`not_applicable`: simulation mode or fact-checking disabled; such a
-  round was never checked and must not be shown as verified. `skipped`:
+  """`not_applicable`: fact-checking disabled; such a round
+  was never checked and must not be shown as verified. `skipped`:
   the verification failed and the moderator continued without it; it is
   never shown as verified either (its `error` keeps the last failure)."""
 
@@ -204,12 +213,30 @@ class EvidenceRef(BaseModel):
   relation: EvidenceRelation
   publication_date: date | None = None
   document_version: str | None = None
+  origin: Literal['local'] = 'local'
+
+
+class ExternalEvidenceRef(ExternalCitation):
+  """An external search result a verdict relies on, under its per-claim
+  marker (`W1..Wn`): a snapshot of the debate's stored source (URL,
+  title, publisher, publication date, retrieval time, excerpt, kind)."""
+
+  relation: EvidenceRelation
+
+  @classmethod
+  def of(  # type: ignore[override]
+    cls, marker: str, source: ExternalSource, relation: EvidenceRelation
+  ) -> Self:
+    base = ExternalCitation.of(marker, source)
+    return cls(**base.model_dump(), relation=relation)
 
 
 def _check_evidence(
-  status: VerificationStatus, evidence: tuple[EvidenceRef, ...]
+  status: VerificationStatus,
+  evidence: tuple[EvidenceRef, ...],
+  external: tuple[ExternalEvidenceRef, ...] = (),
 ) -> None:
-  relations = {e.relation for e in evidence}
+  relations = {e.relation for e in evidence} | {e.relation for e in external}
   if status is VerificationStatus.SUPPORTED and (
     EvidenceRelation.SUPPORTS not in relations
   ):
@@ -218,7 +245,7 @@ def _check_evidence(
     EvidenceRelation.CONTRADICTS not in relations
   ):
     raise ValueError('a contradicted verdict needs contradicting evidence')
-  if status is VerificationStatus.NOT_VERIFIABLE and evidence:
+  if status is VerificationStatus.NOT_VERIFIABLE and (evidence or external):
     raise ValueError('a not_verifiable verdict carries no evidence')
 
 
@@ -234,6 +261,7 @@ class ClaimVerdict(BaseModel):
   explanation: Annotated[str, Field(max_length=EXPLANATION_MAX_CHARS)]
   uncertainty: Uncertainty
   evidence: tuple[EvidenceRef, ...] = ()
+  external_evidence: tuple[ExternalEvidenceRef, ...] = ()
   flags: tuple[VerdictFlag, ...] = ()
   model: str | None = None
   cache_key: str | None = None
@@ -242,7 +270,7 @@ class ClaimVerdict(BaseModel):
 
   @model_validator(mode='after')
   def _consistent(self) -> Self:
-    _check_evidence(self.status, self.evidence)
+    _check_evidence(self.status, self.evidence, self.external_evidence)
     return self
 
 

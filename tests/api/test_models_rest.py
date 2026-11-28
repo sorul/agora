@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from agora.api.app import create_app
 from agora.config import Settings
-from tests.api.helpers import PARTY_IDS
+from tests.api.helpers import PARTY_IDS, ensure_indexed_document
 
 FLASH = 'gemini/gemini-flash-latest'
 
@@ -31,13 +31,13 @@ def litellm_client(settings: Settings) -> Iterator[TestClient]:
 
 
 def create(client: TestClient, **config: Any) -> Any:
+  ensure_indexed_document(client)
   return client.post(
     '/api/debates',
     json={
       'question': 'Tema',
       'party_ids': PARTY_IDS[:2],
       'config': {
-        'grounding_mode': 'simulation',
         'pause_after_each_intervention': False,
         **config,
       },

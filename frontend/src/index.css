@@ -162,13 +162,6 @@ button.secondary {
   gap: 0.5rem;
 }
 
-.simulated {
-  margin-left: auto;
-  font-size: 0.8rem;
-  font-style: italic;
-  color: var(--muted);
-}
-
 .intervention .content {
   white-space: pre-wrap;
 }
@@ -292,16 +285,6 @@ button.danger {
 .document-actions button {
   margin-top: 0;
   padding: 0.25rem 0.75rem;
-}
-
-.mode-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
-}
-
-.mode-options > div {
-  flex: 1 1 16rem;
 }
 
 .evidence {
@@ -818,6 +801,15 @@ input[type='date'] {
   font-weight: 600;
 }
 
+/* «Terminar ronda» held down while the closed round is verified: it reads
+   as pressed, not as an unavailable (faded) control. */
+.lifecycle button.pressed:disabled {
+  opacity: 1;
+  cursor: progress;
+  filter: brightness(0.82);
+  box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.35);
+}
+
 .lifecycle button.secondary {
   margin-top: 0;
 }
@@ -1064,4 +1056,284 @@ select {
   margin: 0;
   padding-left: 1.2rem;
   font-size: 0.85rem;
+}
+
+/* Section navigation */
+.app-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-nav button.nav-item {
+  background: transparent;
+  color: inherit;
+  border-color: var(--border);
+}
+
+.app-nav button.nav-item.current {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.app-nav button.nav-item:disabled {
+  cursor: not-allowed;
+}
+
+.debate-question-label {
+  color: var(--muted);
+}
+
+.start-debate {
+  margin: 1rem 0;
+}
+
+.placeholder,
+.history {
+  margin: 1.5rem 0;
+}
+
+/* Debate history */
+input[type='search'],
+input[type='date'] {
+  box-sizing: border-box;
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+}
+
+input[type='search'] {
+  width: 100%;
+}
+
+.history-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.history-filter-actions,
+.history-actions,
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.history-filter-actions button.secondary,
+.history-actions button.secondary,
+.dialog-actions button.secondary,
+.history-pager button.secondary {
+  margin-top: 0;
+}
+
+.history-list {
+  list-style: none;
+  margin: 1.5rem 0 0;
+  padding: 0;
+}
+
+.history-entry {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.history-entry h3 {
+  margin: 0;
+}
+
+.history-topic {
+  margin: 0.25rem 0 0.75rem;
+}
+
+.history-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.history-fields dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.history-fields dd {
+  margin: 0;
+}
+
+.history-rename {
+  margin: 0 0 0.75rem;
+}
+
+.history-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+
+/* Confirmation dialog */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+
+.dialog {
+  max-width: 32rem;
+  padding: 1rem 1.25rem;
+  border-radius: 0.5rem;
+  background: Canvas;
+  color: CanvasText;
+}
+
+.dialog h3 {
+  margin-top: 0;
+}
+
+/* Analytics */
+.analytics-page,
+.settings-page {
+  margin: 1.5rem 0;
+}
+
+.analytics {
+  margin: 1rem 0;
+}
+
+.analytics-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0;
+}
+
+.analytics-facts dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.analytics-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* Neutral bar: proportional to the cost, never a party ranking. */
+.cost-bar {
+  display: block;
+  height: 0.3rem;
+  margin-top: 0.15rem;
+  background: var(--border);
+  border-radius: 0.15rem;
+}
+
+.analytics-unavailable li + li {
+  margin-top: 0.3rem;
+}
+
+/* Settings */
+.settings-group + .settings-group {
+  margin-top: 1.5rem;
+}
+
+.settings-section {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  margin: 0.75rem 0;
+}
+
+.setting + .setting {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+}
+
+.setting-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.setting-source-default,
+.setting-restart {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--border);
+}
+
+.setting-source-env {
+  background: #6b7280;
+}
+
+.setting-pending {
+  background: #8a5a00;
+}
+
+.setting .hint p {
+  margin: 0.2rem 0;
+}
+
+/* Read by assistive technology only. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* External web sources (Phase 6): kept visibly apart from local
+   documents. */
+.external-citations {
+  border-left: 3px dashed var(--border, #9ca0b0);
+  padding-left: 0.5rem;
+}
+
+.external-citations li,
+.external-sources li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+}
+
+.external-meta {
+  font-size: 0.85em;
+}
+
+.external-marker {
+  font-family: monospace;
+  font-size: 0.9em;
+}
+
+.origin {
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 0 0.35rem;
+  border-radius: 0.25rem;
+  border: 1px solid currentColor;
+}
+
+.origin-external,
+.doc-origin-web {
+  border-style: dashed;
+}
+
+.external-sources {
+  margin-top: 1rem;
 }

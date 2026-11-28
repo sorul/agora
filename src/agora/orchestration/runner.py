@@ -6,6 +6,12 @@ shared between concurrent debates could commit or roll back another
 debate's half-done work; a private connection per run avoids that, and
 SQLite (WAL mode) serializes writes across connections.
 
+Web search: a run builds one `ExternalSearchService` (sharing its budget
+guard, cost ledger and `cost.updated` observer) only when a search
+provider is configured (`AGORA_SEARCH_PROVIDER`) and the debate has
+`web_search_enabled`; it is handed to the speak node and to the
+fact-check stage. Otherwise no search object exists.
+
 Outcomes:
 
 - a debate has no round or turn limit and never finishes by itself: it
@@ -38,7 +44,7 @@ Outcomes:
   `pricing_unavailable`, plus an `error` event explaining it in Spanish.
   The open round stays `running` until the moderator resumes or stops.
 - `LLMError`: status `failed` with a safe reason such as `llm_timeout`.
-- retrieval failures in documentary mode never end a debate: the turn
+- retrieval failures never end a debate: the turn
   just has no evidence (see `orchestration.grounding`).
 - a round verification that fails (invalid output, LLM error, source
   policy, timeout, unexpected error) or is refused by the budget:
@@ -147,9 +153,9 @@ pending questions in its own commit (`stopped`/`failed` → `cancelled`,
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
-from typing import Any, Literal, assert_never
+from typing import Any, Literal, Required, TypedDict, assert_never
 from uuid import uuid4
 
 import aiosqlite
@@ -162,7 +168,7 @@ from agora.billing.budget import (
   BudgetGuard,
   cost_eur,
 )
-from agora.billing.metered import CostUpdate
+from agora.billing.metered import CostObserver, CostUpdate
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.budget import BudgetChange, below_committed_message
@@ -201,7 +207,12 @@ from agora.llm.errors import (
 )
 from agora.llm.factory import build_metered_llm, build_pricing
 from agora.llm.ports import LLMClient
-from agora.observability import TraceRecorder, TraceStore, bind_log_context
+from agora.observability import (
+  TraceKind,
+  TraceRecorder,
+  TraceStore,
+  bind_log_context,
+)
 from agora.orchestration.challenges import (
   publish_challenges,
   trace_payload,
@@ -243,6 +254,9 @@ from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
   SqliteDocumentRepository,
 )
+from agora.persistence.sqlite.external_source_repository import (
+  SqliteExternalSourceRepository,
+)
 from agora.persistence.sqlite.memory_summary_repository import (
   SqliteMemorySummaryRepository,
 )
@@ -264,6 +278,13 @@ from agora.persistence.sqlite.trace_repository import SqliteTraceRepository
 from agora.persistence.sqlite.transaction import SqliteUnitOfWork, transaction
 from agora.persistence.sqlite.verification_repository import (
   SqliteVerificationRepository,
+)
+from agora.search.models import SearchLimits
+from agora.search.ports import SearchProvider
+from agora.search.service import (
+  ExternalSearchService,
+  build_search_provider,
+  search_capability_enabled,
 )
 from agora.shared.types import utc_now
 
@@ -371,6 +392,19 @@ class _Run:
     self.closing = False
 
 
+class TraceRecord(TypedDict, total=False):
+  """One event for `DebateRunner.trace_later` (`TraceRecorder.record`
+  arguments); `kind` is required. `current_round` stamps the debate's
+  latest round number when the event is written."""
+
+  kind: Required[TraceKind]
+  current_round: bool
+  round_number: int | None
+  intervention_id: str | None
+  agent_id: str | None
+  payload: Mapping[str, Any] | None
+
+
 class DebateRunner:
   """Starts, tracks and stops debate tasks."""
 
@@ -384,8 +418,12 @@ class DebateRunner:
     connect: Connect | None = None,
     retrieval_provider: RetrievalProvider | None = None,
     open_trace: Callable[[], Awaitable[TraceStore]] | None = None,
+    search_provider: SearchProvider | None = None,
   ) -> None:
     self._settings = settings
+    # The web search adapter (`AGORA_SEARCH_PROVIDER`); only used by
+    # debates with `web_search_enabled` while the capability is on.
+    self._search_provider = search_provider
     self._inner = inner_llm
     self._sink = sink
     self._checkpointer = checkpointer
@@ -397,6 +435,14 @@ class DebateRunner:
       lambda: SqliteTraceRepository.open(self._connect)
     )
     self._runs: dict[str, _Run] = {}
+    # Debates being deleted: a launch waits for the deletion to end (then
+    # finds the debate gone), and a deletion refuses a debate with a run.
+    self._deleting: dict[str, asyncio.Event] = {}
+    # Checkpoint threads a failed cleanup left behind, retried on the next
+    # deletion (in memory only: a restart forgets them).
+    self._orphan_threads: set[str] = set()
+    # The last background trace write of each debate (`trace_later`).
+    self._trace_tails: dict[str, asyncio.Task[None]] = {}
 
   @property
   def max_budget_eur(self) -> Decimal:
@@ -841,30 +887,103 @@ class DebateRunner:
       await publish_intervention(self._sink, debates, intervention)
       if question is not None:
         await publish_question(self._sink, question)
-      if dropped:
-        await self._announce_dropped(intervention, dropped)
+      if entry.kind is InterventionKind.TOPIC_CHANGE:
+        await self._announce_topic_change(intervention, dropped, command)
     finally:
       await conn.close()
     return intervention
 
-  async def _announce_dropped(
-    self, topic_change: Intervention, dropped: list[Challenge]
-  ) -> None:
-    """Publish and trace the challenges a topic change dropped."""
-    await publish_challenges(self._sink, 'challenge.resolved', dropped)
-    recorder = TraceRecorder(self._open_trace)
-    try:
-      for challenge in dropped:
-        await recorder.record(
-          topic_change.debate_id,
-          'challenge',
-          round_number=challenge.resolved_round,
-          intervention_id=topic_change.id,
-          agent_id=challenge.source_agent_id,
-          payload=trace_payload('dropped', challenge),
+  def trace_later(self, debate_id: str, events: Sequence[TraceRecord]) -> None:
+    """Record diagnostic events outside a run in the background, after
+    the events already scheduled for the debate (so a debate's events
+    keep their order) and without delaying the caller: a trace write may
+    wait for a run's write lock, and no ack or turn waits for it.
+    Fail-safe (see `TraceRecorder`); `flush_traces` waits for them."""
+    previous = self._trace_tails.get(debate_id)
+
+    async def write() -> None:
+      if previous is not None:
+        await asyncio.wait([previous])
+      recorder = TraceRecorder(self._open_trace)
+      try:
+        for event in events:
+          fields = dict(event)
+          if fields.pop('current_round', False):
+            fields['round_number'] = await self._current_round(debate_id)
+          await recorder.record(debate_id, **fields)  # type: ignore[arg-type]
+      finally:
+        await recorder.close()
+
+    task = asyncio.create_task(write())
+    self._trace_tails[debate_id] = task
+
+    def done(finished: asyncio.Task[None]) -> None:
+      if self._trace_tails.get(debate_id) is finished:
+        del self._trace_tails[debate_id]
+      if not finished.cancelled() and finished.exception() is not None:
+        logger.warning(
+          'Diagnostic trace events not stored',
+          extra={'event': 'trace.write_failed'},
+          exc_info=finished.exception(),
         )
-    finally:
-      await recorder.close()
+
+    task.add_done_callback(done)
+
+  async def _current_round(self, debate_id: str) -> int | None:
+    """The debate's latest round number (`None` without rounds or when
+    it cannot be read: a trace never fails for it)."""
+    try:
+      conn = await self._connect()
+      try:
+        rounds = await SqliteRoundRepository(conn).list_rounds(debate_id)
+      finally:
+        await conn.close()
+    except Exception:
+      return None
+    return max((r.number for r in rounds), default=None)
+
+  async def flush_traces(self) -> None:
+    """Wait until every trace event scheduled by `trace_later` is
+    written (or dropped)."""
+    while self._trace_tails:
+      await asyncio.wait(list(self._trace_tails.values()))
+
+  async def _announce_topic_change(
+    self,
+    topic_change: Intervention,
+    dropped: list[Challenge],
+    command: CommandRecord | None,
+  ) -> None:
+    """Publish the challenges a persisted topic change dropped, and
+    trace the change (`topic_changed`) and those challenges."""
+    if dropped:
+      await publish_challenges(self._sink, 'challenge.resolved', dropped)
+    events: list[TraceRecord] = [
+      {
+        'kind': 'topic_changed',
+        'round_number': topic_change.round_number or None,
+        'intervention_id': topic_change.id,
+        'agent_id': MODERATOR_SPEAKER_ID,
+        'payload': {
+          'topic': topic_change.content,
+          'topic_chars': len(topic_change.content),
+          'sequence': topic_change.sequence,
+          'dropped_challenges': len(dropped),
+          'command_id': None if command is None else command.command_id,
+        },
+      }
+    ]
+    events.extend(
+      {
+        'kind': 'challenge',
+        'round_number': challenge.resolved_round,
+        'intervention_id': topic_change.id,
+        'agent_id': challenge.source_agent_id,
+        'payload': trace_payload('dropped', challenge),
+      }
+      for challenge in dropped
+    )
+    self.trace_later(topic_change.debate_id, events)
 
   async def _read(self, debate_id: str) -> Debate | None:
     conn = await self._connect()
@@ -910,14 +1029,24 @@ class DebateRunner:
   async def _launch(
     self, debate_id: str, action: Action, *, end_round: bool = False
   ) -> None:
-    current = self._runs.get(debate_id)
-    if current is not None:
+    while True:
+      deleting = self._deleting.get(debate_id)
+      if deleting is not None:
+        # Mutually exclusive with `delete`: once it ends, the debate is
+        # either gone (`DebateNotFoundError` below) or still launchable.
+        await deleting.wait()
+        continue
+      current = self._runs.get(debate_id)
+      if current is None:
+        break
       if not current.settled:
         raise DebateAlreadyRunningError(debate_id)
       # A run that already recorded its outcome is only winding down.
       await self.wait(debate_id)
       if debate_id in self._runs:
         raise DebateAlreadyRunningError(debate_id)
+    # No await from the checks above to the registration: a concurrent
+    # `delete` sees either the deletion or the run, never neither.
     run = _Run()
     self._runs[debate_id] = run
     conn: aiosqlite.Connection | None = None
@@ -1035,6 +1164,56 @@ class DebateRunner:
       await conn.close()
     return True
 
+  async def delete(
+    self, debate_id: str, remove: Callable[[], Awaitable[bool]]
+  ) -> bool:
+    """Delete a debate without a run: `remove` deletes its rows (False
+    when it refused), then its checkpoint is dropped (`forget`).
+
+    False, without calling `remove`, while the debate has a run (being
+    prepared included) or another deletion. A launch arriving meanwhile
+    waits for the deletion, then raises `DebateNotFoundError`.
+    """
+    if debate_id in self._runs or debate_id in self._deleting:
+      return False
+    done = asyncio.Event()
+    self._deleting[debate_id] = done
+    try:
+      removed = await remove()
+    finally:
+      del self._deleting[debate_id]
+      done.set()
+    if removed:
+      await self.forget(debate_id)
+    return removed
+
+  async def forget(self, debate_id: str) -> None:
+    """Drop the LangGraph checkpoint of a deleted debate (thread id =
+    debate id), and those earlier failed cleanups left behind. Only for
+    debates without a run.
+
+    Best effort: the rows are already gone, so a failure is logged and
+    the thread retried on the next deletion (a restart forgets it: the
+    checkpoint then stays, unreachable, in the checkpoint database).
+    """
+    for thread_id in [debate_id, *sorted(self._orphan_threads)]:
+      try:
+        await self._checkpointer.adelete_thread(thread_id)
+      except asyncio.CancelledError:
+        # Cancelled (a client disconnect): retried like a failure.
+        self._orphan_threads.add(thread_id)
+        raise
+      except Exception as error:
+        self._orphan_threads.add(thread_id)
+        logger.warning(
+          'Debate %s: could not delete its checkpoint (%s: %s)',
+          thread_id,
+          type(error).__name__,
+          error,
+        )
+      else:
+        self._orphan_threads.discard(thread_id)
+
   async def wait(self, debate_id: str) -> None:
     """Wait until the debate task ends (for any reason)."""
     run = self._runs.get(debate_id)
@@ -1043,13 +1222,15 @@ class DebateRunner:
         await asyncio.shield(run.task)
 
   async def shutdown(self) -> None:
-    """Stop every running debate with reason `server_shutdown`."""
+    """Stop every running debate with reason `server_shutdown`, then
+    wait for the background trace writes."""
     await asyncio.gather(
       *(
         self.stop(debate_id, reason='server_shutdown')
         for debate_id in list(self._runs)
       )
     )
+    await self.flush_traces()
 
   async def _prepare(
     self, conn: aiosqlite.Connection, debate_id: str, action: Action
@@ -1130,6 +1311,14 @@ class DebateRunner:
     verifications = SqliteVerificationRepository(conn)
     challenges = SqliteChallengeRepository(conn)
     transactions = SqliteUnitOfWork(conn)
+    search = self._web_search(
+      conn,
+      debate,
+      budget=budget,
+      costs=costs,
+      lock=write_lock,
+      observer=publish_cost,
+    )
     memory = MemoryKeeper(
       debate_id=debate.id,
       initial_topic=debate.topic,
@@ -1192,28 +1381,64 @@ class DebateRunner:
         extraction_cache=verifications,
         retrieval_cache=retrieval_cache,
         trace=trace,
+        search=search,
+        max_searches_per_intervention=(
+          self._settings.search_max_per_intervention
+        ),
       ),
       status=debate.status,
       budget=budget,
       trace=trace,
       max_parallel_llm_calls=self._settings.max_parallel_llm_calls,
       write_lock=write_lock,
-      repetition=self._repetition(conn, debate),
+      repetition=self._repetition(conn),
+      search=search,
+    )
+
+  def _web_search(
+    self,
+    conn: aiosqlite.Connection,
+    debate: Debate,
+    *,
+    budget: BudgetGuard,
+    costs: SqliteCostRepository,
+    lock: asyncio.Lock,
+    observer: CostObserver,
+  ) -> ExternalSearchService | None:
+    """The run's web search: only when a provider is configured and the
+    debate opted in; otherwise `None` (no search object, no adapter
+    call). It shares the debate's budget guard and cost ledger."""
+    settings = self._settings
+    if not (
+      search_capability_enabled(settings) and debate.config.web_search_enabled
+    ):
+      return None
+    if self._search_provider is None:
+      self._search_provider = build_search_provider(settings)
+    return ExternalSearchService(
+      debate.id,
+      web_search_enabled=True,
+      provider=self._search_provider,
+      limits=SearchLimits.of(settings),
+      budget=budget,
+      costs=costs,
+      sources=SqliteExternalSourceRepository(conn, lock=lock),
+      fx_usd_to_eur=settings.usd_to_eur_rate,
+      observer=observer,
     )
 
   def _repetition(
-    self, conn: aiosqlite.Connection, debate: Debate
+    self, conn: aiosqlite.Connection
   ) -> RepetitionDetection | None:
-    """The run's repetition detection, or `None` when disabled. Only a
-    documentary debate embeds (its knowledge runtime is already in use);
-    a simulation debate keeps to the lexical signals, so a check never
-    loads an embedding model by itself."""
+    """The run's repetition detection, or `None` when disabled. It embeds
+    with the knowledge runtime (already in use for retrieval); without
+    one it keeps to the lexical signals, so a check never loads an
+    embedding model by itself."""
     settings = self._settings
     if not settings.repetition_detection_enabled:
       return None
     embed = None
-    documentary = debate.config.grounding_mode == 'documentary'
-    if documentary and self._retrieval is not None:
+    if self._retrieval is not None:
       embed = local_embedder(self._retrieval)
     return RepetitionDetection(
       flags=SqliteRepetitionFlagRepository(conn),

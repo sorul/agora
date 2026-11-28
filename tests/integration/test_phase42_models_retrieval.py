@@ -20,7 +20,11 @@ from agora.config import Settings
 from agora.llm.fake import FakeLLM
 from agora.llm.fake_responder import SpanishDebateResponder
 from agora.llm.ports import LLMRequest, LLMResponse
-from tests.api.helpers import PARTY_IDS, create_debate
+from tests.api.helpers import (
+  PARTY_IDS,
+  create_debate,
+  ensure_indexed_document,
+)
 from tests.api.test_documentary_debates import upload_programs
 from tests.api.test_moderator_commands import is_ack
 
@@ -169,13 +173,13 @@ def fact_check_records(client: TestClient, debate_id: str) -> list[Any]:
 
 
 def create(client: TestClient, **config: Any) -> Any:
+  ensure_indexed_document(client)
   return client.post(
     '/api/debates',
     json={
       'question': QUESTION,
       'party_ids': [PARTY_A, PARTY_B],
       'config': {
-        'grounding_mode': 'simulation',
         'pause_after_each_intervention': False,
         **config,
       },
@@ -207,7 +211,6 @@ def test_the_speaking_party_retrieves_its_own_programme(
   debate_id = create_debate(
     client,
     party_ids=[PARTY_A, PARTY_B],
-    grounding_mode='documentary',
     max_words_per_intervention=40,
     fact_check_enabled=False,
   )
@@ -309,7 +312,6 @@ def documentary_debate(client: TestClient) -> str:
   return create_debate(
     client,
     party_ids=[PARTY_A, PARTY_B],
-    grounding_mode='documentary',
     max_words_per_intervention=40,
   )
 

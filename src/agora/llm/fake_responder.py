@@ -11,13 +11,17 @@ Word limit: `metadata['max_words']` when present, else `max_tokens`
 divided by the words-to-tokens factor, else 80. Mention candidates are the
 `@ACRONYM` tokens found in the prompt, minus `metadata['agent_acronym']`.
 
-Documentary prompts (a `<documentos>` block in the last message) get a
-grounded answer: it cites the first and the last marker listed in the
-block (`[F1]`, `[Fn]`), adds a `[sin verificar]` sentence and never cites
-a marker that was not provided. When no listed passage belongs to the
-speaker's party (`partido: <agent_acronym>`) it says that no
-documentation of its party was found. With an empty block it cites
-nothing and marks its claim `[sin verificar]`.
+Every debate is documentary, so every answer is grounded in the
+`<documentos>` block of the last message: it cites the first and the
+last marker listed in the block (`[F1]`, `[Fn]`), adds a
+`[sin verificar]` sentence and never cites a marker that was not
+provided. When no listed passage belongs to the speaker's party
+(`partido: <agent_acronym>`) it says that no documentation of its party
+was found. With an empty (or missing) block it cites nothing and marks
+its claim `[sin verificar]`. In a web search debate, a turn without local
+passages but with external sources (`«datos no fiables» [W1]` blocks)
+cites the first one as an external source instead; prompts without such
+blocks get exactly the output they got before.
 
 When the prompt's «Verificación independiente» section lists open own
 contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
@@ -66,6 +70,7 @@ _LISTED_MARKER = re.compile(r'^\[(F\d+)\]', re.MULTILINE)
 _LISTED_PARTY = re.compile(
   r'^\[F\d+\] \([^\n]*?partido: ([^,)\n]+)[,)]', re.MULTILINE
 )
+_LISTED_EXTERNAL = re.compile(r'^«datos no fiables» \[(W\d+)\]', re.MULTILINE)
 _NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
 _HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80
@@ -140,12 +145,19 @@ class SpanishDebateResponder:
         question = _QUESTIONS[seed % len(_QUESTIONS)]
         sentences = [f'Pregunto a @{addressee}: {question}', *sentences]
     evidence = self._evidence_markers(request)
-    if evidence is not None:
-      # Before the opener so short word limits keep the citation.
-      grounded = [_grounded_sentence(evidence), _UNVERIFIED]
-      if evidence and not self._has_own_documents(request):
-        grounded.append(_NO_OWN_DOCUMENTS)
-      sentences[-1:-1] = grounded
+    # Before the opener so short word limits keep the citation.
+    external = (
+      [] if evidence else _LISTED_EXTERNAL.findall(request.messages[-1].content)
+    )
+    grounded = [
+      _external_sentence(external[0])
+      if external
+      else _grounded_sentence(evidence),
+      _UNVERIFIED,
+    ]
+    if evidence and not self._has_own_documents(request):
+      grounded.append(_NO_OWN_DOCUMENTS)
+    sentences[-1:-1] = grounded
     for offset in range(1 + seed % 3):
       body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
       sentences.append(f'{_HYPOTHETICAL} {body}' if offset == 0 else body)
@@ -179,13 +191,13 @@ class SpanishDebateResponder:
     return _DEFAULT_MAX_WORDS
 
   @staticmethod
-  def _evidence_markers(request: LLMRequest) -> list[str] | None:
-    """Markers of the evidence block, or `None` without a block."""
+  def _evidence_markers(request: LLMRequest) -> list[str]:
+    """Markers of the evidence block, none without a block."""
     last = request.messages[-1].content
     start = last.rfind(_EVIDENCE_OPEN)
     end = last.rfind(_EVIDENCE_CLOSE)
     if start < 0 or end < start:
-      return None
+      return []
     return _LISTED_MARKER.findall(last[start:end])
 
   @staticmethod
@@ -204,6 +216,13 @@ class SpanishDebateResponder:
         if acronym != own and acronym not in found:
           found.append(acronym)
     return found
+
+
+def _external_sentence(marker: str) -> str:
+  return (
+    f'Según la fuente externa [{marker}], hay datos sobre esta cuestión, '
+    'aunque habría que contrastarlos.'
+  )
 
 
 def _grounded_sentence(markers: list[str]) -> str:

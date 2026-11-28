@@ -297,13 +297,34 @@ function applyLive(
     }
     case 'round.completed': {
       const { round_number: number, status } = event.payload
+      const now = new Date().toISOString()
+      // The independent reviewer starts as soon as a round is completed:
+      // show its block at once as verifying, replaced by `round.verified`.
+      const verifying =
+        status === 'completed' &&
+        state.debate?.config.fact_check_enabled === true &&
+        !state.verifications.some((v) => v.round_number === number)
       return {
         ...state,
         rounds: state.rounds.map((r) =>
-          r.number === number
-            ? { ...r, status, ended_at: new Date().toISOString() }
-            : r,
+          r.number === number ? { ...r, status, ended_at: now } : r,
         ),
+        verifications: verifying
+          ? sortVerifications([
+              ...state.verifications,
+              {
+                round_number: number,
+                status: 'pending',
+                model: null,
+                error: null,
+                claim_count: 0,
+                cost_eur: null,
+                started_at: now,
+                completed_at: null,
+                findings: [],
+              },
+            ])
+          : state.verifications,
       }
     }
     case 'intervention.started': {

@@ -24,9 +24,10 @@ from agora.billing.models import (
 from agora.debate.budget import BudgetChange
 from agora.debate.challenges import Challenge
 from agora.debate.models import (
-  GROUNDING_MODES,
+  TITLE_MAX_LENGTH,
   Debate,
   DebateConfig,
+  DebateSummary,
   Intervention,
   Round,
 )
@@ -42,6 +43,7 @@ from agora.knowledge.models import (
 )
 from agora.observability.trace import TraceEvent
 from agora.personas.models import Participant
+from agora.settings_store.service import SettingEntry
 from agora.verification.models import (
   InterventionCorrection,
   RoundVerification,
@@ -105,10 +107,11 @@ class DebateConfigOut(_Out):
   max_words_per_intervention: int
   max_cost_eur: str
   web_search_enabled: bool
-  grounding_mode: str
   memory_recent_interventions: int
   fact_check_enabled: bool = True
   model: str | None = None
+  # Additive (Phase 6): summaries of turns older than the recent window.
+  memory_summary_enabled: bool = True
   # Phase 5 (additive): round-1 openings stream at once.
   parallel_openings: bool = True
   # Additive: pause after every party intervention.
@@ -121,8 +124,8 @@ class DebateConfigOut(_Out):
       max_cost_eur=format_eur(config.max_cost_eur),
       web_search_enabled=config.web_search_enabled,
       fact_check_enabled=config.fact_check_enabled,
-      grounding_mode=config.grounding_mode,
       memory_recent_interventions=config.memory_recent_interventions,
+      memory_summary_enabled=config.memory_summary_enabled,
       model=config.model,
       parallel_openings=config.parallel_openings,
       pause_after_each_intervention=config.pause_after_each_intervention,
@@ -130,22 +133,26 @@ class DebateConfigOut(_Out):
 
 
 class DebateDefaultsOut(DebateConfigOut):
-  """Defaults plus the grounding modes a new debate may choose and the
-  server cap on any budget (`max_budget_cap_eur`, the highest
-  `set_budget` amount accepted; `None` when not given)."""
+  """Defaults plus the server cap on any budget (`max_budget_cap_eur`,
+  the highest `set_budget` amount accepted; `None` when not given)."""
 
-  grounding_modes: list[str] = Field(
-    default_factory=lambda: [str(mode) for mode in GROUNDING_MODES]
-  )
   max_budget_cap_eur: str | None = None
+  # Phase 6: whether a search provider is configured, so a new debate
+  # may set `web_search_enabled`.
+  web_search_available: bool = False
 
   @classmethod
   def of(
-    cls, config: DebateConfig, *, max_budget_cap_eur: Decimal | None = None
+    cls,
+    config: DebateConfig,
+    *,
+    max_budget_cap_eur: Decimal | None = None,
+    web_search_available: bool = False,
   ) -> 'DebateDefaultsOut':
     return cls(
       **DebateConfigOut.of(config).model_dump(),
       max_budget_cap_eur=_optional_eur(max_budget_cap_eur),
+      web_search_available=web_search_available,
     )
 
 
@@ -160,12 +167,12 @@ class DebateConfigIn(BaseModel):
   max_words_per_intervention: int | None = None
   max_cost_eur: Decimal | None = None
   web_search_enabled: bool | None = None
-  grounding_mode: str | None = None
   memory_recent_interventions: int | None = None
   fact_check_enabled: bool | None = None
   model: str | None = None
   parallel_openings: bool | None = None
   pause_after_each_intervention: bool | None = None
+  memory_summary_enabled: bool | None = None
 
   def overrides(self) -> dict[str, Any]:
     return self.model_dump(exclude_none=True)
@@ -212,9 +219,12 @@ class DebateOut(_Out):
   """`status`: `created`, `running`, `paused`, `stopped`, `finished`,
   `failed`, `interrupted` or `awaiting_verification` (a round's
   verification failed; the moderator retries it or continues without
-  it, see the WebSocket controls)."""
+  it, see the WebSocket controls). `title` defaults to `Debate
+  DD/MM/YYYY HH:MM` of the UTC creation time and is renamed with
+  `PATCH /api/debates/{id}`."""
 
   id: str
+  title: str
   question: str
   party_ids: list[str]
   status: str
@@ -226,6 +236,7 @@ class DebateOut(_Out):
   def of(cls, debate: Debate) -> 'DebateOut':
     return cls(
       id=debate.id,
+      title=debate.title,
       question=debate.topic,
       party_ids=list(debate.party_ids),
       status=debate.status.value,
@@ -233,6 +244,83 @@ class DebateOut(_Out):
       created_at=debate.created_at,
       config=DebateConfigOut.of(debate.config),
     )
+
+
+TITLE_EMPTY = 'El título no puede estar vacío.'
+TITLE_TOO_LONG = (
+  f'El título no puede superar los {TITLE_MAX_LENGTH} caracteres.'
+)
+
+
+def _title(value: str) -> str:
+  value = value.strip()
+  if not value:
+    raise ValueError(TITLE_EMPTY)
+  if len(value) > TITLE_MAX_LENGTH:
+    raise ValueError(TITLE_TOO_LONG)
+  return value
+
+
+class DebateRenameIn(BaseModel):
+  model_config = ConfigDict(extra='forbid')
+
+  title: Annotated[str, AfterValidator(_title)]
+
+
+class HistoryPartyOut(_Out):
+  """`name` is `None` for a party no longer in the catalog."""
+
+  id: str
+  name: str | None
+
+
+class DebateHistoryEntryOut(_Out):
+  """One debate of the history (see `DebateSummary`): `model` is
+  resolved (the server default when the debate stored none) and
+  `duration_seconds` is derived from the round timestamps."""
+
+  id: str
+  title: str
+  question: str
+  party_ids: list[str]
+  parties: list[HistoryPartyOut]
+  created_at: datetime
+  status: str
+  status_reason: str | None
+  completed_rounds: int
+  intervention_count: int
+  total_cost_eur: str
+  duration_seconds: int | None
+  model: str
+
+  @classmethod
+  def of(
+    cls, summary: DebateSummary, *, default_model: str
+  ) -> 'DebateHistoryEntryOut':
+    return cls(
+      id=summary.id,
+      title=summary.title,
+      question=summary.topic,
+      party_ids=[p.id for p in summary.parties],
+      parties=[HistoryPartyOut(id=p.id, name=p.name) for p in summary.parties],
+      created_at=summary.created_at,
+      status=summary.status.value,
+      status_reason=summary.status_reason,
+      completed_rounds=summary.completed_rounds,
+      intervention_count=summary.intervention_count,
+      total_cost_eur=format_eur(summary.total_cost_eur),
+      duration_seconds=summary.duration_seconds,
+      model=summary.model or default_model,
+    )
+
+
+class DebateHistoryOut(_Out):
+  """A page of `GET /api/debates`; `total` counts every match."""
+
+  items: list[DebateHistoryEntryOut]
+  total: int
+  limit: int
+  offset: int
 
 
 class RoundOut(_Out):
@@ -264,6 +352,28 @@ class CitationOut(_Out):
   @classmethod
   def of(cls, citation: Citation) -> 'CitationOut':
     return cls.model_validate(citation.model_dump(mode='json'))
+
+
+class ExternalCitationOut(_Out):
+  """An external web source an intervention cited (`marker` `W1`.., per
+  turn) or a verdict used: always `origin` `external`, never a local
+  document. `retrieved_at` is when Agora retrieved it; `published_date`
+  is `None` when the provider did not give it (never invented);
+  `excerpt` is the provider's sanitized snippet (untrusted, never
+  sufficient proof by itself); `source_kind` one of `primary_source`,
+  `official_statistics`, `legislation`, `party_publication`,
+  `journalism`, `opinion`, `unknown`."""
+
+  marker: str
+  source_id: str
+  url: str
+  title: str | None
+  publisher: str
+  published_date: date | None
+  retrieved_at: datetime
+  excerpt: str
+  source_kind: str
+  origin: Literal['external'] = 'external'
 
 
 class InterventionCorrectionOut(_Out):
@@ -298,9 +408,13 @@ class InterventionOut(_Out):
   before markers were filtered have none and may still show the markers
   in `content`.
 
-  `evidence_status` is `None` in simulation mode, else `supported`,
+  `evidence_status` is `None` for moderator rows, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited
   markers that matched no passage retrieved for that turn.
+  `external_citations` (web search debates) lists the external sources
+  the turn cited with a `[Wn]` provided in that turn (`origin`
+  `external`), apart from the local `citations`; an unknown `[Wn]` is an
+  invalid marker.
 
   Moderator rows share the shape: `speaker_id` `moderator`, `kind`
   `moderator` (a message; `message_kind` `question`, `clarification`,
@@ -318,6 +432,7 @@ class InterventionOut(_Out):
   content: str
   addressed_to: list[str]
   citations: list[CitationOut]
+  external_citations: list[ExternalCitationOut] = Field(default_factory=list)
   evidence_status: str | None = None
   invalid_citation_markers: list[str] = Field(default_factory=list)
   created_at: datetime
@@ -435,6 +550,14 @@ class VerificationEvidenceOut(_Out):
   relation: str
   publication_date: date | None = None
   document_version: str | None = None
+  origin: Literal['local'] = 'local'
+
+
+class VerificationExternalEvidenceOut(ExternalCitationOut):
+  """An external source a verdict relies on (web search debates):
+  `marker` `W1`.. per claim, `relation` like local evidence."""
+
+  relation: str
 
 
 class VerificationFindingOut(_Out):
@@ -449,7 +572,12 @@ class VerificationFindingOut(_Out):
   (supporting and contradicting evidence from different versions or
   dates of one source or party: never resolved, `insufficient_evidence`),
   `undated_source` (rests only on undated documents) and
-  `multiple_versions` (rests on a source with other versions).
+  `multiple_versions` (rests on a source with other versions) and, in
+  web search debates, `external_only` (rests only on external search
+  results: uncertainty at least `medium`). `evidence` holds local
+  passages (`origin` `local`); `external_evidence` the external sources
+  the fact-checker found itself (`origin` `external`, with URL,
+  publisher, publication date and retrieval time).
 
   `ref` is the claim's short reference (`V-` + at least 6 hex, unique in
   the debate) shown to the speakers. `resolution` (`open`,
@@ -481,6 +609,9 @@ class VerificationFindingOut(_Out):
   from_cache: bool
   verified_at: datetime | None
   evidence: list[VerificationEvidenceOut]
+  external_evidence: list[VerificationExternalEvidenceOut] = Field(
+    default_factory=list
+  )
   resolution: str = 'open'
   resolved_by_intervention_id: str | None = None
   resolved_at: datetime | None = None
@@ -503,7 +634,7 @@ class RoundVerificationOut(_Out):
   event payload.
 
   `status`: `pending`, `completed`, `failed`, `paused`, `cancelled`,
-  `not_applicable` (simulation mode or fact-checking disabled: never
+  `not_applicable` (fact-checking disabled: never
   checked) or `skipped` (failed, then the moderator continued without
   it: never verified). `error` is a code such as
   `invalid_output: fact_check`, `truncated_output: claim_extraction` (the
@@ -701,6 +832,8 @@ class DocumentOut(_Out):
   source_key: str | None = None
   versions: list[DocumentVersionOut] = Field(default_factory=list)
   version_ambiguity: bool = False
+  origin: Literal['upload', 'web'] = 'upload'
+  origin_url: str | None = None
 
   @classmethod
   def of(
@@ -741,6 +874,8 @@ class DocumentOut(_Out):
         for v in group.versions
       ],
       version_ambiguity=group.ambiguous,
+      origin=document.origin,
+      origin_url=document.origin_url,
     )
 
 
@@ -763,6 +898,36 @@ class DocumentIngestOut(_Out):
 
   action: IngestionAction
   document: DocumentOut
+
+
+class ExternalSourceOut(_Out):
+  """An external source stored with a debate (`external_sources`), apart
+  from the local corpus. `published_date` is `None` when unknown (never
+  invented); `excerpt` is the sanitized provider snippet (untrusted).
+  `promoted` says whether the user added it to the local corpus;
+  `document_id` is that local document."""
+
+  source_id: str
+  url: str
+  title: str | None
+  publisher: str
+  published_date: date | None
+  retrieved_at: datetime
+  excerpt: str
+  source_kind: str
+  promoted: bool = False
+  document_id: str | None = None
+
+
+class ExternalSourcePromoteIn(BaseModel):
+  """`POST .../external-sources/{id}/promote` body. `confirm` must be
+  `true` (the user's explicit decision); `party_id` optionally assigns
+  the new document to an active party."""
+
+  model_config = ConfigDict(extra='forbid')
+
+  confirm: bool = False
+  party_id: str | None = None
 
 
 class ChunkOut(_Out):
@@ -979,3 +1144,73 @@ class DebateDiagnosticsOut(_Out):
   decisions: list[CoordinatorDecisionOut]
   warnings: list[DiagnosticWarningOut]
   limit: int
+
+
+class SettingEntryOut(_Out):
+  """One overridable setting (`GET /api/settings`).
+
+  `source`: `env` (an explicit environment or `.env` value; read-only,
+  `locked_by_env`), `override` (stored from the UI) or `default`.
+  `value` is the configured value; for `requires_restart` entries
+  `pending_restart` says it differs from the one the running
+  application uses. `type`: `boolean`, `integer`, `number`, `decimal`
+  (a string), `choice`, `model` or `string`; `nullable` ones accept
+  `null` (use the documented fallback). Bounds are inclusive
+  (`minimum`/`maximum`) or exclusive (`exclusive_*`), `None` when
+  unbounded.
+  """
+
+  key: str
+  group: str
+  section: str
+  label: str
+  description: str
+  type: str
+  nullable: bool
+  value: Any
+  default: Any
+  source: str
+  locked_by_env: bool
+  requires_restart: bool
+  pending_restart: bool
+  minimum: Any = None
+  exclusive_minimum: Any = None
+  maximum: Any = None
+  exclusive_maximum: Any = None
+  choices: list[str] | None = None
+
+  @classmethod
+  def of(cls, entry: SettingEntry) -> 'SettingEntryOut':
+    definition = entry.definition
+    return cls(
+      key=definition.key,
+      group=definition.group.value,
+      section=definition.section,
+      label=definition.label,
+      description=definition.description,
+      type=entry.type,
+      nullable=entry.nullable,
+      value=entry.value,
+      default=entry.default,
+      source=entry.source.value,
+      locked_by_env=entry.locked_by_env,
+      requires_restart=definition.requires_restart,
+      pending_restart=entry.pending_restart,
+      choices=None if entry.choices is None else list(entry.choices),
+      **entry.bounds,
+    )
+
+
+class SettingsOut(_Out):
+  """Application settings and new-debate defaults, kept apart."""
+
+  application: list[SettingEntryOut]
+  debate_defaults: list[SettingEntryOut]
+
+  @classmethod
+  def of(cls, entries: Iterable[SettingEntry]) -> 'SettingsOut':
+    out = [SettingEntryOut.of(e) for e in entries]
+    return cls(
+      application=[e for e in out if e.group == 'application'],
+      debate_defaults=[e for e in out if e.group == 'debate_defaults'],
+    )

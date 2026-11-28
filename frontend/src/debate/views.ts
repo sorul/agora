@@ -5,12 +5,12 @@ import type {
   ChallengeKind,
   ChunkOut,
   Citation,
+  ExternalCitation,
   ClaimKind,
   ClaimResolution,
   EvidenceRelation,
   EvidenceStatus,
   FindingFlag,
-  GroundingMode,
   Intervention,
   InterventionKind,
   ModeratorMessageKind,
@@ -51,10 +51,11 @@ export interface InterventionView {
   mentions: string[]
   streaming: boolean
   truncated: boolean
-  mode: GroundingMode
   // Known once completed; live text has none yet.
   evidenceStatus: EvidenceStatus | null
   citations: Citation[]
+  // Web search debates: cited external sources, apart from `citations`.
+  externalCitations: ExternalCitation[]
   invalidMarkers: string[]
   // Participants by `@HANDLE`, shared by every view of the debate.
   mentionTargets: Map<string, MentionTarget>
@@ -144,7 +145,6 @@ export type PassageState =
 
 export function interventionViews(state: DebateState): TranscriptView[] {
   const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
-  const mode = state.debate?.config.grounding_mode ?? 'simulation'
   const targets = mentionTargets(state.participants)
   const refs = findingRefs(state)
   const stored = state.interventions.map<TranscriptView>((i) => {
@@ -192,9 +192,9 @@ export function interventionViews(state: DebateState): TranscriptView[] {
       mentions: i.addressed_to.map((id) => byId.get(id)?.acronym ?? id),
       streaming: false,
       truncated: i.truncated,
-      mode,
       evidenceStatus: i.evidence_status ?? null,
       citations: i.citations ?? [],
+      externalCitations: i.external_citations ?? [],
       invalidMarkers: i.invalid_citation_markers ?? [],
       mentionTargets: targets,
       findingRefs: refs,
@@ -234,9 +234,9 @@ export function interventionViews(state: DebateState): TranscriptView[] {
       mentions: [],
       streaming: true,
       truncated: false,
-      mode,
       evidenceStatus: null,
       citations: [],
+      externalCitations: [],
       invalidMarkers: [],
       mentionTargets: targets,
       findingRefs: refs,
@@ -386,6 +386,12 @@ export function interventionAnchor(interventionId: string): string {
   return `intervention-${interventionId}`
 }
 
+// DOM id of an external citation of one intervention (`scope` is its
+// anchor), so its `[Wn]` markers can link to it.
+export function externalCitationAnchor(scope: string, marker: string): string {
+  return `${scope}-ext-${marker}`
+}
+
 // DOM id of a finding, so pending contradictions and markers link to it.
 export function findingAnchor(claimId: string): string {
   return `finding-${claimId}`
@@ -409,6 +415,20 @@ export interface EvidenceView {
   documentVersion: string | null
 }
 
+// An external source a verdict relies on (web search debates).
+export interface ExternalEvidenceView {
+  marker: string
+  sourceId: string
+  url: string
+  title: string | null
+  publisher: string
+  publishedDate: string | null
+  retrievedAt: string
+  sourceKind: string
+  relation: EvidenceRelation
+  excerpt: string
+}
+
 export interface FindingView {
   id: string
   interventionId: string
@@ -425,6 +445,8 @@ export interface FindingView {
   uncertainty: Uncertainty | null
   fromCache: boolean
   evidence: EvidenceView[]
+  // Web search debates: sources the fact-checker found on the web.
+  externalEvidence: ExternalEvidenceView[]
   // `null` in payloads older than Phase 3.1.
   ref: string | null
   roundNumber: number
@@ -438,7 +460,6 @@ export interface RoundVerificationView {
   roundNumber: number
   status: RoundVerificationStatus
   error: string | null
-  mode: GroundingMode
   // Current attempt; `null` for rounds verified before Phase 3.1.
   attempt: number | null
   // Oldest first.
@@ -462,7 +483,6 @@ export function verificationViews(
   state: DebateState,
 ): RoundVerificationView[] {
   const byId = new Map<string, Party>(state.participants.map((p) => [p.id, p]))
-  const mode = state.debate?.config.grounding_mode ?? 'simulation'
   const party = (id: string): PartyView => {
     const known = byId.get(id)
     return {
@@ -475,7 +495,6 @@ export function verificationViews(
     roundNumber: v.round_number,
     status: v.status,
     error: v.error,
-    mode,
     attempt: v.attempt ?? null,
     attempts: v.attempts ?? [],
     findings: v.findings.map((f) => ({
@@ -499,6 +518,18 @@ export function verificationViews(
         excerpt: e.excerpt,
         publicationDate: e.publication_date ?? null,
         documentVersion: e.document_version ?? null,
+      })),
+      externalEvidence: (f.external_evidence ?? []).map((e) => ({
+        marker: e.marker,
+        sourceId: e.source_id,
+        url: e.url,
+        title: e.title,
+        publisher: e.publisher,
+        publishedDate: e.published_date,
+        retrievedAt: e.retrieved_at,
+        sourceKind: e.source_kind,
+        relation: e.relation,
+        excerpt: e.excerpt,
       })),
       ref: f.ref ?? null,
       roundNumber: f.round_number ?? v.round_number,

@@ -3,14 +3,9 @@ import { parseEurInput } from '../api/format.ts'
 import type {
   DebateCreateInput,
   DebateDefaults,
-  GroundingMode,
   ModelProfile,
   Party,
 } from '../api/types.ts'
-import {
-  GROUNDING_MODE_DESCRIPTIONS,
-  GROUNDING_MODE_LABELS,
-} from '../debate/labels.ts'
 import {
   initialModelId,
   isWithinWords,
@@ -19,7 +14,7 @@ import {
   wordsRangeMessage,
 } from '../debate/models.ts'
 import { PartySelector } from './PartySelector.tsx'
-import { SimulationNotice } from './SimulationNotice.tsx'
+import { DebateNotice } from './DebateNotice.tsx'
 
 interface DebateSetupFormProps {
   parties: Party[]
@@ -29,7 +24,8 @@ interface DebateSetupFormProps {
   submitting: boolean
   serverErrors: string[]
   // Server validation messages by dotted body field, shown next to the
-  // field (`config.model`, `config.max_words_per_intervention`).
+  // field (`config.model`, `config.max_words_per_intervention`, `config`
+  // for a missing indexed document).
   serverFieldErrors?: Record<string, string>
   onSubmit: (input: DebateCreateInput) => void
 }
@@ -40,25 +36,29 @@ interface Limits {
 }
 
 type Errors = Partial<
-  Record<'question' | 'parties' | 'limits' | 'words', string>
+  Record<'question' | 'parties' | 'limits' | 'words' | 'memory', string>
 >
+
+function validMemory(value: string): boolean {
+  const number = Number(value)
+  return value.trim() !== '' && Number.isInteger(number) && number >= 1
+}
 
 const MODEL_FIELD = 'config.model'
 const WORDS_FIELD = 'config.max_words_per_intervention'
-const MODE_FIELD = 'config.grounding_mode'
-
-// Documentary first: it is the default for new debates.
-const MODE_ORDER: GroundingMode[] = ['documentary', 'simulation']
+// Every debate is documentary: the server refuses one without an
+// indexed document under `config`.
+const DOCUMENTS_FIELD = 'config'
 
 const NO_DOCUMENTS_HINT =
-  'Sube y indexa al menos un documento en la sección de documentos, o ' +
-  'elige el modo Simulación.'
+  'Ve a la sección de documentos para subir e indexar uno.'
 
 function validate(
   question: string,
   partyIds: string[],
   limits: Limits,
   profile: ModelProfile,
+  memoryRecent: string,
 ): Errors {
   const errors: Errors = {}
   if (question.trim() === '') {
@@ -75,6 +75,9 @@ function validate(
   }
   if (!isWithinWords(limits.maxWords, profile)) {
     errors.words = wordsRangeMessage(profile)
+  }
+  if (!validMemory(memoryRecent)) {
+    errors.memory = 'La memoria reciente debe incluir al menos 1 intervención.'
   }
   return errors
 }
@@ -98,7 +101,6 @@ export function DebateSetupForm({
     maxWords: String(defaults.max_words_per_intervention),
     maxCost: defaults.max_cost_eur,
   })
-  const [mode, setMode] = useState<GroundingMode>(defaults.grounding_mode)
   // Older servers omit it; the backend default is on.
   const [factCheck, setFactCheck] = useState(
     defaults.fact_check_enabled ?? true,
@@ -106,6 +108,21 @@ export function DebateSetupForm({
   // Older servers omit it; new debates pause to be read by default.
   const [autoPause, setAutoPause] = useState(
     defaults.pause_after_each_intervention ?? true,
+  )
+  const [memoryRecent, setMemoryRecent] = useState(
+    String(defaults.memory_recent_interventions ?? 10),
+  )
+  // Older servers omit these; the backend defaults are on.
+  const [memorySummary, setMemorySummary] = useState(
+    defaults.memory_summary_enabled ?? true,
+  )
+  const [parallelOpenings, setParallelOpenings] = useState(
+    defaults.parallel_openings ?? true,
+  )
+  // Only offered when a search provider is configured (D5).
+  const searchAvailable = defaults.web_search_available === true
+  const [webSearch, setWebSearch] = useState(
+    searchAvailable && defaults.web_search_enabled,
   )
   const [errors, setErrors] = useState<Errors>({})
 
@@ -129,7 +146,7 @@ export function DebateSetupForm({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const found = validate(question, partyIds, limits, profile)
+    const found = validate(question, partyIds, limits, profile, memoryRecent)
     setErrors(found)
     if (Object.keys(found).length > 0) {
       return
@@ -140,11 +157,13 @@ export function DebateSetupForm({
       config: {
         max_words_per_intervention: Number(limits.maxWords),
         max_cost_eur: parseEurInput(limits.maxCost),
-        grounding_mode: mode,
         model: profile.id,
         pause_after_each_intervention: autoPause,
-        // Only documentary debates are fact-checked.
-        ...(mode === 'documentary' ? { fact_check_enabled: factCheck } : {}),
+        fact_check_enabled: factCheck,
+        memory_recent_interventions: Number(memoryRecent),
+        memory_summary_enabled: memorySummary,
+        parallel_openings: parallelOpenings,
+        web_search_enabled: searchAvailable && webSearch,
       },
     })
   }
@@ -152,14 +171,11 @@ export function DebateSetupForm({
   const modelError = serverFieldErrors[MODEL_FIELD]
   // The local check wins: it describes the value being edited now.
   const wordsError = errors.words ?? serverFieldErrors[WORDS_FIELD]
-  const modeError = serverFieldErrors[MODE_FIELD]
-  const modes = [...defaults.grounding_modes].sort(
-    (a, b) => MODE_ORDER.indexOf(a) - MODE_ORDER.indexOf(b),
-  )
+  const documentsError = serverFieldErrors[DOCUMENTS_FIELD]
 
   return (
     <form className="setup" onSubmit={handleSubmit} noValidate>
-      <SimulationNotice mode={mode} factCheck={factCheck} />
+      <DebateNotice factCheck={factCheck} />
 
       <div className="field">
         <label htmlFor="question">Pregunta del debate</label>
@@ -180,54 +196,106 @@ export function DebateSetupForm({
       />
 
       <fieldset className="field">
-        <legend>Modo del debate</legend>
-        <div className="mode-options">
-          {modes.map((value) => (
-            <div key={value}>
-              <label>
-                <input
-                  type="radio"
-                  name="grounding-mode"
-                  value={value}
-                  checked={mode === value}
-                  onChange={() => setMode(value)}
-                  aria-describedby={`mode-${value}-help`}
-                />{' '}
-                {GROUNDING_MODE_LABELS[value]}
-              </label>
-              <p id={`mode-${value}-help`} className="hint">
-                {GROUNDING_MODE_DESCRIPTIONS[value]}
-              </p>
-            </div>
-          ))}
-        </div>
-        {modeError && (
+        <legend>Documentos y verificación</legend>
+        <p className="hint">
+          Las intervenciones se apoyan en los documentos locales indexados.
+        </p>
+        {documentsError && (
           <p role="alert" className="field-error">
-            {modeError} {NO_DOCUMENTS_HINT}
+            {documentsError} {NO_DOCUMENTS_HINT}
           </p>
         )}
-        {mode === 'documentary' && (
-          <>
-            <p className="hint">
-              Las intervenciones se apoyan en los documentos locales
-              indexados.
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={factCheck}
+            onChange={(e) => setFactCheck(e.target.checked)}
+            aria-describedby="fact-check-help"
+          />{' '}
+          Verificación de hechos
+        </label>
+        <p id="fact-check-help" className="hint">
+          Tras cada ronda, un verificador independiente evalúa las
+          afirmaciones únicamente con los documentos disponibles.
+        </p>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={searchAvailable && webSearch}
+            disabled={!searchAvailable}
+            onChange={(e) => setWebSearch(e.target.checked)}
+            aria-describedby="web-search-help"
+          />{' '}
+          Búsqueda web externa (opcional)
+        </label>
+        <p id="web-search-help" className="hint">
+          {searchAvailable
+            ? 'Permite consultar fuentes de internet además de los documentos ' +
+              'locales. Las fuentes externas no son de confianza: se marcan ' +
+              'como externas, nunca se añaden al índice local y su número y ' +
+              'coste están limitados por debate.'
+            : 'No disponible: no hay ningún proveedor de búsqueda configurado ' +
+              'en el servidor (archivo .env). El debate usará solo los ' +
+              'documentos locales.'}
+        </p>
+      </fieldset>
+
+      <fieldset className="field">
+        <legend>Memoria y aperturas</legend>
+        <div>
+          <label htmlFor="memoryRecent">
+            Intervenciones recientes en memoria
+          </label>
+          <input
+            id="memoryRecent"
+            type="number"
+            min={1}
+            step={1}
+            value={memoryRecent}
+            onChange={(e) => setMemoryRecent(e.target.value)}
+            aria-describedby={
+              errors.memory
+                ? 'memoryRecent-help memoryRecent-error'
+                : 'memoryRecent-help'
+            }
+          />
+          <p id="memoryRecent-help" className="hint">
+            Cuántas de las últimas intervenciones recibe cada portavoz
+            completas al preparar su turno.
+          </p>
+          {errors.memory && (
+            <p id="memoryRecent-error" className="field-error">
+              {errors.memory}
             </p>
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={factCheck}
-                onChange={(e) => setFactCheck(e.target.checked)}
-                aria-describedby="fact-check-help"
-              />{' '}
-              Verificación de hechos
-            </label>
-            <p id="fact-check-help" className="hint">
-              Solo en modo documental: tras cada ronda, un verificador
-              independiente evalúa las afirmaciones únicamente con los
-              documentos disponibles.
-            </p>
-          </>
-        )}
+          )}
+        </div>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={memorySummary}
+            onChange={(e) => setMemorySummary(e.target.checked)}
+            aria-describedby="memory-summary-help"
+          />{' '}
+          Resúmenes de memoria
+        </label>
+        <p id="memory-summary-help" className="hint">
+          Resume las intervenciones más antiguas para que los portavoces las
+          tengan presentes sin enviarlas completas (usa llamadas adicionales
+          al modelo).
+        </p>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={parallelOpenings}
+            onChange={(e) => setParallelOpenings(e.target.checked)}
+            aria-describedby="parallel-openings-help"
+          />{' '}
+          Aperturas en paralelo
+        </label>
+        <p id="parallel-openings-help" className="hint">
+          Las declaraciones de apertura de la primera ronda se generan a la
+          vez; desactívalo para que se generen una tras otra.
+        </p>
       </fieldset>
 
       <div className="field">

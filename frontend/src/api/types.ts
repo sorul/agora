@@ -43,10 +43,8 @@ export interface InterventionCorrection {
   kind: 'corrected' | 'acknowledged'
 }
 
-// `documentary` grounds interventions in the local indexed documents.
-export type GroundingMode = 'simulation' | 'documentary'
-
-// Validated support of a documentary intervention; `null` in simulation.
+// Validated support of an intervention (every debate is documentary);
+// `null` for moderator rows.
 export type EvidenceStatus = 'supported' | 'unsupported' | 'no_evidence'
 
 // A validated reference to a local passage. Citations are deduplicated
@@ -58,6 +56,47 @@ export interface Citation {
   page: number | null
   section: string | null
   excerpt: string
+}
+
+// Kind of an external web source (never implies the content is true).
+export type SourceKind =
+  | 'primary_source'
+  | 'official_statistics'
+  | 'legislation'
+  | 'party_publication'
+  | 'journalism'
+  | 'opinion'
+  | 'unknown'
+
+// An external web source an intervention cited (`[W1]`.., per turn):
+// never a local document. `published_date` is `null` when unknown;
+// `excerpt` is the provider's sanitized snippet (untrusted).
+export interface ExternalCitation {
+  marker: string
+  source_id: string
+  url: string
+  title: string | null
+  publisher: string
+  published_date: string | null
+  retrieved_at: string
+  excerpt: string
+  source_kind: SourceKind | string
+  origin: 'external'
+}
+
+// An external source stored with a debate, and whether the user added
+// it to the local corpus.
+export interface ExternalSourceOut {
+  source_id: string
+  url: string
+  title: string | null
+  publisher: string
+  published_date: string | null
+  retrieved_at: string
+  excerpt: string
+  source_kind: SourceKind | string
+  promoted: boolean
+  document_id: string | null
 }
 
 export interface Spokesperson {
@@ -83,15 +122,19 @@ export interface DebateConfig {
   max_words_per_intervention: number
   max_cost_eur: string
   web_search_enabled: boolean
-  grounding_mode: GroundingMode
   memory_recent_interventions: number
-  // Independent per-round fact-check; only applies to documentary mode.
+  // Independent per-round fact-check.
   fact_check_enabled: boolean
   // Pause after each party intervention (reason `auto_pause`); absent on
   // older servers.
   pause_after_each_intervention?: boolean
   // Catalog id of the model every speaker uses; absent on older servers.
   model?: string | null
+  // Summaries of the turns older than the recent window; absent on
+  // older servers.
+  memory_summary_enabled?: boolean
+  // Round-1 openings stream at once; absent on older servers.
+  parallel_openings?: boolean
 }
 
 // A model a new debate may choose (`GET /api/models`). Prices are EUR
@@ -108,23 +151,28 @@ export interface ModelProfile {
   default: boolean
 }
 
-// `GET /api/debates/defaults` also lists the selectable modes.
+// `GET /api/debates/defaults`.
 export interface DebateDefaults extends DebateConfig {
-  grounding_modes: GroundingMode[]
   // Server cap on any budget (`AGORA_MAX_BUDGET_EUR`); absent on older
   // servers.
   max_budget_cap_eur?: string | null
   // Default model id; its profile sets `max_words_per_intervention`.
   model?: string | null
+  // Whether a search provider is configured, so a new debate may set
+  // `web_search_enabled` (Phase 6); absent on older servers.
+  web_search_available?: boolean
 }
 
 export interface DebateConfigInput {
   max_words_per_intervention?: number
   max_cost_eur?: string
-  grounding_mode?: GroundingMode
   fact_check_enabled?: boolean
   pause_after_each_intervention?: boolean
   model?: string
+  memory_recent_interventions?: number
+  memory_summary_enabled?: boolean
+  parallel_openings?: boolean
+  web_search_enabled?: boolean
 }
 
 export interface DebateCreateInput {
@@ -135,6 +183,8 @@ export interface DebateCreateInput {
 
 export interface Debate {
   id: string
+  // Defaults to the creation date; renamed with `PATCH /api/debates/{id}`.
+  title: string
   question: string
   party_ids: string[]
   status: DebateStatus
@@ -180,6 +230,9 @@ export interface Intervention {
   // changes). REST/snapshot; live through `intervention.flagged`.
   // Absent before Phase 5.
   repetition_flags?: RepetitionFlag[]
+  // Web search debates (Phase 6): external sources cited with `[Wn]`,
+  // apart from the local `citations`. Absent before Phase 6.
+  external_citations?: ExternalCitation[]
 }
 
 export type RepetitionKind =
@@ -338,6 +391,8 @@ export type FindingFlag =
   | 'temporal_conflict'
   | 'undated_source'
   | 'multiple_versions'
+  // Web search debates: the verdict rests only on external sources.
+  | 'external_only'
 
 export interface VerificationEvidence {
   // `E1`, `E2`… numbered per claim.
@@ -351,6 +406,13 @@ export interface VerificationEvidence {
   // Snapshot of the document metadata at verification time.
   publication_date?: string | null
   document_version?: string | null
+  // Phase 6; absent in older payloads (always local).
+  origin?: 'local'
+}
+
+// An external source the fact-checker found itself (`W1`.. per claim).
+export interface VerificationExternalEvidence extends ExternalCitation {
+  relation: EvidenceRelation
 }
 
 export interface VerificationFinding {
@@ -381,6 +443,8 @@ export interface VerificationFinding {
   resolved_by_intervention_id?: string | null
   resolved_at?: string | null
   flags?: FindingFlag[]
+  // Web search debates (Phase 6); absent otherwise.
+  external_evidence?: VerificationExternalEvidence[]
 }
 
 export interface RoundVerification {
@@ -458,6 +522,10 @@ export interface DocumentOut {
   versions?: DocumentVersionOut[]
   // Some version is undated, or two share a date with different labels.
   version_ambiguity?: boolean
+  // `web`: an external source the user promoted to the local corpus
+  // (only its stored excerpt). Absent before Phase 6 (`upload`).
+  origin?: 'upload' | 'web'
+  origin_url?: string | null
 }
 
 export interface DocumentVersionOut {
@@ -585,4 +653,216 @@ export interface DebateDiagnostics {
   decisions: CoordinatorDecision[]
   warnings: DiagnosticWarning[]
   limit: number
+}
+
+// `GET /api/debates`: one entry of the debate history. `name` is null
+// for a party no longer in the catalog; `duration_seconds` is null while
+// a round is still open.
+export interface HistoryParty {
+  id: string
+  name: string | null
+}
+
+export interface DebateHistoryEntry {
+  id: string
+  title: string
+  question: string
+  party_ids: string[]
+  parties: HistoryParty[]
+  created_at: string
+  status: DebateStatus
+  status_reason: string | null
+  completed_rounds: number
+  intervention_count: number
+  total_cost_eur: string
+  duration_seconds: number | null
+  model: string
+}
+
+export interface DebateHistoryPage {
+  items: DebateHistoryEntry[]
+  // Every match, not only this page.
+  total: number
+  limit: number
+  offset: number
+}
+
+export type HistorySort = 'created_at' | 'duration' | 'cost'
+
+export type SortOrder = 'asc' | 'desc'
+
+// Filters of `GET /api/debates`; dates are local days (`YYYY-MM-DD`),
+// several parties must all take part, several statuses match any.
+export interface DebateHistoryQuery {
+  q?: string
+  partyIds?: string[]
+  statuses?: DebateStatus[]
+  createdFrom?: string
+  createdTo?: string
+  sort?: HistorySort
+  order?: SortOrder
+  limit?: number
+  offset?: number
+}
+
+export type ExportFormat = 'markdown' | 'json'
+
+// A downloaded export, named as the server suggests.
+export interface ExportFile {
+  blob: Blob
+  filename: string
+}
+
+// `GET /api/analytics` and `GET /api/debates/{id}/analytics`. Amounts
+// are decimal strings in euros. `usage` and its per-model, per-party and
+// per-round groups cover LLM calls only; `search` the external web
+// searches; `total_cost_eur` both. `reported_*` is `null` when no call
+// of the group reported usage: it is never invented.
+export interface UsageTotals {
+  calls: number
+  reported_calls: number
+  calls_without_reported_usage: number
+  failed_or_cancelled_calls: number
+  pending_calls: number
+  cost_eur: string
+  reported_cost_eur: string | null
+  estimated_cost_eur: string
+  reported_input_tokens: number | null
+  reported_output_tokens: number | null
+  estimated_input_tokens: number
+  estimated_output_tokens: number
+  avg_latency_ms: number | null
+}
+
+export interface RoleUsage extends UsageTotals {
+  role: string
+}
+
+export interface PartyUsage extends UsageTotals {
+  party_id: string
+}
+
+export interface RoundUsage extends UsageTotals {
+  round_number: number
+}
+
+export interface ModelUsage extends UsageTotals {
+  provider: string
+  model: string
+}
+
+export interface SearchUsage {
+  requests: number
+  failed_or_cancelled_requests: number
+  pending_requests: number
+  cost_eur: string
+  by_provider: { provider: string; requests: number; cost_eur: string }[]
+}
+
+// A metric without a persisted source; `reason` is English.
+export interface UnavailableMetric {
+  metric: string
+  reason: string
+}
+
+export interface RetrievalMetrics {
+  queries: number
+  avg_latency_ms: number | null
+  passages_retrieved: number
+  queries_without_results: number
+  cache_lookups: number
+  cache_hits: number
+  cache_hit_rate: number | null
+}
+
+export interface VerificationMetrics {
+  attempts: number
+  verdicts: number
+  cache_hits: number
+  cache_hit_rate: number | null
+  extraction_cache_hits: number
+}
+
+export interface CoordinationMetrics {
+  deterministic_selections: number
+  llm_assisted_selections: number
+  llm_fallbacks: number
+  repetition_events: number
+  repetition_by_kind: Record<string, number>
+  summaries_valid: number
+  summaries_rejected: number
+  interventions: number
+  interventions_per_summary: number | null
+}
+
+export interface GlobalAnalytics {
+  usage: UsageTotals
+  debates: number
+  completed_debates: number
+  avg_cost_per_completed_debate_eur: string | null
+  avg_duration_seconds: number | null
+  completed_debates_without_duration: number
+  by_model: ModelUsage[]
+  by_role: RoleUsage[]
+  search: SearchUsage
+  total_cost_eur: string
+  unavailable: UnavailableMetric[]
+}
+
+export interface DebateAnalytics {
+  debate_id: string
+  status: string
+  duration_seconds: number | null
+  usage: UsageTotals
+  by_party: PartyUsage[]
+  by_role: RoleUsage[]
+  by_round: RoundUsage[]
+  retrieval: RetrievalMetrics
+  verification: VerificationMetrics
+  coordination: CoordinationMetrics
+  search: SearchUsage
+  total_cost_eur: string
+  unavailable: UnavailableMetric[]
+}
+
+// `GET /api/settings`: one overridable, non-sensitive setting. `source`
+// `env` entries are read-only (`locked_by_env`). Labels and descriptions
+// come in Spanish from the server.
+export type SettingType =
+  | 'boolean'
+  | 'integer'
+  | 'number'
+  | 'decimal'
+  | 'choice'
+  | 'model'
+  | 'string'
+
+export type SettingSource = 'default' | 'override' | 'env'
+
+export type SettingValue = string | number | boolean | null
+
+export interface SettingEntry {
+  key: string
+  group: 'application' | 'debate_defaults'
+  section: string
+  label: string
+  description: string
+  type: SettingType
+  nullable: boolean
+  value: SettingValue
+  default: SettingValue
+  source: SettingSource
+  locked_by_env: boolean
+  requires_restart: boolean
+  pending_restart: boolean
+  minimum?: number | string | null
+  exclusive_minimum?: number | string | null
+  maximum?: number | string | null
+  exclusive_maximum?: number | string | null
+  choices?: string[] | null
+}
+
+export interface SettingsPayload {
+  application: SettingEntry[]
+  debate_defaults: SettingEntry[]
 }

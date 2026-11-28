@@ -41,11 +41,13 @@ from tests.orchestration.test_pause_resume import (
 from tests.orchestration.test_runner import Env, fake_llm, run_until
 
 env = test_runner.env
+pytestmark = test_runner.NO_THREAD_ERRORS
 
 INTERRUPTED = 'command_interrupted'
 
 
 def service_for(env: Env, runner: DebateRunner) -> ModeratorCommandService:
+  env.track(runner)
   return ModeratorCommandService(
     runner=runner,
     connect=lambda: open_database(env.settings.database_path),

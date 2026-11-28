@@ -66,11 +66,11 @@ def test_grounded_answers_respect_the_word_limit() -> None:
     assert len(responder(request(BLOCK, limit)).split()) <= limit
 
 
-def test_simulation_prompts_get_no_markers() -> None:
+def test_prompts_without_a_block_are_answered_without_evidence() -> None:
   text = SpanishDebateResponder()(request('Pregunta sin documentos'))
 
   assert MARKER.findall(text) == []
-  assert '[sin verificar]' not in text
+  assert '[sin verificar]' in text
 
 
 OFFICIAL_CLAIMS = (

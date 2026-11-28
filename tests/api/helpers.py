@@ -62,9 +62,30 @@ def install_round_stop(monkeypatch: pytest.MonkeyPatch) -> None:
   monkeypatch.setattr(WebSocketTestSession, 'receive_json', receive_json)
 
 
+# Every debate is documentary: creating one needs an indexed document.
+REFERENCE_DOCUMENT = (
+  'referencia.txt',
+  'Material de referencia sobre servicios públicos, sin partido.',
+)
+
+
+def ensure_indexed_document(client: TestClient) -> None:
+  """Upload a neutral reference document unless one is indexed."""
+  documents = client.get('/api/documents').json()
+  if any(d['status'] == 'indexed' for d in documents):
+    return
+  name, text = REFERENCE_DOCUMENT
+  response = client.post(
+    '/api/documents', files={'file': (name, text.encode())}
+  )
+  assert response.status_code == 201, response.text
+  assert response.json()['document']['status'] == 'indexed'
+
+
 def create_debate(client: TestClient, **config: Any) -> str:
   party_ids = config.pop('party_ids', PARTY_IDS[:3])
   rounds = int(config.pop('rounds', DEFAULT_ROUNDS))
+  ensure_indexed_document(client)
   response = client.post(
     '/api/debates',
     json={
@@ -72,7 +93,6 @@ def create_debate(client: TestClient, **config: Any) -> str:
       'party_ids': party_ids,
       'config': {
         'max_words_per_intervention': 20,
-        'grounding_mode': 'simulation',
         'pause_after_each_intervention': False,
         **config,
       },
@@ -98,6 +118,25 @@ def read_until(
     if predicate(message):
       return messages
   raise AssertionError('expected message never arrived')
+
+
+def read_until_all(
+  ws: WebSocketTestSession,
+  *predicates: Any,
+  limit: int = 5000,
+) -> list[dict[str, Any]]:
+  """Receive messages until each predicate held once, in any order: an
+  ack (sent by the command's task) and the events it confirms (sent by
+  the subscription's task) have no fixed order on the socket."""
+  pending = list(predicates)
+  messages: list[dict[str, Any]] = []
+  for _ in range(limit):
+    message = ws.receive_json()
+    messages.append(message)
+    pending = [p for p in pending if not p(message)]
+    if not pending:
+      return messages
+  raise AssertionError('expected messages never arrived')
 
 
 def is_final_status(message: dict[str, Any]) -> bool:

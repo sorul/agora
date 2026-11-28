@@ -11,6 +11,7 @@ import {
   SYSTEM_AGENT_LABELS,
   WARNING_KIND_LABELS,
 } from '../debate/labels.ts'
+import { codeLabel } from '../ui/reasonLabels.ts'
 
 export type DiagnosticsLoad =
   | { status: 'loading' }
@@ -23,6 +24,10 @@ interface DiagnosticsPanelProps {
   onRefresh: () => void
   // A refresh is in flight while older data stays on screen.
   refreshing?: boolean
+  // Downloads the structured diagnostic export (JSON) when given.
+  onExport?: () => void
+  exporting?: boolean
+  exportError?: string | null
 }
 
 const NUMBER = new Intl.NumberFormat('es-ES')
@@ -45,7 +50,7 @@ function purposeLabel(purpose: string): string {
 function modelUse(decision: CoordinatorDecision): string {
   if (decision.llm_used) return 'Usado'
   if (decision.fallback_reason !== null) {
-    return `Regla mantenida (${decision.fallback_reason})`
+    return `Regla mantenida (${codeLabel(decision.fallback_reason)})`
   }
   return decision.llm_called ? 'Consultado, sin cambio' : 'No consultado'
 }
@@ -56,6 +61,9 @@ export function DiagnosticsPanel({
   participants,
   onRefresh,
   refreshing = false,
+  onExport,
+  exporting = false,
+  exportError = null,
 }: DiagnosticsPanelProps) {
   return (
     <div className="diagnostics-body">
@@ -67,6 +75,30 @@ export function DiagnosticsPanel({
       >
         Actualizar
       </button>
+      {onExport !== undefined && (
+        <>
+          {' '}
+          <button
+            type="button"
+            className="secondary"
+            onClick={onExport}
+            disabled={exporting}
+            aria-describedby="diagnostics-export-help"
+          >
+            {exporting ? 'Exportando…' : 'Exportar diagnóstico'}
+          </button>
+          <p id="diagnostics-export-help" className="hint">
+            Archivo JSON técnico para investigar fallos: identificadores,
+            eventos, errores, modelos, tokens y costes. No incluye
+            credenciales, prompts ni el texto de los documentos.
+          </p>
+          {exportError !== null && (
+            <p className="alert alert-error" role="alert">
+              {`No se pudo exportar el diagnóstico: ${exportError}`}
+            </p>
+          )}
+        </>
+      )}
       {load.status === 'loading' && (
         <p role="status">Cargando diagnóstico…</p>
       )}
@@ -205,7 +237,7 @@ function Tables({
                 <td>
                   {d.reason === null
                     ? '—'
-                    : (DECISION_REASON_LABELS[d.reason] ?? d.reason)}
+                    : (DECISION_REASON_LABELS[d.reason] ?? codeLabel(d.reason))}
                 </td>
                 <td>
                   {d.eligible
@@ -238,7 +270,7 @@ function Tables({
                 <td>{w.round_number ?? '—'}</td>
                 <td>{warningLabel(w)}</td>
                 <td>{agentLabel(w.agent_id, participants)}</td>
-                <td>{w.reason ?? '—'}</td>
+                <td>{w.reason === null ? '—' : codeLabel(w.reason)}</td>
               </tr>
             ))}
           </tbody>
@@ -250,5 +282,7 @@ function Tables({
 
 function warningLabel(warning: DiagnosticWarning): string {
   const label = WARNING_KIND_LABELS[warning.kind] ?? warning.kind
-  return warning.detail === null ? label : `${label} (${warning.detail})`
+  return warning.detail === null
+    ? label
+    : `${label} (${codeLabel(warning.detail)})`
 }

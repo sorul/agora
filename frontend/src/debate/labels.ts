@@ -11,9 +11,9 @@ import type {
   EvidenceRelation,
   EvidenceStatus,
   FindingFlag,
-  GroundingMode,
   IngestAction,
   InterventionKind,
+  SourceKind,
   DiagnosticWarningKind,
   ModeratorMessageKind,
   RepetitionKind,
@@ -23,6 +23,7 @@ import type {
   VerificationStatus,
 } from '../api/types.ts'
 import type { CommandType } from './protocol.ts'
+import { codeLabel } from '../ui/reasonLabels.ts'
 
 export const STATUS_LABELS: Record<DebateStatus, string> = {
   created: 'Preparado',
@@ -92,7 +93,7 @@ export function reasonLabel(reason: string | null): string | null {
   if (reason.startsWith(CRASH_REASON_PREFIX)) {
     return CRASH_LABEL
   }
-  return REASON_LABELS[reason] ?? `Motivo: ${reason}`
+  return REASON_LABELS[reason] ?? `Motivo: ${codeLabel(reason)}`
 }
 
 export const DOCUMENT_STATUS_LABELS: Record<DocumentStatus, string> = {
@@ -121,23 +122,6 @@ export const INGEST_ACTION_LABELS: Record<IngestAction, string> = {
   failed: 'No se pudo indexar el documento',
 }
 
-export const GROUNDING_MODE_LABELS: Record<GroundingMode, string> = {
-  simulation: 'Simulación',
-  documentary: 'Documental',
-}
-
-// What each mode means, shown next to its radio in the setup form.
-export const GROUNDING_MODE_DESCRIPTIONS: Record<GroundingMode, string> = {
-  documentary:
-    'Los portavoces se basan en los documentos subidos (programas, etc.), ' +
-    'citan sus fuentes y cada ronda se verifica con un verificador ' +
-    'independiente. Requiere al menos un documento indexado.',
-  simulation:
-    'Sin documentos: el modelo improvisa las posturas de cada partido, ' +
-    'marcadas como [hipotético]. No hay citas ni verificación. Útil solo ' +
-    'para probar la mecánica del debate.',
-}
-
 export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
   supported: 'Con respaldo documental',
   unsupported: 'Sin respaldo documental',
@@ -156,7 +140,6 @@ export const FACT_CHECK_NOTE =
 
 export function roundVerificationLabel(
   status: RoundVerificationStatus,
-  mode: GroundingMode,
 ): string {
   switch (status) {
     case 'pending':
@@ -170,9 +153,7 @@ export function roundVerificationLabel(
     case 'cancelled':
       return 'Cancelada'
     case 'not_applicable':
-      return mode === 'simulation'
-        ? 'No aplica en modo simulación'
-        : 'No aplica: verificación desactivada'
+      return 'No aplica: verificación desactivada'
     case 'skipped':
       return 'Continuada sin verificación'
   }
@@ -270,6 +251,33 @@ export const FINDING_FLAG_LABELS: Record<FindingFlag, string> = {
   temporal_conflict: 'Conflicto temporal entre versiones',
   undated_source: 'Fuente sin fecha',
   multiple_versions: 'Existen otras versiones de la fuente — revisar',
+  external_only: 'Basado solo en fuentes externas',
+}
+
+// Kinds of external web sources; the kind never implies the content is
+// true.
+export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
+  primary_source: 'Fuente primaria',
+  official_statistics: 'Estadística oficial',
+  legislation: 'Legislación',
+  party_publication: 'Publicación de un partido',
+  journalism: 'Periodismo',
+  opinion: 'Opinión',
+  unknown: 'Tipo de fuente desconocido',
+}
+
+export function sourceKindLabel(kind: string): string {
+  return SOURCE_KIND_LABELS[kind as SourceKind] ?? kind
+}
+
+// `24/10/2026` from `2026-10-24` (no time zone shift); missing dates
+// are explicit, never invented.
+export function externalDateText(date: string | null): string {
+  if (date === null) return 'Fecha no disponible'
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  return match === null
+    ? `Publicado el ${date}`
+    : `Publicado el ${match[3]}/${match[2]}/${match[1]}`
 }
 
 // Unknown flags from a newer server are shown as they are.
@@ -399,6 +407,7 @@ export const PURPOSE_LABELS: Record<string, string> = {
   fact_check: 'Verificación',
   coordination: 'Coordinación',
   summary: 'Resumen de memoria',
+  search: 'Búsqueda web',
 }
 
 // Why the coordinator gave the turn; unknown reasons show verbatim.

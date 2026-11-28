@@ -10,7 +10,7 @@ import { formatEur } from '../api/format.ts'
 import { citation } from '../test/fixtures.ts'
 import { DebateStatusBar } from './DebateStatusBar.tsx'
 import { InterventionCard } from './InterventionCard.tsx'
-import { SimulationNotice } from './SimulationNotice.tsx'
+import { DebateNotice } from './DebateNotice.tsx'
 
 afterEach(cleanup)
 
@@ -32,27 +32,28 @@ describe('formatEur', () => {
   })
 })
 
-describe('SimulationNotice', () => {
-  it('states that the debate is a simulation without verification', () => {
-    render(<SimulationNotice />)
-
-    expect(
-      screen.getByText(
-        'Modo simulación: portavoces simulados. Las posturas son ' +
-          'argumentos hipotéticos, no posiciones oficiales de los ' +
-          'partidos, y no han sido verificadas con documentos.',
-      ),
-    ).toBeDefined()
-  })
-
-  it('explains the documentary mode without claiming fact-checking', () => {
-    render(<SimulationNotice mode="documentary" />)
+describe('DebateNotice', () => {
+  it('states that the statements are simulated, not official', () => {
+    render(<DebateNotice />)
 
     expect(screen.getByRole('note').textContent).toBe(
-      'Modo documental: las intervenciones citan documentos locales ' +
-        'indexados. Las afirmaciones marcadas como [sin verificar] no ' +
-        'tienen respaldo documental. No se ha realizado una verificación ' +
-        'independiente de los hechos.',
+      'Portavoces simulados: sus intervenciones no son posiciones ' +
+        'oficiales de los partidos. Las intervenciones citan documentos ' +
+        'locales indexados. Las afirmaciones marcadas como [sin verificar] ' +
+        'no tienen respaldo documental. No se ha realizado una ' +
+        'verificación independiente de los hechos.',
+    )
+    expect(screen.getByRole('note').textContent).not.toMatch(/modo/i)
+  })
+
+  it('mentions the independent fact-check only when it is on', () => {
+    render(<DebateNotice factCheck />)
+
+    expect(screen.getByRole('note').textContent).toMatch(
+      /Tras cada ronda, un verificador independiente evalúa/,
+    )
+    expect(screen.getByRole('note').textContent).not.toMatch(
+      /No se ha realizado/,
     )
   })
 })
@@ -264,7 +265,6 @@ describe('InterventionCard', () => {
       screen.getByRole('heading', { level: 3, name: 'Partido Alfa' }),
     ).toBeDefined()
     expect(screen.getByText('Ana Alfa')).toBeDefined()
-    expect(screen.getByText('Declaración simulada')).toBeDefined()
     expect(screen.getByText('Ronda 1 · Réplica')).toBeDefined()
     expect(screen.getByText('Se dirige a: PBE')).toBeDefined()
     expect(screen.getByText('Hablando…')).toBeDefined()
@@ -292,7 +292,7 @@ describe('InterventionCard', () => {
   })
 })
 
-describe('InterventionCard documentary mode', () => {
+describe('InterventionCard grounding', () => {
   function card(
     props: Partial<Parameters<typeof InterventionCard>[0]> = {},
   ) {
@@ -306,7 +306,6 @@ describe('InterventionCard documentary mode', () => {
         kind="opening"
         content="Ampliaremos el autobús [F1]."
         mentions={[]}
-        mode="documentary"
         evidenceStatus="supported"
         {...props}
       />,
@@ -321,13 +320,11 @@ describe('InterventionCard documentary mode', () => {
     card({ evidenceStatus: status })
 
     expect(screen.getByText(label)).toBeDefined()
-    expect(screen.queryByText('Declaración simulada')).toBeNull()
   })
 
-  it('keeps the simulated badge only in simulation mode', () => {
-    card({ mode: 'simulation', evidenceStatus: null })
+  it('shows no evidence badge before the status is known', () => {
+    card({ evidenceStatus: null })
 
-    expect(screen.getByText('Declaración simulada')).toBeDefined()
     expect(screen.queryByText(/respaldo documental/)).toBeNull()
   })
 
@@ -391,7 +388,6 @@ describe('InterventionCard documentary mode', () => {
         kind="opening"
         content="Texto [F1]."
         mentions={[]}
-        mode="documentary"
         evidenceStatus="supported"
         citations={[first]}
         passages={{

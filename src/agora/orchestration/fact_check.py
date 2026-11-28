@@ -4,7 +4,7 @@ After a round ends, `RoundFactCheckStage.run` verifies its interventions
 with the `FactChecker` and publishes `round.verified` (see
 `agora.verification.report`) once the outcome is persisted:
 
-- simulation mode or `fact_check_enabled = false`: `not_applicable`
+- `fact_check_enabled = false`: `not_applicable`
   (never checked, no LLM call); the debate continues;
 - verified: `completed`; the debate continues;
 - invalid verifier output or LLM error: `failed` with the service error
@@ -84,7 +84,11 @@ from agora.verification.prompts import (
   VERIFICATION_PURPOSE,
 )
 from agora.verification.report import round_report
-from agora.verification.service import FactChecker, RoundDiagnostics
+from agora.verification.service import (
+  FactChecker,
+  FactCheckSearch,
+  RoundDiagnostics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +131,7 @@ class VerificationAwaitingDecision(Exception):
 
 
 def fact_check_applies(debate: Debate) -> bool:
-  config = debate.config
-  return config.grounding_mode == 'documentary' and config.fact_check_enabled
+  return debate.config.fact_check_enabled
 
 
 class RoundFactCheckStage:
@@ -152,6 +155,8 @@ class RoundFactCheckStage:
     extraction_cache: ExtractionCache | None = None,
     retrieval_cache: RetrievalCache | None = None,
     trace: TraceRecorder | None = None,
+    search: FactCheckSearch | None = None,
+    max_searches_per_intervention: int = 2,
   ) -> None:
     self._llm = llm
     self._repo = verifications
@@ -169,6 +174,9 @@ class RoundFactCheckStage:
     self._extraction_cache = extraction_cache
     self._retrieval_cache = retrieval_cache
     self._trace = trace
+    # The run's web search (`None`: local corpus only, as before).
+    self._search = search
+    self._max_searches = max_searches_per_intervention
     self._pausing = False
 
   def cancel_as_pause(self) -> None:
@@ -348,7 +356,8 @@ class RoundFactCheckStage:
         self._documents,
         retrieval=self._retrieval,
         model=self._model,
-        web_search_enabled=debate.config.web_search_enabled,
+        search=self._search,
+        max_searches_per_intervention=self._max_searches,
         extraction_max_tokens=self._extraction_tokens,
         verification_max_tokens=self._verification_tokens,
         reasoning_effort=self._reasoning_effort,
@@ -365,7 +374,6 @@ class RoundFactCheckStage:
             i for i in interventions if i.round_number == round_number
           ],
           participants=participants,
-          web_search_enabled=debate.config.web_search_enabled,
           attempt=attempt,
         ),
         self._timeout,
@@ -544,4 +552,17 @@ def verification_payload(
     'llm_call_ids': list(diagnostics.llm_call_ids),
     'latency_ms': round(latency_ms, 1),
     'cost_eur': None if attempt.cost_eur is None else str(attempt.cost_eur),
+    # Web search debates only (no key otherwise: the local-only payload
+    # is unchanged).
+    **(
+      {
+        'web_searches': diagnostics.web_searches,
+        'web_search_failures': list(diagnostics.web_search_failures),
+        'external_source_ids': diagnostics.external_source_ids[
+          :DIAGNOSTIC_EVIDENCE_IDS
+        ],
+      }
+      if diagnostics.web_search
+      else {}
+    ),
   }

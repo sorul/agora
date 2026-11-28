@@ -231,7 +231,6 @@ def test_a_documentary_debate_exercises_every_phase5_feature(
         'party_ids': [A, B, C, D],
         'config': {
           'max_words_per_intervention': 60,
-          'grounding_mode': 'documentary',
           'pause_after_each_intervention': False,
           'memory_recent_interventions': 2,
         },
@@ -369,6 +368,28 @@ def downgrade_to_v17(path: Path) -> None:
     for table in PHASE5_TABLES:
       conn.execute(f'DROP TABLE {table}')
     conn.execute('ALTER TABLE cost_records DROP COLUMN latency_ms')
+    # Phase 6 (migration 24) added the debate title after Phase 5.
+    conn.execute('ALTER TABLE debates DROP COLUMN title')
+    # Migration 25 added the citation snapshot columns.
+    for column in (
+      'source_title',
+      'effective_date',
+      'publication_date',
+      'document_version',
+    ):
+      conn.execute(f'ALTER TABLE intervention_citations DROP COLUMN {column}')
+    # Migration 26 added the application setting overrides.
+    conn.execute('DROP TABLE app_settings')
+    # Migration 29 added the document origin.
+    conn.execute('DROP INDEX documents_origin_ref')
+    for column in ('origin', 'origin_url', 'origin_ref'):
+      conn.execute(f'ALTER TABLE documents DROP COLUMN {column}')
+    # Migration 28 added the external citations and verdict evidence.
+    conn.execute('DROP TABLE intervention_external_citations')
+    conn.execute('DROP TABLE claim_external_evidence')
+    # Migration 27 added the external evidence of web search.
+    conn.execute('DROP TABLE external_searches')
+    conn.execute('DROP TABLE external_sources')
     conn.execute(f'PRAGMA user_version = {PRE_PHASE5_VERSION}')
 
 
@@ -477,7 +498,6 @@ def test_a_pre_phase5_database_upgrades_and_stays_readable(
     paused = create_debate(
       client,
       party_ids=PARTIES,
-      grounding_mode='documentary',
       max_words_per_intervention=40,
       rounds=2,
       parallel_openings=False,

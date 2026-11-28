@@ -27,6 +27,28 @@ event: duration, passages returned, top / lowest returned score
 (`no_index`, `no_documents`, `below_min_score`, `filtered_out`). Neither
 ever carries the query or any passage text.
 
+Web search (Phase 6, only when the global capability and the debate's
+`web_search_enabled` are both on, see `orchestration.runner`): local
+retrieval always runs first. `search_external` then searches the web
+only when the turn's local evidence is insufficient: fewer than
+`WEB_SEARCH_MIN_LOCAL_PASSAGES` passages above the retrieval's minimum
+score (an empty result or a failed retrieval included). It makes at most
+one search per intervention (its `scope`, also bounded by the service's
+per-intervention and per-debate limits), and the query is only the
+moderator's directed question that the turn answers, else the current
+topic (the initial question or the moderator's latest topic change),
+bounded to `MAX_WEB_QUERY_CHARS`: never conversation history nor local
+document text. Equivalent queries of the debate are answered by the
+service from its stored results (no new request), so several speakers
+on one topic share one search. The results are numbered `W1..Wn` for
+the turn; `validate_citations` then accepts only the `[Wn]` provided in
+that turn (anything else is an invalid marker, like an unknown `[Fn]`)
+and the valid ones become `Intervention.external_citations`. Any search
+failure (timeout, provider error, budget or pricing refusal, limit
+reached, disabled adapter) is logged (`search.skipped`) and the turn goes
+on with its local evidence only: no source is ever fabricated. Without
+the capability no search object exists and none of this runs.
+
 Each passage carries its document's temporal metadata (`SourceContext`),
 joined from SQLite by `document_id` with one `list_documents` query per
 turn (Qdrant payloads are never used for it). A missing row or a failed
@@ -39,6 +61,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
+from typing import Protocol
 
 from agora.debate.models import EvidenceStatus, Intervention
 from agora.knowledge.cache import RetrievalCache
@@ -54,6 +77,7 @@ from agora.knowledge.ports import RetrievalLogRepository
 from agora.knowledge.retrieval import RetrievalReport, RetrievalService
 from agora.observability.context import bind_log_context
 from agora.observability.trace import TraceRecorder
+from agora.search.models import ExternalCitation, ExternalSource, SearchOutcome
 from agora.verification.ports import DocumentLookup
 
 logger = logging.getLogger(__name__)
@@ -68,6 +92,27 @@ DIAGNOSTIC_DOCUMENT_IDS = 20
 # `[F1]`, `[F1, F3]`, `[F1; F2]`; chained markers match one by one.
 _MARKER_GROUP = re.compile(r'\[\s*(F\d+(?:\s*[,;]\s*F\d+)*)\s*\]')
 _MARKER = re.compile(r'F(\d+)')
+# Web search debates also parse `[W1]` (and mixed groups `[F1, W2]`).
+_WEB_MARKER_GROUP = re.compile(r'\[\s*([FW]\d+(?:\s*[,;]\s*[FW]\d+)*)\s*\]')
+_WEB_MARKER = re.compile(r'([FW])(\d+)')
+
+WEB_SEARCH_MIN_LOCAL_PASSAGES = 2
+"""Local passages below which a turn of a web search debate searches."""
+MAX_WEB_QUERY_CHARS = 300
+
+
+class WebSearch(Protocol):
+  """The part of `ExternalSearchService` the speak node uses."""
+
+  async def search(
+    self,
+    query: str,
+    *,
+    agent_id: str,
+    scope: str,
+    round_number: int = 0,
+    intervention_id: str | None = None,
+  ) -> SearchOutcome: ...
 
 
 @dataclass(frozen=True)
@@ -85,10 +130,24 @@ class EvidencePassage:
 
 
 @dataclass(frozen=True)
+class ExternalPassage:
+  """An external search result provided to one turn, under its per-turn
+  marker (`W1`..)."""
+
+  marker: str
+  source: ExternalSource
+
+  @property
+  def label(self) -> str:
+    return f'[{self.marker}]'
+
+
+@dataclass(frozen=True)
 class CitationOutcome:
   citations: tuple[Citation, ...]
   invalid_markers: tuple[str, ...]
   evidence_status: EvidenceStatus
+  external_citations: tuple[ExternalCitation, ...] = ()
 
 
 def build_retrieval_query(
@@ -114,33 +173,126 @@ def number_passages(
   )
 
 
+def number_external(
+  sources: Sequence[ExternalSource],
+) -> tuple[ExternalPassage, ...]:
+  """Markers `W1..Wn` in the order the search returned the sources."""
+  return tuple(
+    ExternalPassage(marker=f'W{n}', source=s)
+    for n, s in enumerate(sources, start=1)
+  )
+
+
 def validate_citations(
-  text: str, evidence: Sequence[EvidencePassage]
+  text: str,
+  evidence: Sequence[EvidencePassage],
+  external: Sequence[ExternalPassage] | None = None,
 ) -> CitationOutcome:
   """Citations for the valid markers of `text`, in first-appearance
-  order and without duplicates; unknown markers are returned verbatim."""
+  order and without duplicates; unknown markers are returned verbatim.
+
+  `external` is `None` without web search (only `[Fn]` are parsed, as
+  before); otherwise the external sources of this turn (possibly none),
+  and `[Wn]` markers are validated against them. Evidence is "cited"
+  when any local or external marker is valid."""
   by_marker = {e.marker: e for e in evidence}
+  by_web = {e.marker: e for e in external or ()}
   citations: list[Citation] = []
+  web: list[ExternalCitation] = []
   cited: set[str] = set()
   invalid: list[str] = []
-  for group in _MARKER_GROUP.finditer(text):
-    for number in _MARKER.findall(group.group(1)):
-      marker = f'F{int(number)}'
-      found = by_marker.get(marker)
-      if found is None:
-        label = f'[{marker}]'
-        if label not in invalid:
-          invalid.append(label)
-      elif marker not in cited:
-        cited.add(marker)
+  for marker in _markers(text, web=external is not None):
+    found = by_marker.get(marker)
+    source = by_web.get(marker)
+    if found is None and source is None:
+      label = f'[{marker}]'
+      if label not in invalid:
+        invalid.append(label)
+    elif marker not in cited:
+      cited.add(marker)
+      if found is not None:
         citations.append(_citation(found.passage))
-  if not evidence:
+      elif source is not None:
+        web.append(ExternalCitation.of(marker, source.source))
+  if not evidence and not by_web:
     status = EvidenceStatus.NO_EVIDENCE
-  elif citations:
+  elif citations or web:
     status = EvidenceStatus.SUPPORTED
   else:
     status = EvidenceStatus.UNSUPPORTED
-  return CitationOutcome(tuple(citations), tuple(invalid), status)
+  return CitationOutcome(tuple(citations), tuple(invalid), status, tuple(web))
+
+
+def _markers(text: str, *, web: bool) -> list[str]:
+  """Every cited marker of `text` (`F3`, and `W2` with web search), in
+  order of appearance, normalized (`F03` is `F3`)."""
+  if not web:
+    return [
+      f'F{int(number)}'
+      for group in _MARKER_GROUP.finditer(text)
+      for number in _MARKER.findall(group.group(1))
+    ]
+  return [
+    f'{letter}{int(number)}'
+    for group in _WEB_MARKER_GROUP.finditer(text)
+    for letter, number in _WEB_MARKER.findall(group.group(1))
+  ]
+
+
+def needs_web_search(evidence: Sequence[EvidencePassage]) -> bool:
+  """The selective search rule: local evidence is insufficient."""
+  return len(evidence) < WEB_SEARCH_MIN_LOCAL_PASSAGES
+
+
+def build_web_query(topic: str, directed: str | None) -> str:
+  """The directed question the turn answers, else the current topic,
+  bounded: never history nor document text."""
+  text = (directed or '').strip() or topic.strip()
+  return ' '.join(text.split())[:MAX_WEB_QUERY_CHARS]
+
+
+async def search_external(
+  search: WebSearch | None,
+  evidence: Sequence[EvidencePassage],
+  query: str,
+  *,
+  debate_id: str,
+  agent_id: str,
+  round_number: int,
+  intervention_id: str,
+) -> tuple[ExternalPassage, ...] | None:
+  """The turn's external sources: `None` without web search (no search
+  object), empty when local evidence suffices or the search failed."""
+  if search is None:
+    return None
+  if not needs_web_search(evidence):
+    return ()
+  try:
+    outcome = await search.search(
+      query,
+      agent_id=agent_id,
+      scope=intervention_id,
+      round_number=round_number,
+      intervention_id=intervention_id,
+    )
+  except Exception as error:
+    # Never blocks the turn: local evidence only, nothing fabricated.
+    code = getattr(error, 'code', None) or getattr(error, 'reason', None)
+    logger.warning(
+      'Debate %s: web search skipped for %s (%s); local evidence only',
+      debate_id,
+      intervention_id,
+      code or type(error).__name__,
+      extra={
+        'event': 'search.skipped',
+        'debate_id': debate_id,
+        'agent_id': agent_id,
+        'intervention_id': intervention_id,
+        'error': code or type(error).__name__,
+      },
+    )
+    return ()
+  return number_external(outcome.sources)
 
 
 async def retrieve_evidence(

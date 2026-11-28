@@ -32,6 +32,8 @@ def slow_settings(tmp_path: Path) -> Settings:
     _env_file=None,
     data_dir=tmp_path / 'data',
     fake_stream_delay_seconds=0.02,
+    # Debates need an indexed document; never load a real model.
+    embedding_backend='hashing',
   )
 
 
@@ -43,7 +45,10 @@ def test_pause_and_resume_are_acknowledged_after_persisting(
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
       ws.send_json({'type': 'start', 'command_id': 'c-start'})
-      read_until(ws, is_token)
+      # The start ack may follow the first token: wait for both.
+      started = read_until(ws, is_ack)
+      if not any(is_token(m) for m in started):
+        read_until(ws, is_token)
       ws.send_json({'type': 'pause', 'command_id': 'c-pause'})
       paused = read_until(ws, is_ack)
       detail = client.get(f'/api/debates/{debate_id}').json()

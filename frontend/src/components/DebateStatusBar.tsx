@@ -23,6 +23,8 @@ interface DebateStatusBarProps {
   speaking?: PartyView | null
   // Label (or id) of the model every speaker uses.
   model?: string | null
+  // Whether the debate may search the web; `null` hides it.
+  webSearch?: boolean | null
 }
 
 // Statuses whose outcome is always explained to the moderator.
@@ -54,6 +56,7 @@ export function DebateStatusBar({
   currentTopic = null,
   speaking = null,
   model = null,
+  webSearch = null,
 }: DebateStatusBarProps) {
   // `pausing` carries the pause reason; its own explanation says more.
   const explanation = !EXPLAINED.includes(status)
@@ -89,6 +92,12 @@ export function DebateStatusBar({
           <div>
             <dt>Modelo</dt>
             <dd>{model}</dd>
+          </div>
+        )}
+        {webSearch !== null && (
+          <div className="web-search-state">
+            <dt className="visually-hidden">Búsqueda web</dt>
+            <dd>{`Búsqueda web: ${webSearch ? 'activada' : 'desactivada'}`}</dd>
           </div>
         )}
         {speaking !== null && (

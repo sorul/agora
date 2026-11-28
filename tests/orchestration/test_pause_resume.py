@@ -37,11 +37,13 @@ from tests.orchestration import test_runner
 from tests.orchestration.test_runner import (
   Env,
   RecordingBus,
+  close_runners,
   fake_llm,
   run_until,
 )
 
 env = test_runner.env
+pytestmark = test_runner.NO_THREAD_ERRORS
 
 PAUSE = 'moderator_pause'
 
@@ -352,6 +354,7 @@ def spent(debate_id: str, amount: Decimal) -> CostRecord:
 
 
 def service_for(env: Env, runner: DebateRunner) -> ModeratorCommandService:
+  env.track(runner)
   return ModeratorCommandService(
     runner=runner,
     connect=lambda: open_database(env.settings.database_path),
@@ -492,6 +495,7 @@ async def test_resume_after_a_restart_continues_the_cut_round(
     )
     assert outcome.status == 'accepted'
     await run_until(env, second, rounds=1)
+    await close_runners([second])
 
   assert (await status_of(env))[0] is DebateStatus.STOPPED
   after = await interventions(env)

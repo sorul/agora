@@ -592,4 +592,140 @@ MIGRATIONS: tuple[str, ...] = (
     created_at TEXT NOT NULL
   );
   """,
+  # 24: Phase 6 debate titles. A moderator-editable name; new debates get
+  # `Debate DD/MM/YYYY HH:MM` of their local creation time
+  # (`agora.debate.models.default_title`), and rows stored before get the
+  # same title derived from their `created_at`.
+  """
+  ALTER TABLE debates ADD COLUMN title TEXT NOT NULL DEFAULT '';
+  UPDATE debates
+    SET title = 'Debate '
+      || strftime('%d/%m/%Y %H:%M', created_at, 'localtime');
+  """,
+  # 25: Phase 6 citation traceability. Each citation snapshots the cited
+  # document's metadata when written, so exports stay meaningful after the
+  # document is removed; rows stored before take it from the documents
+  # that still exist (the others keep `NULL`).
+  """
+  ALTER TABLE intervention_citations ADD COLUMN source_title TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN effective_date TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN publication_date TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN document_version TEXT;
+  UPDATE intervention_citations
+    SET source_title = d.source_title,
+      effective_date = d.effective_date,
+      publication_date = d.publication_date,
+      document_version = d.document_version
+    FROM documents d
+    WHERE d.id = intervention_citations.document_id;
+  """,
+  # 26: Phase 6 application settings. Only the moderator's explicit
+  # overrides of whitelisted, non-sensitive settings (`agora.settings_
+  # store`): key -> JSON value. Environment values and credentials are
+  # never stored here.
+  """
+  CREATE TABLE app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  """,
+  # 27: Phase 6 external evidence (`agora.search`), kept apart from the
+  # document corpus and never indexed. `external_sources` holds each
+  # source exactly as first retrieved in a debate (stable id = hash of
+  # the canonical URL); `external_searches` logs every launched search
+  # (the dedup key is `query_hash`; `source_ids` is a JSON array of the
+  # results; `cost_call_id` is its last ledger row). Both cascade from
+  # `debates`.
+  """
+  CREATE TABLE external_sources (
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT,
+    publisher TEXT NOT NULL,
+    published_date TEXT,
+    last_updated TEXT,
+    retrieved_at TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK (
+      source_kind IN (
+        'primary_source', 'official_statistics', 'legislation',
+        'party_publication', 'journalism', 'opinion', 'unknown'
+      )
+    ),
+    provider TEXT NOT NULL,
+    query_hash TEXT NOT NULL,
+    PRIMARY KEY (debate_id, source_id)
+  );
+
+  CREATE TABLE external_searches (
+    id INTEGER PRIMARY KEY,
+    debate_id TEXT NOT NULL REFERENCES debates (id) ON DELETE CASCADE,
+    query TEXT NOT NULL,
+    query_hash TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL
+      CHECK (status IN ('completed', 'failed', 'cancelled')),
+    result_count INTEGER NOT NULL DEFAULT 0,
+    dropped_count INTEGER NOT NULL DEFAULT 0,
+    source_ids TEXT NOT NULL DEFAULT '[]',
+    cost_call_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX external_searches_debate_query
+    ON external_searches (debate_id, query_hash);
+  """,
+  # 28: Phase 6 external citations. `intervention_external_citations`
+  # lists the external sources an intervention cited (`marker` `W1`..,
+  # per turn) and `claim_external_evidence` those a verdict relied on
+  # (with their `relation`); both point at the debate's stored source
+  # (its exact first retrieval, so a historical citation stays
+  # inspectable) and cascade from the intervention / claim and from
+  # `external_sources` (itself cascading from `debates`).
+  """
+  CREATE TABLE intervention_external_citations (
+    intervention_id TEXT NOT NULL
+      REFERENCES interventions (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    marker TEXT NOT NULL,
+    debate_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY (intervention_id, position),
+    FOREIGN KEY (debate_id, source_id)
+      REFERENCES external_sources (debate_id, source_id) ON DELETE CASCADE
+  );
+  CREATE INDEX intervention_external_citations_source
+    ON intervention_external_citations (debate_id, source_id);
+
+  CREATE TABLE claim_external_evidence (
+    claim_id TEXT NOT NULL REFERENCES claims (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    marker TEXT NOT NULL,
+    debate_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    relation TEXT NOT NULL
+      CHECK (relation IN ('supports', 'contradicts', 'context')),
+    PRIMARY KEY (claim_id, position),
+    FOREIGN KEY (debate_id, source_id)
+      REFERENCES external_sources (debate_id, source_id) ON DELETE CASCADE
+  );
+  CREATE INDEX claim_external_evidence_source
+    ON claim_external_evidence (debate_id, source_id);
+  """,
+  # 29: Phase 6 document origin. `upload` for every document the user
+  # uploaded (all rows stored before); `web` for an external source the
+  # user explicitly promoted to the local corpus, with its URL and
+  # `origin_ref` (`<debate_id>/<source_id>`: one promotion per debate
+  # source). Set when the row is inserted, never by a re-save.
+  """
+  ALTER TABLE documents ADD COLUMN origin TEXT NOT NULL DEFAULT 'upload'
+    CHECK (origin IN ('upload', 'web'));
+  ALTER TABLE documents ADD COLUMN origin_url TEXT;
+  ALTER TABLE documents ADD COLUMN origin_ref TEXT;
+  CREATE INDEX documents_origin_ref ON documents (origin_ref);
+  """,
 )

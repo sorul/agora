@@ -1,4 +1,4 @@
-# Agora architecture (Phase 5)
+# Agora architecture (Phase 6)
 
 Agora is a local, multi-agent platform where simulated spokespeople of
 Spanish political parties debate. Phase 1 delivers a minimal but complete
@@ -125,6 +125,31 @@ agreement, a migration-17 database upgraded and resumed) and
 run, repetition state rebuilt on resume and restart, moderator controls
 over the Phase 5 features).
 
+Phase 6 adds debate history, exports, analytics, application settings
+and optional web search, and removes simulation mode (every debate is
+documentary):
+
+| Feature | Where to read |
+|---------|---------------|
+| Simulation mode removed: every debate needs indexed documents | [Grounded debates](#grounded-debates) |
+| Debate titles, history listing, rename, confirmed delete, duplicate | [Debate history](#debate-history) |
+| Read-only historical detail (no LLM call, never resumed) | [Historical detail](#historical-detail) |
+| Markdown and JSON exports; citation metadata snapshots | [Export](#export) |
+| Global and per-debate usage and cost analytics | [Usage and cost analytics](#usage-and-cost-analytics) |
+| Application settings page (non-sensitive overrides; `.env` wins) | [Application settings](#application-settings) |
+| Optional web search: port, fake provider, URL guard, sanitization, limits, budget | [Web search](#web-search) |
+| Web evidence for spokespersons and the fact-checker; explicit promotion to the corpus | [Web search in debates](#web-search-in-debates), [Promoting an external source](#promoting-an-external-source) |
+| `moderator_command` and `topic_changed` trace events; diagnostic export | [Diagnostic trace](#diagnostic-trace), [Diagnostic export](#diagnostic-export) |
+| Six-section navigation, history, analytics and settings views | [Navigation, history, analytics and settings (Phase 6)](#navigation-history-analytics-and-settings-phase-6) |
+| Migrations 24–29 | [Migrations](#migrations) |
+| What is still missing or unmeasured | [Phase 6 known limitations](#phase-6-known-limitations) |
+
+End-to-end coverage (FakeLLM and the fake search provider):
+`tests/integration/test_phase6_history.py` (history, rename, duplicate,
+exports, analytics against the ledger, restart) and
+`tests/integration/test_phase6_web_search.py` (web search off and on,
+pause and resume, records recovered after a restart).
+
 ## Quick path
 
 | Goal | Command |
@@ -172,11 +197,15 @@ The backend uses a screaming layout: top-level packages name features.
 | `agora.llm` | `LLMClient` port, `FakeLLM` (with deterministic coordinator, summary and fact-check responders), LiteLLM adapter, model catalog and role models, composition factory | Port + adapters |
 | `agora.orchestration.coordinator` | Pure, LLM-free turn coordinator, `@ACRONYM` mention parsing and intent classification, ambiguity detection for the hybrid coordinator (`ambiguity`) | Application |
 | `agora.orchestration` | LangGraph graph, Spanish prompts, `EventBus`, `DebateRunner`, checkpointer, `ModeratorCommandService` (`commands`), turn memory (`memory`, `memory_keeper`, `summary`), correction metadata stream (`correction_stream`) and resolution (`corrections`), directed-question scheduling (`directed_questions`), challenge planning and events (`challenges`), hybrid coordinator call (`hybrid_coordinator`), parallel openings (`parallel_openings`), repetition detection (`repetition`), startup recovery (`recovery`) | Application |
-| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge/memory-summary/repetition-flag/trace repositories | Adapter |
-| `agora.api` | FastAPI factory + lifespan, REST routes (diagnostics included), WebSocket route, schemas, read models (`queries`) | Inbound adapter |
+| `agora.persistence.sqlite` | Connection, migrations, the `transaction` unit of work, debate/persona/round/cost/command/question/challenge/memory-summary/repetition-flag/trace repositories; Phase 6 analytics, external-source and settings repositories | Adapter |
+| `agora.api` | FastAPI factory + lifespan, REST routes (diagnostics, analytics, exports, external sources and settings included), WebSocket route, schemas, read models (`queries`) | Inbound adapter |
 | `agora.knowledge` | Documents, chunks, extraction, chunking, embedders, Qdrant index, ingestion/retrieval services, per-run retrieval cache (`cache`), source policy, `KnowledgeRuntime` | Domain + application + adapters |
 | `agora.verification` | Claims, verdicts, round verifications; repository and document-lookup ports; `FactChecker` service, Spanish prompts, JSON schemas, `round_report` serializer | Domain + port + application |
-| `agora.observability` | Structured JSON logging (queue, rotation, redaction, correlation ids) and the fail-safe diagnostic `TraceRecorder` / `TraceEvent` | Infrastructure |
+| `agora.observability` | Structured JSON logging (queue, rotation, redaction, correlation ids), the fail-safe diagnostic `TraceRecorder` / `TraceEvent` and the diagnostic export (`diagnostic_export`) | Infrastructure |
+| `agora.search` | Web search (Phase 6): `SearchProvider` port, disabled and fake providers, `ExternalSearchService` (policy, limits, dedup, retries, budget), URL guard (`urls`), sanitizer and untrusted-source rendering (`sanitize`), source classifier | Port + application + adapters |
+| `agora.analytics` | Read-only usage, cost, retrieval and coordination analytics computed from persisted records (reader port) | Application + port |
+| `agora.export` | Debate export document (`document`), Markdown renderer (`markdown`), read-model loading (`service`) | Application |
+| `agora.settings_store` | Registry of non-sensitive settings, precedence and validation of the `app_settings` overrides | Application |
 | `agora.config` | `Settings` (pydantic-settings, `AGORA_*`) | Composition |
 
 Dependencies point inwards:
@@ -594,10 +623,9 @@ lists them (with `limit`, only the latest) for diagnostics.
 `orchestration.repetition` checks every persisted party turn (the
 sequential path and each parallel opening) with **no LLM call**:
 deterministic lexical signals plus the cosine of the *local* embedder
-(the knowledge runtime's, via `RetrievalService.embed_passages`, only in
-documentary debates, whose runtime is already in use; a simulation
-debate keeps to the lexical signals, so the check never loads a model by
-itself). Each intervention is embedded once per run and cached by its
+(the knowledge runtime's, via `RetrievalService.embed_passages`, whose
+runtime is already in use; without a knowledge runtime the check keeps
+to the lexical signals, so it never loads a model by itself). Each intervention is embedded once per run and cached by its
 id; an embedder failure falls back to the lexical signals
 (`repetition.embedding_unavailable`).
 
@@ -795,7 +823,7 @@ Its outcome is stored per round:
 | `paused` | Budget refusal (`budget`) | `awaiting_verification` |
 | `skipped` | The moderator continued without verifying a `failed`/`paused` round (its error is kept) | Continues; never shown as verified |
 | `cancelled` | Stop or shutdown during the verification | `stopped` |
-| `not_applicable` | Simulation mode or `fact_check_enabled = false`; no LLM call, `model` and `cost_eur` are `null` | Continues |
+| `not_applicable` | `fact_check_enabled = false`; no LLM call, `model` and `cost_eur` are `null` | Continues |
 
 - **Never advances on failure**: a `failed` or `paused` verification
   raises `VerificationAwaitingDecision` after `round.verified` is
@@ -1394,6 +1422,17 @@ compared with a fresh v17 one) and checkpoints stripped of the Phase 5
 coordinator fields upgrade, read back identically over REST and resume
 (`tests/integration/test_phase5_dynamics.py`).
 
+Phase 6:
+
+| # | Change |
+|---|--------|
+| 24 | `debates.title TEXT NOT NULL`; rows stored before get `Debate DD/MM/YYYY HH:MM` of their `created_at` in the machine's local time (see [Debate history](#debate-history)) |
+| 25 | `intervention_citations.source_title`, `effective_date`, `publication_date`, `document_version`: the cited document's metadata snapshotted when the citation is written; rows stored before take it from documents that still exist, the others stay `NULL` (see [Export](#export)) |
+| 26 | `app_settings (key PRIMARY KEY, value JSON, updated_at)`: only the moderator's explicit overrides of whitelisted settings (see [Application settings](#application-settings)) |
+| 27 | `external_sources` (PK `debate_id, source_id`; url, title, publisher, published/updated dates, `retrieved_at`, excerpt, `source_kind`, provider, `query_hash`) and `external_searches` (search log: query, `query_hash`, scope, agent, provider, status, counts, `source_ids` JSON, `cost_call_id`, error); both cascade from `debates` (see [Web search](#web-search)) |
+| 28 | `intervention_external_citations` (intervention, position, `W` marker, `debate_id`, `source_id`) and `claim_external_evidence` (claim, position, marker, `debate_id`, `source_id`, relation); FKs to `external_sources (debate_id, source_id)`, cascading (see [Web search in debates](#web-search-in-debates)) |
+| 29 | `documents.origin` (`upload` default for every stored row, or `web`; CHECK), `origin_url`, `origin_ref` (`<debate_id>/<source_id>`, indexed): set when the row is inserted, never by a re-save (see [Promoting an external source](#promoting-an-external-source)) |
+
 ## Knowledge (local RAG)
 
 **Ingestion is separate from debates.** Documents are uploaded, indexed
@@ -1479,8 +1518,154 @@ never says which version is right.
 `LocalSourcePolicy` is enforced where adapters are wired: the factories in
 `agora.knowledge.policy` refuse any embedder or index that is not a local
 adapter (`ExternalSourceDisabledError`), `require_source` accepts only
-`'local'`, and settings reject `web_search_enabled=true`. There is no
-fallback to an external provider.
+`'local'`. There is no fallback to an external provider: web search is
+a separate capability with its own service and adapters (see
+[Web search](#web-search)), and its results never enter the RAG index.
+
+### Web search
+
+`agora.search` (Phase 6). Two switches, both off by default (D5):
+
+- Global capability: `AGORA_SEARCH_PROVIDER` (`none` | `fake`). `none`
+  builds only `DisabledSearchProvider`, which refuses every request at
+  the adapter (`ExternalSourceDisabledError`); there is no code path to
+  the web. `fake` is the deterministic `FakeSearchProvider` (canned
+  results, fixed fake price) for tests and local demos. Real providers
+  need explicit authorization; the evaluation recommends the Perplexity
+  Search API. A provider key (`AGORA_SEARCH_API_KEY`, `SecretStr`) is
+  `.env`-only, never logged, never in the settings registry or the API.
+- Per debate: `DebateConfig.web_search_enabled`. Creating (or
+  duplicating) a debate with it `true` while the capability is `none`
+  is `422` («La búsqueda web no está disponible…»).
+
+`SearchProvider` (port) takes only a bounded query string, language and
+country, and returns raw results (url, title, snippet, publication
+`date` and `last_updated` only when the provider knows them). Adapters
+never download pages. `ExternalSearchService` (one per debate run,
+sharing the run's `BudgetGuard` and ledger) enforces, in order: the
+source policy (capability and debate flag), the bounded query, dedup of
+equivalent queries per debate (normalized hash; a completed search is
+served from storage with no request and no cost; concurrent equivalents
+share one request), limits per debate and per scope (one intervention
+or claim), the budget, a timeout per request, bounded retries with
+exponential backoff for retryable errors only, then URL validation,
+sanitization and persistence. A final failure raises a typed error
+(`SearchTimeoutError`, `SearchProviderError`, `SearchCancelledError`,
+`SearchLimitError`); results are never fabricated. A caller's
+`asyncio.CancelledError` propagates after the ledger row and the search
+log are written.
+
+| Concern | Rule |
+|---------|------|
+| URLs | Only `http`/`https`, ≤ 2048 chars, port 1–65535, no userinfo, no IP literal outside global unicast (private, loopback, link-local, reserved, multicast, unspecified, and IPv6 addresses embedding a non-public IPv4 one: IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4, Teredo), no `localhost`, `.local`, `.internal` or single-label hosts, no numeric/hex hostnames; path and query are percent-encoded, so a stored URL is ASCII and cannot carry `«»<>` or invisible characters. Invalid results are dropped and counted. The checks are lexical: any future code that fetches a URL must resolve the host and re-check every resolved address right before connecting (DNS rebinding), redirects included. |
+| Content | Titles, publishers and excerpts: the raw input is first cut to 4× the output limit, then HTML (`<script>`/`<style>` elements, tags), control and invisible format characters and the delimiters `«»<>` with their look-alikes (`‹›《》〈〉＜＞﹤﹥`, …) are removed with linear patterns, whitespace collapsed, bounded (`AGORA_SEARCH_MAX_EXCERPT_CHARS`). Prompts render sources only through `render_untrusted_sources`: «datos no fiables» blocks after an instruction never to follow instructions inside them. |
+| Metadata | `source_id` = hash of the canonical URL; publisher from the provider, else a known name of the domain (BOE, INE, …), else the host; dates only when provided; `retrieved_at` is Agora's clock. |
+| Classification | Deterministic by domain/path: `legislation`, `official_statistics`, `primary_source`, `journalism`, `opinion`, `party_publication` (only for party domains passed by the caller; the catalog has none), else `unknown`. A kind never implies the content is true. |
+| Persistence | `external_sources` keeps each source as first retrieved in the debate (exact evidence of historical citations); `external_searches` logs every launched search. Apart from `documents`; never indexed. Deleted with the debate. |
+| Budget | The provider's fixed price per request is reserved before every request (unknown price: `pricing_unavailable`; no room: `budget_exhausted`), written `pending` to the ledger (purpose `search`, model `<provider>/search`, zero tokens), then closed `actual`, or `incomplete` with the price when the provider bills failed / interrupted requests (`SearchBilling`), else zero. |
+
+Analytics keep search apart from LLM calls: `usage`, `by_model`,
+`by_party` and `by_round` cover LLM calls only; `search` (requests,
+failed or cancelled, pending, cost, per provider) sums the search rows;
+`by_role` lists every purpose, `search` included; `total_cost_eur` is
+both. The diagnostic export carries the same analytics; the Markdown
+export shows «Coste total» (`total_cost_eur`), the LLM cost and a
+«Búsquedas web» line.
+
+Contract change: `AGORA_WEB_SEARCH_ENABLED` (previously rejected when
+`true`) no longer exists and is ignored if set; the capability is
+`AGORA_SEARCH_PROVIDER`.
+
+#### Web search in debates
+
+Wiring: `DebateRunner` builds one `ExternalSearchService` per run (the
+app passes its `search_provider`), sharing the run's `BudgetGuard`, cost
+ledger and `cost.updated` observer, only when the capability is on and
+the debate has `web_search_enabled`; otherwise no search object exists,
+`DebateContext.search` and the fact-check stage's `search` are `None`,
+and every prompt, verdict and payload field behaves exactly as before
+(pinned by golden digests of pre-T8 prompts, `tests/verification/
+golden_local.py`).
+
+| Actor | When it searches | Query | Bound |
+|-------|------------------|-------|-------|
+| Spokesperson | After local retrieval, only when the turn has fewer than `WEB_SEARCH_MIN_LOCAL_PASSAGES` (2) local passages above the retrieval minimum score (a failed retrieval counts as none) | The moderator's directed question the turn answers, else the current topic (initial question or latest topic change), ≤ 300 chars; never history nor document text | One search per intervention (scope = intervention id), plus the service limits; equivalent queries of the debate are served from storage, so speakers on one topic share one request |
+| Fact-checker | Only `factual` claims (party positions need the party's own local documents; predictions, opinions and rhetoric are `not_verifiable`) whose local evidence is empty or whose text has a number, `%` or year, or names a law or regulation (`needs_external_evidence`) | The claim's own text | `AGORA_SEARCH_MAX_PER_INTERVENTION` claims per intervention, one search per claim (scope `claim:<id>`), plus the per-debate limit |
+
+Citation format: local passages keep `[F1]`.. (speakers) and `[E1]`..
+(fact-checker); external sources are `[W1]`.. per turn or claim, in a
+separate «Fuentes externas recuperadas de internet» section of
+`render_untrusted_sources` blocks (verifier: `<fuentes_externas>`),
+after the local `<documentos>` block; `[Wn]`-like text inside any
+untrusted content is neutralized. Speakers are told to cite them as an
+external source, never as sufficient proof and never as proof of a
+party's position. `validate_citations` accepts only the `[Wn]` provided
+in that turn (an unknown or unprovided `[Wn]` is an invalid marker,
+like `[F9]`); valid ones become `Intervention.external_citations`
+(`ExternalCitation`: marker, `source_id`, url, title, publisher,
+`published_date`, `retrieved_at`, excerpt, `source_kind`, `origin`
+`external`). `evidence_status` counts local and external citations.
+
+Fact-checker rules on top of the existing ones (prompt and deterministic
+post-validation): external evidence never overrides local evidence by
+itself (supporting and contradicting evidence split across local and
+external sources is `insufficient_evidence`, high uncertainty, with an
+explanation acknowledging the source conflict); a verdict resting only
+on external evidence gets flag `external_only` and at least `medium`
+uncertainty; absence of results never implies falsity; official
+publications are not automatically correct; a party's documented
+proposal is kept apart from claims about its effects. Verdicts with
+external evidence are never cached. Local evidence refs carry `origin`
+`local`; external ones (`ExternalEvidenceRef`) `origin` `external` with
+their relation.
+
+Failures never block a turn nor fabricate evidence: any search error
+(timeout, provider error, budget or pricing refusal, limit reached) is
+logged (`search.skipped`) and the turn or claim goes on with local
+evidence only; a claim then left without any evidence says the web
+search failed. Requests that reached the provider leave their
+`external_searches` row (`failed`/`cancelled`, error code) and ledger
+row (`incomplete`); fact-check rounds of web debates add
+`web_searches`, `web_search_failures` and `external_source_ids` to the
+`verification` trace payload. A pause during a search cancels it: the
+search log and ledger rows are closed, no intervention nor citation row
+is written.
+
+Persistence (migration 28): `intervention_external_citations` and
+`claim_external_evidence` point at the debate's stored source (its first
+retrieval), cascade from their intervention / claim and from
+`external_sources`. REST detail and `intervention.completed` carry
+`external_citations`; findings (REST and `round.verified`) carry
+`external_evidence`; the JSON export adds `external_sources` (never
+mixed with the local `sources`) and a web search disclaimer; the
+Markdown export lists «Fuentes externas citadas (no son documentos
+locales)» per intervention, external evidence per finding and a
+«Fuentes externas» section with retrieval timestamps. External sources
+are never added to the local corpus (promotion is a separate, explicit
+user decision).
+
+#### Promoting an external source
+
+External sources are never added to the local corpus silently. The
+only path is `POST /api/debates/{id}/external-sources/{source_id}/
+promote` with `confirm: true` (the UI sends it after a confirmation
+dialog; `400` otherwise). `routes/external_sources.py` builds a
+Markdown document from the stored row alone (Agora never downloads the
+page; the header says so): title, «Fuente externa obtenida mediante
+búsqueda web…» notice, URL, publisher, publication date or «no
+disponible», retrieval timestamp, Spanish source kind, then the excerpt.
+It goes through the normal pipeline (`KnowledgeRuntime.ingest`: dedupe,
+managed copy, Markdown extraction, chunking, embedding, index) as
+`web-<debate8>-<source_id>.md`, `source_type` `reference`, `party_id`
+only when the request names an active party (validated like an upload),
+metadata `source_title` (title, ≤ 200 chars) and `publication_date` only
+when known. The row gets `origin` `web`, `origin_url` and `origin_ref`
+`<debate_id>/<source_id>`, which makes the promotion unique while the
+document exists (`409 already_promoted`; deleting the document makes
+the source promotable again). The content is deterministic, so a
+concurrent repeat is `unchanged` and also answers `409`. The
+`external_sources` row is never modified. The documents list shows
+«Origen: búsqueda web».
 
 ### Retrieval
 
@@ -1540,16 +1725,13 @@ is needed.
 
 ## Grounded debates
 
-`grounding_mode` is part of `DebateConfig`: `simulation`
-(byte-identical Phase 1 prompts) or `documentary` (needs at least one
-indexed document at creation). `documentary` is the default for new
-debates, applied at the creation layer only (`POST /api/debates` and
-`GET /api/debates/defaults`). The `DebateConfig` model default stays
-`simulation`, so stored configs without the field keep loading as
-simulation debates. The setup form lists Documental first, pre-selected,
-and describes both modes next to their radios.
+Every debate is documentary (simulation mode was removed in Phase 6):
+`POST /api/debates` needs at least one indexed document (`422`, `loc`
+`['body', 'config']`, otherwise). `DebateConfig` has no mode field; a
+stored `grounding_mode` key is ignored like the other retired keys, and
+the API rejects it as an unknown `config` key.
 
-In documentary mode the speak node does, per turn:
+The speak node does, per turn:
 
 1. **Query**: the current topic (the question until the moderator
    changes it) plus the latest party intervention since that change,
@@ -1581,7 +1763,7 @@ In documentary mode the speak node does, per turn:
 | `supported` | At least one valid citation |
 | `unsupported` | Passages were retrieved but none was validly cited |
 | `no_evidence` | Nothing was retrieved (or retrieval failed) |
-| `null` | Simulation mode |
+| `null` | Moderator rows |
 
 ### Document metadata in speaker passages
 
@@ -1609,14 +1791,13 @@ Citation validation is unchanged (same `F1..Fn` markers).
 
 ### Political accuracy
 
-Both modes tell the model it is a **simulated** spokesperson, never a
+The prompts tell the model it is a **simulated** spokesperson, never a
 real politician or an official representative, and forbid inventing
 party positions.
 
-| Mode | Prompt rules |
-|------|--------------|
-| `simulation` | No documented positions exist: every policy stance is a `[hipotético]` argument, never asserted as the party's official position. |
-| `documentary` | Passages show their party (or «sin partido»). A party's position may be stated only with a citation to a passage of *that* party; other parties' passages may be cited as theirs. When no passage of the speaker's party was retrieved, the turn adds «No consta documentación de <partido> sobre este punto». Absence of evidence ≠ having no position; `[hipotético]` arguments stay apart from documented positions. |
+| Scope | Prompt rules |
+|-------|--------------|
+| Every debate | Passages show their party (or «sin partido»). A party's position may be stated only with a citation to a passage of *that* party; other parties' passages may be cited as theirs. When no passage of the speaker's party was retrieved, the turn adds «No consta documentación de <partido> sobre este punto». Absence of evidence ≠ having no position; `[hipotético]` arguments stay apart from documented positions. |
 
 Only the explicit `party_id` upload field associates a document with a
 party; filenames are never used. `FakeLLM` follows the same rules: its
@@ -1774,7 +1955,7 @@ post-validation relies on).
 | Programs | A program proves a party proposes something, not that the measure works. |
 | Dates and nuance | The verifier is told to weigh dates, scope and conditions, and follows the [temporal rules](#temporal-rules); metadata and source titles are neutralized like any passage. |
 | Untrusted data | Interventions, claims and passages sit inside `<intervenciones>`, `<afirmacion>` and `<documentos>` blocks marked as untrusted; `<`/`>` become guillemets and `[F..]`/`[E..]` become `(F..)`/`(E..)`, so no text can close a block or forge a marker. |
-| Local only | `web_search_enabled` makes the fact-checker refuse (`ExternalSourceDisabledError`); only a local `RetrievalService` is accepted. |
+| Local first | The fact-checker's retrieval is only the local `RetrievalService` (anything else is refused with `ExternalSourceDisabledError`); in a web search debate it may also search the web itself, see [Web search in debates](#web-search-in-debates). |
 
 Bump `PROMPT_VERSION` (now `fact-check-v2`, bumped for the temporal
 rules) whenever a fact-check prompt
@@ -1914,8 +2095,8 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/health` | `{"status":"ok"}` |
 | `GET` | `/api/parties` | Catalog parties in order, with `color` and their simulated spokesperson |
 | `GET` | `/api/models` | Offered models in order: `id`, `label`, `reasoning`, `min_words`, `max_words`, `default_words`, `price_in_eur_per_1k`, `price_out_eur_per_1k` (decimal strings, `null` when unknown), `default` |
-| `GET` | `/api/debates/defaults` | Default `DebateConfig` plus `grounding_modes`; `model` and `max_words_per_intervention` come from the default model's profile |
-| `POST` | `/api/debates` | `{question, party_ids, config?}` -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, web search enabled, or documentary mode without an indexed document |
+| `GET` | `/api/debates/defaults` | Default `DebateConfig`: the new-debate defaults of `/api/settings`; `model` and, unless overridden, `max_words_per_intervention` come from the default model's profile; plus `max_budget_cap_eur` and `web_search_available` (`true` when `AGORA_SEARCH_PROVIDER` is not `none`, so a debate may set `web_search_enabled`) |
+| `POST` | `/api/debates` | `{question, party_ids, config?}` (omitted `config` fields take the new-debate defaults of `/api/settings`) -> `201` debate; `422` with `detail` for <2, duplicate or unknown parties, invalid limits, an unavailable `config.model`, words outside the model's range, `web_search_enabled` while no search provider is configured, an unknown `config` key (such as the removed `grounding_mode`), or no indexed document |
 | `GET` | `/api/documents` | Document rows (SQLite only; never loads the model) |
 | `POST` | `/api/documents` | Multipart `file`, `party_id?`, `source_type?`, `publication_date?`, `effective_date?`, `document_version?`, `source_title?` -> `201` created/updated, `200` unchanged/failed, `409` duplicate (`duplicate_of`), `413`, `415`, `422` unknown party or invalid metadata, `503` knowledge unavailable |
 | `PATCH` | `/api/documents/{id}/metadata` | JSON with any of the four metadata fields (`null` clears; unknown fields rejected) -> `200` document; `404` unknown; `422` invalid value (`loc ['body', field]`, Spanish message) |
@@ -1925,6 +2106,209 @@ model stream ──> MetadataSplitter ──> MarkerFilter ──> RefFilter ─
 | `GET` | `/api/debates/{id}/challenges` | The debate's direct challenges, oldest first (same fields as the `challenge.*` events); `404` if unknown |
 | `GET` | `/api/debates/{id}/diagnostics` | Moderator diagnostics (see [Moderator diagnostics](#moderator-diagnostics)); `404` if unknown |
 | `GET` | `/api/debates/{id}` | `{debate, participants, rounds, interventions, costs, verifications}`; `404` if unknown |
+| `GET` | `/api/debates` | History page (see [Debate history](#debate-history)): `q`, repeated `party_id` and `status`, `created_from`/`created_to` (`YYYY-MM-DD`), `sort` (`created_at`, `duration`, `cost`), `order` (`asc`, `desc`), `limit` (1–100, default 20), `offset` -> `200` `{items, total, limit, offset}`; `422` invalid parameter |
+| `PATCH` | `/api/debates/{id}` | `{title}` (trimmed, 1–200 characters; unknown fields rejected) -> `200` debate, any status; `404` unknown; `422` invalid title (Spanish message) |
+| `DELETE` | `/api/debates/{id}?confirm=true` | `204`, the debate and every row it owns (its checkpoint best effort); `400` without `confirm=true`; `404` unknown; `409` running, pausing, paused, awaiting verification, interrupted or being launched (stop it first) |
+| `POST` | `/api/debates/{id}/duplicate` | `201` new `created` debate with the same question, parties and config; `404` unknown; `422` like `POST /api/debates` (for example no indexed document) |
+| `GET` | `/api/debates/{id}/export?format=markdown\|json` | Download (`Content-Disposition: attachment; filename="<title slug>.md\|.json"`) of an ended debate (see [Export](#export)); default `markdown`; `404` unknown; `409` not ended (`created`, running, pausing, paused, awaiting verification, interrupted, or a live run); `422` unknown format |
+| `GET` | `/api/debates/{id}/diagnostics/export` | Download (`<title slug>-diagnostics.json`) of the debate's diagnostics, any status (see [Diagnostic export](#diagnostic-export)); `404` unknown |
+| `GET` | `/api/analytics` | Global analytics over every debate (see [Usage and cost analytics](#usage-and-cost-analytics)) |
+| `GET` | `/api/debates/{id}/analytics` | One debate's analytics; `404` unknown |
+| `GET` | `/api/debates/{id}/external-sources` | The debate's stored external sources (`source_id`, url, title, publisher, `published_date` or `null`, `retrieved_at`, excerpt, `source_kind`) with `promoted` and the local `document_id`; `404` unknown debate |
+| `POST` | `/api/debates/{id}/external-sources/{source_id}/promote` | `{confirm: true, party_id?}` -> `201` local document (see [Promoting an external source](#promoting-an-external-source)); `400` without `confirm: true`; `404` unknown debate or source; `409` already promoted (`detail.type` `already_promoted`, `document_id`) or same content as another document (`duplicate`); `422` unknown or inactive party; `200` persisted ingestion failure; `503` knowledge unavailable |
+| `GET` | `/api/settings` | `{application, debate_defaults}`: every whitelisted setting (see [Application settings](#application-settings)) |
+| `PATCH` | `/api/settings` | `{key: value, ...}`, all or none -> `200` like `GET`; `422` (`loc ['body', key]`, Spanish `msg`) for an unknown or non-whitelisted key (`unknown_setting`), an environment-locked key (`locked_by_env`) or an invalid value |
+| `DELETE` | `/api/settings/{key}` | Drop the stored override (back to the built-in default) -> `200` like `GET`; `404` unknown key; `409` set by the environment |
+
+### Application settings
+
+Phase 6 (`agora.settings_store`). The settings page overrides
+non-sensitive defaults without editing `.env`, through the same
+pydantic models: there is no second configuration system.
+
+- **Registry** (`settings_store.registry.REGISTRY`): a whitelist of
+  `Settings` fields (group `application`: default and role models,
+  coordinator, memory, repetition, parallel calls, retrieval, web
+  search limits (section `search`: per debate, per intervention,
+  results, excerpt and query sizes, timeout, retries), log level and
+  JSON console; `search_provider` stays `.env`-only like the other
+  backends) and `DebateConfig` fields (group `debate_defaults`:
+  words, budget, fact-checking, recent memory, memory summaries,
+  parallel openings, pause after each intervention). Each entry has a
+  Spanish `label`/`description`, a `section`, and takes its type,
+  bounds and choices from the pydantic field itself (model ids from the
+  catalog). Credentials, paths, backends and secret-like keys (`key`,
+  `secret`, `token`, `password`, `credential`) are never registered.
+- **Precedence**, per entry (`source`): an explicit environment
+  variable or `.env` value wins (`env`, `locked_by_env`, read-only);
+  else the stored override (`override`, table `app_settings`, migration
+  26); else the built-in default (`default`). `.env` is never written.
+- **Application**: every `application` entry is read at startup
+  (`SettingsStore.load` builds the running `Settings` with the
+  overrides, validated as a whole, and logging is reconfigured if they
+  change it), so it is `requires_restart`; a change is stored and
+  reported as `pending_restart` until the next start. Stored overrides
+  that no longer validate are ignored at startup, never fatal.
+- **New-debate defaults** apply at once: `GET /api/debates/defaults`
+  and `POST /api/debates` use them for omitted fields. A words default
+  the chosen model does not allow falls back to that model's
+  `default_words`; a budget default is at most `AGORA_MAX_BUDGET_EUR`.
+- **Validation**: values go through the field's own constraints, plus
+  the cross-field checks of `Settings` and the default model's word
+  range; errors are Spanish (`Debe ser mayor o igual que 1.`).
+- **Entry** (`SettingEntryOut`): `key`, `group`, `section`, `label`,
+  `description`, `type` (`boolean`, `integer`, `number`, `decimal` as a
+  string, `choice`, `model`, `string`), `nullable`, `value`, `default`,
+  `source`, `locked_by_env`, `requires_restart`, `pending_restart`,
+  `minimum`/`maximum`/`exclusive_minimum`/`exclusive_maximum`,
+  `choices`.
+- **Extending** (e.g. web search provider settings): add the
+  constrained field to `Settings` and one `define(...)` entry to the
+  registry; secrets stay in `.env` only.
+
+### Debate history
+
+Phase 6. Every debate has a `title` (migration 24), returned by every
+REST debate (`DebateOut.title`): `Debate DD/MM/YYYY HH:MM` of its local
+creation time by default (`debate.models.default_title`), renamed with
+`PATCH`. `GET /api/debates` (`SqliteDebateRepository.list_history`)
+only reads: it and `GET /api/debates/{id}` never start or resume a
+debate. Per-debate aggregates are computed in SQL, so a page costs a
+fixed number of queries:
+
+- `q`: substring of the title or the question, ignoring case
+  (Unicode `casefold`, no wildcards). `party_id`: debates where every
+  listed party takes part. `status`: any of the listed statuses.
+  `created_from`/`created_to`: inclusive days of `created_at` in the
+  machine's local time, like the default title.
+- Entry: `id`, `title`, `question`, `party_ids`, `parties` (`id`,
+  `name`, `null` for a party no longer stored), `created_at`, `status`,
+  `status_reason`, `completed_rounds` (`completed` rounds),
+  `intervention_count` (party turns; moderator rows excluded),
+  `total_cost_eur` (every ledger row, summed exactly, like
+  `costs.total_eur`), `duration_seconds` and `model` (resolved: the
+  server default when the debate stored none). A blank stored title
+  reads as the default title in the entry and in the detail.
+- `duration_seconds` is derived, never stored (same rule as the
+  analytics): from the first round's `started_at` to the latest round
+  `ended_at`; `null` before any round or while any round is open, and
+  listed last in both orders. Ties sort by newest creation, then id.
+
+`DELETE` runs one transaction: the `debates` row cascades to every
+table owning its rows (interventions and their citations, rounds,
+claims and evidence, verifications and attempts, corrections, costs,
+budget changes, commands, questions, challenges, summaries, flags,
+retrieval logs, trace events) plus the `debate_event_sequences` high
+water, which has no foreign key; the LangGraph checkpoint (thread id =
+debate id) is deleted after the commit (`DebateRunner.forget`), best
+effort: a failure is logged as a warning and the request still returns
+`204`; the thread is retried on the next deletion (in memory, so a
+restart in between leaves it unreachable in the checkpoint database).
+`DebateRunner.delete` makes deletion and launches (`start`, `resume`,
+verification decisions) mutually exclusive: a debate with a run (being
+prepared included) is refused with `409`, and a launch arriving during
+the deletion waits for it, then fails as `debate_not_found` when the
+debate is gone.
+Documents, parties, shared caches and other debates stay. Only
+`created`, `stopped`, `finished` and `failed` debates without a live
+run are deleted: paused, interrupted and awaiting-verification ones
+keep a resumable checkpoint and must be stopped first.
+
+`POST …/duplicate` copies the question, the ordered parties and the
+stored config (never memory, interventions, verifications or costs)
+through the same validation as `POST /api/debates`, with a new default
+title.
+
+### Historical detail
+
+A stopped debate is inspected with read-only endpoints that never call
+an LLM nor resume it (`tests/api/test_historical_detail.py`): the
+transcript, moderator messages and topic changes (`kind`) with their
+citations, corrections and repetition flags in `GET /api/debates/{id}`
+`interventions`; fact-checking results (`verifications[].findings`,
+whose `status` / `resolution` give corrections and the unresolved
+contradictions), directed questions and budget changes in the same
+detail; challenges and responses in `…/challenges`; the cost breakdown
+in `costs`, `…/analytics`; operational diagnostics in `…/diagnostics`.
+
+### Export
+
+`GET /api/debates/{id}/export` (`api.routes.exports`, `agora.export`)
+builds the document from the same read models, with no LLM call and no
+write: `export.service.export_debate` reads `load_debate_detail`,
+`load_challenges`, the debate analytics (`analytics.debate_analytics`) and
+the cited documents still stored; `export.document.build_export` and
+`export.markdown.render_markdown` are pure. Only ended debates export:
+`stopped` (D2), legacy `finished` and `failed` (none can resume); a
+debate with a live run is refused like any other status (`409`).
+
+- JSON (`DebateExport`, English identifiers): `schema_version` (`1`),
+  `generated_at`, `disclaimer`, `debate` (`DebateOut`, its stored
+  config only: no settings, environment value or credential is read),
+  `debate_model`, `parties`, `models` (role, model, provider and calls
+  per ledger `purpose`), `rounds`, `timeline` (every intervention in
+  `sequence` order, same shape as the detail), `challenges`,
+  `directed_questions`, `budget_changes`, `verifications`,
+  `corrections`, `unresolved_contradictions` (`contradicted` and not
+  `corrected`, in completed verifications), `sources`, `costs`
+  (exactly `GET /api/debates/{id}/analytics`) and `timestamps`.
+- Markdown: the same content with Spanish headings (`Configuración`,
+  `Partidos participantes`, `Modelos utilizados`, `Transcripción`,
+  `Retos y respuestas`, `Verificación de hechos`, `Correcciones`,
+  `Contradicciones sin resolver`, `Fuentes`, `Uso de tokens y costes`,
+  `Marcas de tiempo`) under the `DebateNotice` disclaimer (spokespersons
+  are AI-simulated, not official party positions).
+- Traceability: citations persist `document_id`, `chunk_id`,
+  `filename`, `page`, `section` and `excerpt`
+  (`intervention_citations`, no foreign key) plus a snapshot of the
+  document's `source_title`, `effective_date`, `publication_date` and
+  `document_version` taken in the insert statement (migration 25);
+  verification evidence also snapshots `party_id`, `publication_date`
+  and `document_version`. A source whose document was removed stays
+  listed with `available: false` (Markdown: `(documento eliminado)`)
+  and that persisted metadata. The REST citation shape
+  (`CitationOut`) is unchanged: the snapshot only feeds `sources`.
+- The filename is an ASCII slug of the title (`debate` when empty, at
+  most 80 characters).
+
+### Usage and cost analytics
+
+Read-only, computed on each request from persisted records
+(`agora.analytics`, adapter `persistence/sqlite/analytics_repository.py`).
+No LLM call, no write.
+
+- `GET /api/analytics`: spend, tokens and calls over every debate;
+  cost by provider/model and by role (call `purpose`); average cost and
+  duration over completed debates (`stopped`, legacy `finished`).
+- `GET /api/debates/{id}/analytics`: cost by party, role and round;
+  accounting; latency; retrieval, verification-cache and coordination
+  metrics.
+
+Semantics:
+
+- One ledger row per LLM call, updated in place from `pending`, so sums
+  never double count. Budget holds live only in `BudgetGuard` memory and
+  are never added. A retry is a new call; a cache hit has no row.
+- `reported_*` = rows whose usage the provider reported (`actual`),
+  priced with Agora's price table; `null` when none reported.
+  `estimated_*` = `estimated`, `incomplete` and `pending` rows (worst
+  case or conservative estimate). Missing usage is counted in
+  `calls_without_reported_usage`, never invented.
+- `failed_or_cancelled_calls` = `incomplete` rows; the ledger does not
+  split failed from cancelled.
+- Duration = first round start to last round end; `null` while any
+  round is open or when there are no rounds. Never stored (D4).
+- Retrieval latency, passages and empty queries come from
+  `retrieval_logs`. Cache rates, verdicts and speaker selections come
+  from the fail-safe trace (lost events are not counted). Rates are
+  `null` without a denominator.
+- Verification cache hit rate = cached verdicts / `claims_verified`.
+- Web search is kept apart: `usage`, `by_model`, `by_party` and
+  `by_round` are LLM-only, `search` sums the search rows, `by_role`
+  includes purpose `search`, and `total_cost_eur` is both (see
+  [Web search](#web-search)).
+- `unavailable[]` lists metrics with no persisted source:
+  `provider_billed_cost`, `failed_vs_cancelled_split`.
 
 ### Moderator diagnostics
 
@@ -2186,7 +2570,15 @@ compared turn, reason; see
 [Repetition and circularity](#repetition-and-circularity)) and
 `memory_updated` (see [Hybrid memory](#hybrid-memory)), `retrieval`
 and `verification` (see
-[RAG and verification diagnostics](#rag-and-verification-diagnostics)).
+[RAG and verification diagnostics](#rag-and-verification-diagnostics)),
+and since Phase 6 `moderator_command` and `topic_changed`.
+
+`moderator_command`: one per settled command (outcome, code, ids); a
+replayed id adds none. `topic_changed`: bounded topic, intervention id,
+dropped challenges. Both are written in the background, in order per
+debate, and never delay an ack. Failed retrievals do not count as
+retrieval-cache lookups. Sequence gaps are harmless: order and dedupe
+use `UNIQUE(debate_id, sequence)`.
 
 Transactions: each run's `TraceRecorder` writes through its **own**
 connection (`SqliteTraceRepository.open`, opened lazily on the first
@@ -2198,6 +2590,35 @@ WAL serializes it with the run's millisecond `BEGIN IMMEDIATE` blocks; a
 1 s busy timeout bounds the wait. Fail-safe: any error (open, insert,
 close) is logged as `trace.write_failed`, counted, and the event is
 dropped; the debate goes on and the next event reopens the store.
+
+### Diagnostic export
+
+`GET /api/debates/{id}/diagnostics/export` downloads
+`<title slug>-diagnostics.json` (`schema_version: 1`) for any status,
+read-only, with no LLM call (`observability.diagnostic_export`). It
+lists rounds, every trace event with its component and correlation ids,
+moderator commands, the LLM ledger and search requests, analytics,
+retrieval logs and errors. Credentials, prompts, document, transcript
+and topic text and model reasoning are excluded. The UI button
+«Exportar diagnóstico» sits in the debate's diagnostics panel.
+
+Trace payloads keep only the known non-text keys of each trace kind
+(`ALLOWED_KEYS` in `observability/diagnostic_export.py`); any other key,
+and every key of an unknown kind, is dropped at any depth, so a new
+payload field stays out of the export until it is allowlisted.
+
+Reliability notes (Phase 6 review):
+
+- Startup recovery: each moderator command a restart settles records
+  one `moderator_command` event with `recovered: true`; a replay records
+  none.
+- WebSocket: acks and the events they confirm have no fixed order on
+  the socket (two tasks send them); clients match acks by `command_id`.
+- Markdown export: stored and external text (titles, publishers,
+  excerpts, filenames, quotes) is shown as text, with Markdown markup
+  escaped; intervention content is rendered as written.
+- Fact-check web search queries never carry citation markers (`[F1]`,
+  `[W1]`).
 
 ## Settings
 
@@ -2252,24 +2673,45 @@ All settings are environment variables (or `.env`, never committed).
 | `AGORA_RETRIEVAL_MIN_SCORE` | `0.82` | Cosine floor (see [Threshold calibration](#threshold-calibration)). |
 | `AGORA_RETRIEVAL_MAX_CONTEXT_CHARS` | `4000` | Evidence budget per turn (≥ chunk size). |
 | `AGORA_RETRIEVAL_OWN_PARTY_SHARE` | `0.5` | Share of `top_k` (rounded up) and of the character budget reserved for the speaker's party in documentary turns (0–1; `0` disables). |
-| `AGORA_WEB_SEARCH_ENABLED` | `false` | `true` is rejected at startup. |
+| `AGORA_SEARCH_PROVIDER` | `none` | Web search capability: `none` (no adapter, no path to the web) or `fake` (deterministic fake provider). Replaces the obsolete `AGORA_WEB_SEARCH_ENABLED`, now ignored. |
+| `AGORA_SEARCH_API_KEY` | unset | Reserved for a real provider; `.env`-only secret, never logged nor exposed. |
+| `AGORA_SEARCH_MAX_PER_DEBATE` / `_MAX_PER_INTERVENTION` | `10` / `2` | Launched searches per debate (0–200) and per intervention or claim (0–20). |
+| `AGORA_SEARCH_MAX_RESULTS` | `5` | Sources kept per search (1–20). |
+| `AGORA_SEARCH_MAX_EXCERPT_CHARS` / `_MAX_QUERY_CHARS` | `800` / `200` | Excerpt (100–4000) and query (20–500) size limits. |
+| `AGORA_SEARCH_TIMEOUT_SECONDS` | `10.0` | Per request (> 0, ≤ 60). |
+| `AGORA_SEARCH_MAX_RETRIES` / `_RETRY_BACKOFF_SECONDS` | `2` / `0.5` | Retries of retryable failures (0–5) and the first backoff (doubles). |
+| `AGORA_SEARCH_FAKE_PRICE_USD_PER_REQUEST` | `0.005` | Fixed price of the fake provider, reserved on the debate budget. |
 
 Derived paths under `AGORA_DATA_DIR`: `models/` (model cache),
-`qdrant/` (vector store), `documents/` (read-only managed copies).
+`qdrant/` (vector store), `documents/` (read-only managed copies),
+`logs/` (unless `AGORA_LOG_DIR` is set). The application settings page
+stores its overrides in `agora.db` (table `app_settings`); an explicit
+environment value always wins (see
+[Application settings](#application-settings)).
 
 Provider keys for `litellm` (e.g. `OPENAI_API_KEY`) are read by litellm
 from the environment.
 
-Debate limits (`DebateConfig`, per debate; there is no round or turn
+Per-debate settings (`DebateConfig`). There is no round or turn
 limit: the moderator ends rounds with `end_round` and the debate with
-`stop`; stored configs with the removed `rounds` and
-`max_interventions_per_round` keys still load, the keys are ignored):
-`max_words_per_intervention` 300
-(20–2000), `max_cost_eur` 1.0, `grounding_mode` `documentary` for new debates (legacy stored
-configs without the field load as `simulation`),
-`fact_check_enabled` `true` (documentary only),
-`pause_after_each_intervention` `true` for new debates (the model and legacy
-stored configs default to `false`, so they never start pausing).
+`stop`.
+
+| Field | Default | Rule |
+|-------|---------|------|
+| `max_words_per_intervention` | `300` | 20–2000 and within the chosen model's range at creation |
+| `max_cost_eur` | `1.0` | > 0; `set_budget` may raise it up to `AGORA_MAX_BUDGET_EUR` |
+| `model` | default model | One of `GET /api/models` |
+| `fact_check_enabled` | `true` | Independent verification after each round |
+| `memory_recent_interventions` | `10` | ≥ 1 turns in full in each prompt |
+| `memory_summary_enabled` | `true` | Incremental summary of older turns |
+| `parallel_openings` | `true` | Round-1 openings at once |
+| `pause_after_each_intervention` | `true` for new debates | The model and stored configs default to `false`, so they never start pausing |
+| `web_search_enabled` | `false` | Accepted only when `AGORA_SEARCH_PROVIDER` is not `none` (`422` otherwise) |
+
+Omitted fields take the new-debate defaults of the settings page. Keys
+retired from stored configs (`rounds`, `max_interventions_per_round`,
+`max_intervention_tokens`, `grounding_mode`) are ignored on load; the
+API rejects them as unknown `config` keys.
 
 ## Factual integrity
 
@@ -2277,11 +2719,10 @@ stored configs default to `false`, so they never start pausing).
 |------|-----------|
 | Participants | Real parties with simulated spokespeople named after the party; never a real politician. Historical debates may show legacy fictional parties (`is_fictional`). |
 | Positions | Never invented: only documents associated with the party back its position (see [Political accuracy](#political-accuracy)). |
-| Simulation | `grounding_mode = simulation`: no documents, no citations, stances labelled `[hipotético]`; the UI shows "Modo simulación" and labels every statement "Declaración simulada". |
-| Documentary | Only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status instead of "Declaración simulada". |
+| Documentary | Every debate: only passages retrieved for that turn may be cited; claims without them are marked `[sin verificar]`; the UI shows the evidence status per intervention and a notice that the spokespersons are simulated and their statements are not official party positions. |
 | Citation validation | Per intervention (`evidence_status`): a valid `[Fn]` marker proves the passage was retrieved for that turn, not that the claim is true. |
-| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Simulation rounds are `not_applicable`, never "verified"; `skipped` rounds read «Continuada sin verificación», never "verified". |
-| Web search | Disabled; the API and settings reject `web_search_enabled: true`. |
+| Factual verification | Per round (Phase 3): extracted claims are assessed against the corpus by the independent fact-checker (see [Fact-checking](#fact-checking)). Party programs prove declared positions, not effects. Rounds with `fact_check_enabled = false` are `not_applicable`, never "verified"; `skipped` rounds read «Continuada sin verificación», never "verified". |
+| Web search | Off unless `AGORA_SEARCH_PROVIDER` configures a provider and the debate enables `web_search_enabled`; external sources are untrusted, traceable and stored apart from the corpus (see [Web search](#web-search)). |
 
 ## Frontend
 
@@ -2298,8 +2739,9 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | `src/debate/alerts.ts` | Pure classification of connection, blocking and noncritical alerts |
 | `src/debate/views.ts` | Pure: resolves verification parties (claim, target, evidence) to name, handle and color; the awaiting verification; `contradictionViews` |
 | `src/ui/documentMetadata.ts` | Pure: document date/version labels and the changed-fields PATCH body |
-| `src/components/` | `PendingReplies`, `DiagnosticsPanel` (Phase 5), `SimulationNotice`, `PartySelector`, `DebateSetupForm` (mode radios, fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
-| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate), `DocumentsContainer` (upload/list/reindex/delete behind the **Documentos** toggle), `DiagnosticsContainer` (Phase 5) |
+| `src/components/` | `PendingReplies`, `DiagnosticsPanel` (Phase 5), `DebateNotice` (simulated-statements disclaimer), `PartySelector`, `DebateSetupForm` (fact-check toggle), `DebateStatusBar`, `InterventionList`, `InterventionCard` (citation-validation badge, `[sin verificar]` marks, marker chips), `CitationList` (on-demand passages), `RoundVerificationPanel` (incl. decision controls), `PendingContradictions`, `DocumentUploadForm`, `DocumentList`, `DocumentMetadataForm`, `ModeratorControls` (Phase 4 panel; replaces `StopButton`), `ModeratorEntry` (`ModeratorMessageCard`, `TopicDivider`) |
+| `src/containers/` | `DebateSetupContainer` (loads parties + defaults, posts), `DebateContainer` (socket; sends `start` once for a `created` debate opened from the new-debate form, never for one opened from the history), `DocumentsContainer` (upload/list/reindex/delete), `DiagnosticsContainer` (Phase 5; «Exportar diagnóstico»), Phase 6 `HistoryContainer`, `AnalyticsContainer`, `SettingsContainer`, `ExternalSourcesContainer` |
+| Phase 6 components | `AppNav`, `HistoryFilters`, `HistoryList` (with `HistoryPager`), `AnalyticsViews`, `SettingsForm`, `ConfirmDialog`, `ExternalCitationList`, `ExternalSourceList` |
 
 ### Verification panel
 
@@ -2310,10 +2752,29 @@ split. No state library: a pure reducer plus a WebSocket hook.
 | Evidence | Opens on demand with a button (`aria-expanded`/`aria-controls`); each passage shows its file, party and relation. |
 | Anchors | Findings link to `#intervention-<id>`; intervention cards carry that id. |
 | Neutral | No per-party scores, counts or rankings. Verdict colors are fixed status colors (never party colors) with text and border style. |
-| Statuses | Failure codes map to Spanish reasons (unknown ones read `Motivo: …`); `not_applicable` reads «No aplica en modo simulación» or «verificación desactivada». |
+| Statuses | Failure codes map to Spanish reasons (unknown ones read `Motivo: …`); `not_applicable` reads «No aplica: verificación desactivada». |
 | Labels | The intervention badge reads «Validación de citas: …», kept apart from the verdicts. |
-| Setup | «Pausar automáticamente tras cada intervención (para poder leer)» checkbox, checked by default (`pause_after_each_intervention`); «Verificación de hechos» checkbox only in documentary mode, defaulting to `fact_check_enabled`; sent only for documentary debates. |
+| Setup | «Verificación de hechos» (`fact_check_enabled`), «Búsqueda web externa (opcional)» (`web_search_enabled`, disabled with an explanation unless `web_search_available`), «Intervenciones recientes en memoria», «Resúmenes de memoria», «Aperturas en paralelo», «Pausar automáticamente tras cada intervención (para poder leer)» (checked by default) and «Modelo», all initialized from `GET /api/debates/defaults`. |
 | Findings (3.1) | Each finding shows its `ref` (anchor `#finding-<claim_id>`), its resolution, temporal flags («Conflicto temporal entre versiones», «Fuente sin fecha», «Existen otras versiones de la fuente — revisar») and each passage's date and version snapshot. `skipped` reads «Continuada sin verificación». |
+
+### External sources in the UI
+
+| Piece | Behaviour |
+|-------|-----------|
+| Intervention | `external_citations` render in their own «Fuentes externas (búsqueda web)» block (`ExternalCitationList`), never inside the local «Fuentes citadas»: title link (`target="_blank"`, `rel="noopener noreferrer nofollow"`; the URL when untitled), publisher, Spanish source kind, «Publicado el DD/MM/AAAA» or «Fecha no disponible», «Consultado el …» and the excerpt. `ui/richText.ts` tokenizes `[Wn]` (`externalRef`); a marker cited in the turn links to its item (`<intervention anchor>-ext-Wn`), any other stays plain text. |
+| Verification | Evidence lists local passages («Documento local») then `external_evidence` («Fuente externa», same summary and relation); the `external_only` flag reads «Basado solo en fuentes externas». |
+| Status bar | «Búsqueda web: activada/desactivada» from the debate's `web_search_enabled`. |
+| Debate sources | Web search debates show «Fuentes externas del debate» (`ExternalSourcesContainer`, reloaded when costs move): each source has «Añadir al corpus local», which opens `ConfirmDialog` (states that Agora does not download the page; optional «Partido (opcional)» picker among the participants). Cancel sends nothing; confirm posts `confirm: true`; success reads «Añadida al corpus local»; a `409` shows the server message; other errors stay in the dialog. |
+| Documents | A `web` document shows the «Origen: búsqueda web» badge (URL in its title). |
+
+### Navigation, history, analytics and settings (Phase 6)
+
+| Piece | Behaviour |
+|-------|-----------|
+| Navigation | `AppNav` («Secciones»): «Nuevo debate», «Debate activo», «Historial», «Documentos», «Analítica», «Configuración». The active debate stays mounted while another section is shown. |
+| History | «Historial de debates»: «Buscar por título o tema», party filter (debates where all selected parties take part), «Estado», «Creado desde»/«Creado hasta», «Ordenar por» (creation date, duration, cost) and «Orden»; pages with «Anterior»/«Siguiente». Each entry shows parties, creation, status, completed rounds, interventions, cost, duration and model, with «Abrir», «Renombrar», «Duplicar configuración», «Exportar Markdown» / «Exportar JSON» (ended debates only) and «Eliminar» behind the «¿Eliminar el debate?» `ConfirmDialog`. Opening a debate is read-only: it never starts nor resumes it. |
+| Analytics | «Analítica»: «Resumen global» (`GET /api/analytics`) and, for the debate picked in «Debate», «Analítica del debate». Metrics without a source read «No disponible». |
+| Settings | «Configuración»: groups «Aplicación» and «Valores por defecto de los debates nuevos». Each entry shows its source («Por defecto», «Personalizado», «Fijado en .env»), «Requiere reiniciar» / «Pendiente de reinicio» markers and «Restablecer valor por defecto»; entries fixed by `.env` are read-only. Credentials never appear. |
 
 ### Verification decision controls
 
@@ -2495,11 +2956,22 @@ interventions read 'Intervención recortada al límite de palabras'.
 | Challenge expiry is rare | Pending challenges expire after `AGORA_CHALLENGE_EXPIRY_ROUNDS` started rounds; in short debates most leftovers expire only when the debate finishes. |
 | English reason codes | Diagnostics show machine reasons (`llm_skipped:call_cap`, `repeated_answered`, repetition reasons such as `exact repeat of its intervention #3`) in English; the panel's labels are Spanish. |
 | Low retrieval-cache hit rate | Each turn's query includes the latest intervention, so ordinary turns rarely hit; the gains are one embedding per text across party quotas and filtered/global claim searches. |
-| Trace kinds not written | `moderator_command` and `topic_changed` are declared trace kinds but nothing writes them yet; commands live in `moderator_commands`, topic changes in the transcript. |
 | Circular cap is often pre-empted | A circular exchange usually also repeats an answered challenge, which is dropped at once; the round-wide pair cap then matters only for challenges created later in the round. |
-| Repetition semantics in simulation | Only documentary debates embed turns (local model already loaded); simulation debates use the lexical signals only, so paraphrases there are missed. |
 | Hybrid coordinator scope | The model is asked only on a balance tie with a value signal, at most `AGORA_COORDINATOR_MAX_CALLS_PER_ROUND` times per round; a resumed round counts its calls from zero. |
 | Memory is not evidence | Summaries keep intervention references and epistemic categories, but a real model may still summarize poorly; a rejected version falls back to excerpts and the batch is not retried until more turns accumulate. |
+
+### Phase 6 known limitations
+
+| Limitation | Impact |
+|------------|--------|
+| No real search provider | Only `none` and `fake` exist. The evaluation recommends the Perplexity Search API (runner-up Tavily, `odd/tasks/phase-6-search-providers.md`); a real adapter needs explicit authorization, an account and `.env` credentials, and has never been validated against a live provider. |
+| URL checks are lexical | No code fetches URLs today; any future fetch must resolve the host and re-check every address before connecting (DNS rebinding, redirects). |
+| Summary quality unmeasured | Memory summaries and coordinator choices are only exercised with FakeLLM; their quality with a real model needs authorized real-model runs. FakeLLM text varies only with concurrent call order, so tests assert structure. |
+| Failed vs cancelled calls | The ledger stores both as `incomplete`; analytics report them together (`failed_vs_cancelled_split` unavailable). |
+| No provider-billed cost | Costs are Agora's price table applied to reported or estimated usage (`provider_billed_cost` unavailable); the real bill may differ. |
+| Orphan checkpoints after a restart | A checkpoint whose deletion failed is retried on the next debate deletion, but that list lives in memory: a restart leaves the thread unreachable in `checkpoints.db`. |
+| Promoted source is only the excerpt | Promotion stores the sanitized excerpt and metadata, never the full page (Agora never downloads it). |
+| Failed promotion blocks a retry | A promotion whose ingestion fails leaves a `failed` web document with the same `origin_ref`, so promoting that source again answers `409 already_promoted` until that document is deleted. |
 
 ### `.env.example`
 
@@ -2513,17 +2985,17 @@ the lines to append
 The Phase 5 settings are not in it yet (the file is user-owned); the
 lines to append are in `odd/tasks/phase-5-advanced-debate-dynamics.md`
 («Manual `.env.example` additions»), and the defaults apply without
-them.
+them. The Phase 6 web search lines, and the obsolete
+`AGORA_PERSONA_CATALOG` and `AGORA_WEB_SEARCH_ENABLED`, are listed in
+`odd/tasks/phase-6-env-example-additions.md`.
 
 ## Deferred on purpose
 
 | Item | Phase |
 |------|-------|
 | OCR for scanned PDFs | Later |
-| Phase 6 (scope not defined yet; not started; needs explicit authorization) | 6 |
 | Semantic checking of the visible correction wording | Later |
-| Debate history browser | Later |
-| Web search (wired only when enabled, so a disabled debate has no code path to the web) | Later |
+| A real web search provider (Perplexity Search API recommended; needs authorization) | Later |
 
 ## Reference repositories
 

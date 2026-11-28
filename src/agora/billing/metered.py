@@ -173,7 +173,7 @@ class MeteredLLMClient:
       except BaseException as error:
         await self._close_incomplete(call, '', error)
         raise
-      await _run_to_completion(self._finish_response(call, response))
+      await run_to_completion(self._finish_response(call, response))
       return response
 
   async def stream(self, request: LLMRequest) -> AsyncIterator[StreamEvent]:
@@ -192,9 +192,7 @@ class MeteredLLMClient:
         elif isinstance(event, StreamCompleted) and not settled:
           settled = True
           with bind_log_context(**ids):
-            await _run_to_completion(
-              self._finish_response(call, event.response)
-            )
+            await run_to_completion(self._finish_response(call, event.response))
         yield event
     except BaseException as exc:
       error = exc
@@ -262,7 +260,7 @@ class MeteredLLMClient:
       created_at=self._clock(),
     )
     try:
-      await _run_to_completion(self._costs.save(pending))
+      await run_to_completion(self._costs.save(pending))
     except BaseException:
       self._budget.release(estimate)
       raise
@@ -294,7 +292,7 @@ class MeteredLLMClient:
     )
     outcome = _interrupted(error)
     try:
-      await _run_to_completion(self._finish(call, 'incomplete', usage, outcome))
+      await run_to_completion(self._finish(call, 'incomplete', usage, outcome))
     except Exception as write_error:
       logger.error(
         'Could not record interrupted LLM call %s: %s',
@@ -437,7 +435,7 @@ def _elapsed_ms(started: float, now: float) -> int:
   return max(0, round((now - started) * 1000))
 
 
-async def _run_to_completion[T](coro: Coroutine[Any, Any, T]) -> T:
+async def run_to_completion[T](coro: Coroutine[Any, Any, T]) -> T:
   """Await `coro` even if the caller is cancelled meanwhile.
 
   The work keeps running in its own task; a cancellation of the caller is

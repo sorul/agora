@@ -82,7 +82,8 @@ from agora.debate.commands import (
   PendingCommand,
 )
 from agora.debate.lifecycle import TERMINAL_STATUSES
-from agora.debate.models import DebateStatus
+from agora.debate.models import MODERATOR_SPEAKER_ID, DebateStatus
+from agora.observability.trace import TraceRecorder
 from agora.orchestration.events import EventSink
 from agora.shared.types import utc_now
 
@@ -216,17 +217,66 @@ def settled_command(
   )
 
 
+# Payload keys of a command copied into its trace event: identifiers and
+# options only, never the moderator's text or a topic.
+TRACED_PAYLOAD_KEYS = (
+  'message_kind',
+  'addressed_to',
+  'refers_to_intervention_id',
+  'max_cost_eur',
+)
+
+
+def command_trace_payload(
+  record: CommandRecord,
+  *,
+  expected_status: DebateStatus | None,
+  recovered: bool,
+) -> dict[str, Any]:
+  """The payload of a settled command's `moderator_command` event."""
+  payload: dict[str, Any] = {
+    'command_id': record.command_id,
+    'type': record.type,
+    'outcome': record.status,
+    'code': record.code,
+    'expected_status': None
+    if expected_status is None
+    else expected_status.value,
+    'received_at': record.created_at.isoformat(),
+    'settled_at': record.settled_at.isoformat(),
+    'recovered': recovered,
+  }
+  payload.update(
+    (key, record.payload[key])
+    for key in TRACED_PAYLOAD_KEYS
+    if key in record.payload
+  )
+  return payload
+
+
 async def settle_pending_commands(
   store: CommandRecoveryStore,
+  trace: TraceRecorder | None = None,
 ) -> list[CommandRecord]:
   """Settle every pending moderator command; run after
-  `reconcile_interrupted_debates`. Returns the records it settled."""
+  `reconcile_interrupted_debates`. Returns the records it settled, each
+  traced once (`moderator_command`, `recovered`) through `trace`: a
+  command already settled is skipped, so a replay adds no event."""
   settled: list[CommandRecord] = []
   for pending in await store.pending_commands():
     status = await store.debate_status(pending.debate_id)
     record = settled_command(pending, status)
     if not await store.settle_command(record):
       continue
+    if trace is not None:
+      await trace.record(
+        record.debate_id,
+        'moderator_command',
+        agent_id=MODERATOR_SPEAKER_ID,
+        payload=command_trace_payload(
+          record, expected_status=None, recovered=True
+        ),
+      )
     logger.warning(
       'Debate %s: pending %s command settled %s after a restart',
       pending.debate_id,

@@ -17,6 +17,7 @@ from agora.persistence.sqlite.verification_repository import (
 )
 from agora.verification.models import RoundVerificationStatus
 from tests.orchestration import test_documentary_debate as documentary
+from tests.orchestration import test_runner
 from tests.orchestration.test_documentary_debate import Env
 from tests.orchestration.test_pause_resume import GatedBus
 from tests.orchestration.test_round_fact_check import (
@@ -26,6 +27,7 @@ from tests.orchestration.test_round_fact_check import (
 from tests.orchestration.test_runner import run_until
 
 env = documentary.env
+pytestmark = test_runner.NO_THREAD_ERRORS
 
 PAUSED = RoundVerificationStatus.PAUSED
 COMPLETED = RoundVerificationStatus.COMPLETED
@@ -33,6 +35,7 @@ COMPLETED = RoundVerificationStatus.COMPLETED
 
 def service_for(env: Env, runner: DebateRunner) -> ModeratorCommandService:
   settings = env.runner_args['settings']
+  env.track(runner)
   return ModeratorCommandService(
     runner=runner, connect=lambda: open_database(settings.database_path)
   )

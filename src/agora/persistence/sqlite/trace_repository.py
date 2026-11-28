@@ -49,10 +49,12 @@ class CacheCounters(BaseModel):
   """Cache use of one debate, counted from its trace events.
 
   Retrieval: searches traced (`retrieval`) and how many the run's
-  retrieval cache answered. Verification: attempts traced
-  (`verification`), verdicts served from the verification cache and
-  attempts whose claim extraction came from the extraction cache. Lost
-  trace events (the trace is fail-safe) are not counted.
+  retrieval cache answered; a failed or unconfigured retrieval (its
+  `error` set) is not a search here, so it never lowers the hit rate.
+  Verification: attempts traced (`verification`), verdicts served from
+  the verification cache and attempts whose claim extraction came from
+  the extraction cache. Lost trace events (the trace is fail-safe) are
+  not counted.
   """
 
   model_config = ConfigDict(frozen=True)
@@ -166,6 +168,9 @@ class SqliteTraceRepository:
     for kind, raw in rows:
       payload = json.loads(raw)
       if kind == 'retrieval':
+        if payload.get('error') is not None:
+          # Failed or unconfigured: no cache answer to count.
+          continue
         counts['retrieval_searches'] += 1
         counts['retrieval_cache_hits'] += payload.get('cache_hit') is True
       else:

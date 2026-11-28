@@ -14,6 +14,7 @@ from tests.api.helpers import (
   create_debate,
   is_final_status,
   read_until,
+  read_until_all,
 )
 from tests.api.test_moderator_commands import is_ack, stored_commands
 
@@ -22,6 +23,29 @@ SLOW = {'max_words_per_intervention': 200}
 
 def is_token(message: dict[str, Any]) -> bool:
   return bool(message['type'] == 'intervention.token')
+
+
+def ack_for(command_id: str) -> Any:
+  """The predicate of the ack of `command_id` (acks and events have no
+  fixed order on the socket, see `read_until_all`)."""
+
+  def matches(message: dict[str, Any]) -> bool:
+    return bool(
+      is_ack(message) and message['payload']['command_id'] == command_id
+    )
+
+  return matches
+
+
+def is_moderator_row(message: dict[str, Any]) -> bool:
+  return bool(
+    message['type'] == 'intervention.completed'
+    and message['payload']['intervention']['speaker_id'] == 'moderator'
+  )
+
+
+def is_round_completed(message: dict[str, Any]) -> bool:
+  return bool(message['type'] == 'round.completed')
 
 
 def is_paused(message: dict[str, Any]) -> bool:
@@ -37,6 +61,8 @@ def slow_settings(tmp_path: Path) -> Settings:
     _env_file=None,
     data_dir=tmp_path / 'data',
     fake_stream_delay_seconds=0.02,
+    # Debates need an indexed document; never load a real model.
+    embedding_backend='hashing',
   )
 
 
@@ -49,9 +75,9 @@ def test_moderator_rows_are_acked_announced_and_in_the_snapshot(
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
       ws.send_json({'type': 'start', 'command_id': 'c-start'})
-      read_until(ws, is_token)
+      read_until_all(ws, is_token, ack_for('c-start'))
       ws.send_json({'type': 'pause', 'command_id': 'c-pause'})
-      read_until(ws, is_ack)
+      read_until(ws, ack_for('c-pause'))
       ws.send_json(
         {
           'type': 'moderator_message',
@@ -64,7 +90,7 @@ def test_moderator_rows_are_acked_announced_and_in_the_snapshot(
           },
         }
       )
-      message = read_until(ws, is_ack)
+      message = read_until_all(ws, ack_for('c-msg'), is_moderator_row)
       ws.send_json(
         {
           'type': 'change_topic',
@@ -72,7 +98,7 @@ def test_moderator_rows_are_acked_announced_and_in_the_snapshot(
           'payload': {'topic': 'Movilidad rural'},
         }
       )
-      topic = read_until(ws, is_ack)
+      topic = read_until(ws, ack_for('c-topic'))
       ws.send_json(
         {
           'type': 'moderator_message',
@@ -80,21 +106,23 @@ def test_moderator_rows_are_acked_announced_and_in_the_snapshot(
           'payload': {'text': 'Hola', 'addressed_to': 'nadie'},
         }
       )
-      rejected = read_until(ws, is_ack)[-1]
+      rejected = read_until(ws, ack_for('c-bad'))[-1]
 
     # A reconnecting client gets both rows in the snapshot, in order.
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       snapshot = ws.receive_json()
     detail = client.get(f'/api/debates/{debate_id}').json()
 
-  assert message[-1] == {
-    'type': 'command.accepted',
-    'debate_id': debate_id,
-    'intervention_id': None,
-    'seq': None,
-    'payload': {'command_id': 'c-msg', 'type': 'moderator_message'},
-  }
-  [announced] = [m for m in message if m['type'] == 'intervention.completed']
+  assert [m for m in message if ack_for('c-msg')(m)] == [
+    {
+      'type': 'command.accepted',
+      'debate_id': debate_id,
+      'intervention_id': None,
+      'seq': None,
+      'payload': {'command_id': 'c-msg', 'type': 'moderator_message'},
+    }
+  ]
+  [announced] = [m for m in message if is_moderator_row(m)]
   row = announced['payload']['intervention']
   assert row['speaker_id'] == 'moderator'
   assert row['kind'] == 'moderator'
@@ -147,7 +175,7 @@ def test_message_while_streaming_keeps_the_debate_running(
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
       ws.send_json({'type': 'start', 'command_id': 'c-start'})
-      read_until(ws, is_token)
+      read_until_all(ws, is_token, ack_for('c-start'))
       ws.send_json(
         {
           'type': 'moderator_message',
@@ -155,7 +183,7 @@ def test_message_while_streaming_keeps_the_debate_running(
           'payload': {'text': '¿Y el coste?', 'addressed_to': PARTY_IDS[2]},
         }
       )
-      acked = read_until(ws, is_ack)
+      acked = read_until(ws, ack_for('c-msg'))
       rest = read_until(ws, is_final_status)
 
   messages = acked + rest
@@ -181,9 +209,9 @@ def test_end_round_while_paused_completes_the_round_and_stays_paused(
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
       ws.send_json({'type': 'start', 'command_id': 'c-start'})
-      read_until(ws, is_token)
+      read_until_all(ws, is_token, ack_for('c-start'))
       ws.send_json({'type': 'pause', 'command_id': 'c-pause'})
-      read_until(ws, is_ack)
+      read_until(ws, ack_for('c-pause'))
       ws.send_json(
         {
           'type': 'end_round',
@@ -191,13 +219,14 @@ def test_end_round_while_paused_completes_the_round_and_stays_paused(
           'expected_status': 'paused',
         }
       )
-      messages = read_until(ws, is_ack)
+      messages = read_until_all(ws, ack_for('c-end'), is_round_completed)
       ws.send_json({'type': 'stop', 'command_id': 'c-stop'})
       read_until(ws, is_final_status)
     rounds = client.get(f'/api/debates/{debate_id}').json()['rounds']
 
-  assert messages[-1]['type'] == 'command.accepted'
-  assert messages[-1]['payload'] == {
+  [ack] = [m for m in messages if ack_for('c-end')(m)]
+  assert ack['type'] == 'command.accepted'
+  assert ack['payload'] == {
     'command_id': 'c-end',
     'type': 'end_round',
   }

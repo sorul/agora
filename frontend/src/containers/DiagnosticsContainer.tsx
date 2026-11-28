@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { ApiError, getDiagnostics } from '../api/client.ts'
+import { ApiError, exportDiagnostics, getDiagnostics } from '../api/client.ts'
 import type { Party } from '../api/types.ts'
 import {
   type DiagnosticsLoad,
   DiagnosticsPanel,
 } from '../components/DiagnosticsPanel.tsx'
+import { saveFile } from '../ui/download.ts'
 
 interface DiagnosticsContainerProps {
   debateId: string
@@ -55,6 +56,26 @@ export function DiagnosticsContainer({
     if (open) request()
   }, [open, refreshKey, request])
 
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+
+  const exportFile = async () => {
+    setExporting(true)
+    setExportError(null)
+    try {
+      const file = await exportDiagnostics(debateId)
+      saveFile(file.blob, file.filename)
+    } catch (error) {
+      setExportError(
+        error instanceof ApiError
+          ? error.messages.join(' ')
+          : 'error inesperado.',
+      )
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const refresh = () => {
     setRefreshing(true)
     request()
@@ -80,6 +101,9 @@ export function DiagnosticsContainer({
             participants={participants}
             onRefresh={refresh}
             refreshing={refreshing}
+            onExport={exportFile}
+            exporting={exporting}
+            exportError={exportError}
           />
         </div>
       )}

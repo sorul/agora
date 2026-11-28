@@ -300,7 +300,7 @@ async def test_citations_live_in_their_table_and_keep_order(
   assert rows == [(0, 'doc-1:0000'), (1, 'doc-2:0003')]
 
 
-async def test_simulation_intervention_has_no_evidence_status(
+async def test_intervention_without_evidence_status_round_trips(
   repository: SqliteDebateRepository,
 ) -> None:
   await repository.add(make_debate())

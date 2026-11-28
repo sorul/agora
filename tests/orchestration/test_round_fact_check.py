@@ -8,7 +8,12 @@ from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
-from agora.debate.models import DebateStatus, RoundStatus
+from agora.debate.models import (
+  Debate,
+  DebateConfig,
+  DebateStatus,
+  RoundStatus,
+)
 from agora.llm.errors import LLMProviderError
 from agora.llm.fake import FakeLLM
 from agora.llm.fake_fact_check import FACT_CHECK_PURPOSES
@@ -18,7 +23,10 @@ from agora.llm.fake_responder import (
 )
 from agora.llm.ports import LLMRequest, LLMResponse
 from agora.orchestration.event_bus import EventBus
-from agora.orchestration.fact_check import RoundFactCheckStage
+from agora.orchestration.fact_check import (
+  RoundFactCheckStage,
+  fact_check_applies,
+)
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.debate_repository import SqliteDebateRepository
 from agora.persistence.sqlite.document_repository import (
@@ -179,26 +187,19 @@ async def test_every_round_is_verified_before_the_next_and_the_end(
   assert payload['cost_eur'] == '0'
 
 
-async def test_simulation_rounds_are_not_applicable_without_calls(
-  env: Env,
-) -> None:
-  await env.create(grounding_mode='simulation')
-  llm = documentary.fake_llm()
+def test_fact_check_follows_only_fact_check_enabled() -> None:
+  # Every debate is documentary: no mode exempts a round.
+  def debate(**config: Any) -> Debate:
+    return Debate(
+      id='d1',
+      topic='Tema',
+      party_ids=(PARTY_A, PARTY_B),
+      config=DebateConfig.model_validate(config),
+    )
 
-  await env.run(llm, env.provider, rounds=2)
-
-  rounds = await verifications(env).list_rounds('d1')
-  assert [r.status for r in rounds] == [
-    RoundVerificationStatus.NOT_APPLICABLE
-  ] * 2
-  assert all(r.model is None and r.cost_eur is None for r in rounds)
-  assert fact_check_requests(llm) == []
-  assert await verifications(env).list_claims('d1') == []
-  payloads = [e.payload for e in env.bus.of_type('round.verified')]
-  assert [(p['status'], p['findings']) for p in payloads] == [
-    ('not_applicable', []),
-    ('not_applicable', []),
-  ]
+  assert fact_check_applies(debate()) is True
+  assert fact_check_applies(debate(grounding_mode='simulation')) is True
+  assert fact_check_applies(debate(fact_check_enabled=False)) is False
 
 
 async def test_disabled_fact_check_is_not_applicable(env: Env) -> None:
@@ -356,19 +357,20 @@ async def test_invalid_verifier_output_awaits_a_decision(env: Env) -> None:
   assert verification.error == 'invalid_output: claim_extraction'
 
 
-async def test_a_source_policy_refusal_awaits_a_decision(env: Env) -> None:
-  # Web search is rejected by the API and settings; the stage still never
-  # lets a debate configured with it reach a non-local source.
+async def test_the_debate_flag_without_the_capability_stays_local(
+  env: Env,
+) -> None:
+  # The API refuses the flag while no search provider is configured; a
+  # debate stored with it still never reaches a non-local source: no
+  # search object is built and the round is verified locally.
   await env.create(web_search_enabled=True)
   llm = documentary.fake_llm()
 
-  status = await run_until_settled(env, llm)
+  await env.run(llm, env.provider)
 
-  assert status is DebateStatus.AWAITING_VERIFICATION
-  [verification] = await verifications(env).list_rounds('d1')
-  assert verification.status is RoundVerificationStatus.FAILED
-  assert verification.error == 'external_source_disabled'
-  assert fact_check_requests(llm) == []
+  [verification, *_] = await verifications(env).list_rounds('d1')
+  assert verification.status is RoundVerificationStatus.COMPLETED
+  assert verification.error is None
 
 
 async def test_contradicted_findings_reach_the_next_round(env: Env) -> None:

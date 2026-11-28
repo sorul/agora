@@ -52,7 +52,6 @@ def create_documentary(client: TestClient) -> str:
   return create_debate(
     client,
     party_ids=PARTY_IDS[:2],
-    grounding_mode='documentary',
     max_words_per_intervention=60,
   )
 
@@ -76,7 +75,6 @@ def test_documentary_debate_cites_resolvable_passages(
     assert payload['invalid_citation_markers'] == []
     assert payload['citations']
   detail = client.get(f'/api/debates/{debate_id}').json()
-  assert detail['debate']['config']['grounding_mode'] == 'documentary'
   stored = detail['interventions']
   assert [i['citations'] for i in stored] == [p['citations'] for p in completed]
   filenames = set()
@@ -92,38 +90,6 @@ def test_documentary_debate_cites_resolvable_passages(
       assert chunk.json()['filename'] == citation['filename']
   # Speakers cite every party's program, not only their own.
   assert filenames == set(PROGRAMS)
-
-
-def test_documentary_mode_requires_indexed_documents(
-  client: TestClient,
-) -> None:
-  response = client.post(
-    '/api/debates',
-    json={
-      'question': '¿Transporte?',
-      'party_ids': PARTY_IDS[:2],
-      'config': {'grounding_mode': 'documentary'},
-    },
-  )
-
-  assert response.status_code == 422
-  [error] = response.json()['detail']
-  assert error['loc'] == ['body', 'config', 'grounding_mode']
-  assert error['msg'] == 'No hay documentos indexados para el modo documental.'
-
-
-def test_simulation_debate_has_no_evidence_fields(client: TestClient) -> None:
-  upload_programs(client)
-  debate_id = create_debate(client, party_ids=PARTY_IDS[:2])
-
-  run_debate(client, debate_id)
-
-  for intervention in client.get(f'/api/debates/{debate_id}').json()[
-    'interventions'
-  ]:
-    assert intervention['citations'] == []
-    assert intervention['evidence_status'] is None
-    assert intervention['invalid_citation_markers'] == []
 
 
 def test_citations_survive_a_restart(settings: Settings) -> None:
@@ -152,7 +118,6 @@ def test_multi_round_documentary_debate_end_to_end(
   debate_id = create_debate(
     client,
     party_ids=PARTY_IDS[:3],
-    grounding_mode='documentary',
     rounds=2,
     max_words_per_intervention=60,
   )

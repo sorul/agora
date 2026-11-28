@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type {
   Citation,
   EvidenceStatus,
-  GroundingMode,
+  ExternalCitation,
   InterventionKind,
 } from '../api/types.ts'
 import {
@@ -18,12 +18,14 @@ import {
   type CorrectionView,
   type FlagView,
   type PassageState,
+  externalCitationAnchor,
   findingAnchor,
   interventionAnchor,
 } from '../debate/views.ts'
 import { partyColorVars } from '../ui/partyColor.ts'
 import { type MentionTarget, tokenizeContent } from '../ui/richText.ts'
 import { CitationList } from './CitationList.tsx'
+import { ExternalCitationList } from './ExternalCitationList.tsx'
 import { PartyBadge } from './PartyBadge.tsx'
 
 interface InterventionCardProps {
@@ -41,9 +43,11 @@ interface InterventionCardProps {
   mentions: string[]
   streaming?: boolean
   truncated?: boolean
-  mode?: GroundingMode
   evidenceStatus?: EvidenceStatus | null
   citations?: Citation[]
+  // Web search debates: external sources cited with `[Wn]`, listed apart
+  // from the local `citations`.
+  externalCitations?: ExternalCitation[]
   invalidMarkers?: string[]
   passages?: Record<string, PassageState>
   onRequestPassage?: (citation: Citation) => void
@@ -69,14 +73,19 @@ const NO_CORRECTIONS: CorrectionView[] = []
 const NO_CHALLENGES: ChallengeChipView[] = []
 const NO_ANSWERS: AnswerRefView[] = []
 const NO_FLAGS: FlagView[] = []
+const NO_EXTERNAL: ExternalCitation[] = []
+const NO_SCOPE = 'intervention'
 
 // Mentions keep their `@HANDLE` text; labels keep their own text too.
 // Resolution markers become chips; the raw marker stays in `title`. Bare
 // finding refs become the finding's label (a link when it is known).
+// `[Wn]` markers link to the cited external source; one not cited in
+// the turn stays plain text.
 function renderContent(
   content: string,
   targets: Map<string, MentionTarget>,
   refs: Map<string, string>,
+  external: { scope: string; markers: Set<string> },
 ): ReactNode[] {
   return tokenizeContent(content, targets).map((token, index) => {
     switch (token.kind) {
@@ -130,6 +139,21 @@ function renderContent(
           </a>
         )
       }
+      case 'externalRef':
+        return external.markers.has(token.marker) ? (
+          <a
+            key={index}
+            className="external-marker"
+            href={`#${externalCitationAnchor(external.scope, token.marker)}`}
+            title="Fuente externa (búsqueda web)"
+          >
+            {token.text}
+          </a>
+        ) : (
+          <span key={index} className="external-marker">
+            {token.text}
+          </span>
+        )
       case 'mention':
         return (
           <abbr
@@ -157,9 +181,9 @@ export function InterventionCard({
   mentions,
   streaming = false,
   truncated = false,
-  mode = 'simulation',
   evidenceStatus = null,
   citations = [],
+  externalCitations = NO_EXTERNAL,
   invalidMarkers = [],
   passages = {},
   onRequestPassage = () => {},
@@ -171,6 +195,10 @@ export function InterventionCard({
   flags = NO_FLAGS,
   selectionNote = null,
 }: InterventionCardProps) {
+  const external = {
+    scope: anchorId ?? NO_SCOPE,
+    markers: new Set(externalCitations.map((c) => c.marker)),
+  }
   return (
     <article
       id={anchorId}
@@ -190,10 +218,7 @@ export function InterventionCard({
           <span className="spokesperson">{spokespersonName}</span>
         )}
         <span className="meta">{`Ronda ${roundNumber} · ${KIND_LABELS[kind]}`}</span>
-        {mode === 'simulation' && (
-          <span className="simulated">Declaración simulada</span>
-        )}
-        {mode === 'documentary' && evidenceStatus !== null && (
+        {evidenceStatus !== null && (
           // Citation validation, not the independent fact-check.
           <span className={`evidence evidence-${evidenceStatus}`}>
             <span className="evidence-kind">{`${CITATION_VALIDATION_TITLE}: `}</span>
@@ -223,7 +248,7 @@ export function InterventionCard({
           ))}
         </p>
       )}
-      <p className="content">{renderContent(content, mentionTargets, findingRefs)}</p>
+      <p className="content">{renderContent(content, mentionTargets, findingRefs, external)}</p>
       {corrections.length > 0 && (
         <ul className="corrections" aria-label="Rectificaciones">
           {corrections.map((c) => (
@@ -262,6 +287,12 @@ export function InterventionCard({
           citations={citations}
           passages={passages}
           onRequestPassage={onRequestPassage}
+        />
+      )}
+      {externalCitations.length > 0 && (
+        <ExternalCitationList
+          citations={externalCitations}
+          anchorScope={external.scope}
         />
       )}
       {invalidMarkers.length > 0 && (

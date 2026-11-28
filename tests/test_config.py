@@ -101,10 +101,45 @@ def test_unknown_embedding_backend_is_rejected() -> None:
     Settings(_env_file=None, embedding_backend='openai')  # type: ignore[arg-type]
 
 
-def test_web_search_cannot_be_enabled() -> None:
-  assert Settings(_env_file=None).web_search_enabled is False
-  with pytest.raises(ValueError, match='web search'):
-    Settings(_env_file=None, web_search_enabled=True)
+def test_web_search_capability_is_off_by_default() -> None:
+  settings = Settings(_env_file=None)
+
+  assert settings.search_provider == 'none'
+  assert settings.search_api_key is None
+  assert 'web_search_enabled' not in Settings.model_fields
+
+
+def test_search_provider_accepts_only_known_values(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  monkeypatch.setenv('AGORA_SEARCH_PROVIDER', 'fake')
+  assert Settings(_env_file=None).search_provider == 'fake'
+  with pytest.raises(ValueError):
+    Settings(_env_file=None, search_provider='perplexity')  # type: ignore[arg-type]
+
+
+def test_search_limits_have_safe_bounds() -> None:
+  settings = Settings(_env_file=None)
+
+  assert settings.search_max_per_debate == 10
+  assert settings.search_max_per_intervention == 2
+  assert settings.search_max_results == 5
+  with pytest.raises(ValueError):
+    Settings(_env_file=None, search_max_results=50)
+  with pytest.raises(ValueError):
+    Settings(_env_file=None, search_timeout_seconds=0)
+
+
+def test_search_api_key_is_never_exposed(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  monkeypatch.setenv('AGORA_SEARCH_API_KEY', 'pplx-super-secreta')
+  settings = Settings(_env_file=None)
+
+  assert settings.search_api_key is not None
+  assert settings.search_api_key.get_secret_value() == 'pplx-super-secreta'
+  for text in (repr(settings), str(settings), settings.model_dump_json()):
+    assert 'pplx-super-secreta' not in text
 
 
 def test_context_budget_must_fit_one_chunk() -> None:

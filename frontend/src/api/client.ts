@@ -5,13 +5,22 @@ import type {
   ChunkOut,
   Debate,
   DebateCreateInput,
+  DebateAnalytics,
   DebateDefaults,
   DebateDiagnostics,
+  DebateHistoryPage,
+  DebateHistoryQuery,
   DocumentIngestOut,
   DocumentMetadataPatch,
   DocumentOut,
+  ExportFile,
+  ExportFormat,
+  ExternalSourceOut,
+  GlobalAnalytics,
   ModelProfile,
   Party,
+  SettingValue,
+  SettingsPayload,
   UploadOptions,
 } from './types.ts'
 
@@ -40,21 +49,28 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  let response: Response
+async function send(url: string, init?: RequestInit): Promise<Response> {
   try {
-    response = await fetch(url, init)
+    return await fetch(url, init)
   } catch {
     throw new ApiError(0, ['No se pudo conectar con el servidor.'])
   }
+}
+
+function failure(response: Response, body: unknown): ApiError {
+  return new ApiError(
+    response.status,
+    errorMessages(response.status, body),
+    duplicateOf(body),
+    fieldErrors(body),
+  )
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await send(url, init)
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      errorMessages(response.status, body),
-      duplicateOf(body),
-      fieldErrors(body),
-    )
+    throw failure(response, body)
   }
   return body as T
 }
@@ -201,6 +217,35 @@ export function getChunk(documentId: string, chunkId: string): Promise<ChunkOut>
   )
 }
 
+// External web sources stored with a debate (never in the local index).
+export function listExternalSources(
+  debateId: string,
+): Promise<ExternalSourceOut[]> {
+  return request(
+    `/api/debates/${encodeURIComponent(debateId)}/external-sources`,
+  )
+}
+
+// Adds one external source to the local corpus. It sends the explicit
+// confirmation: call it only after the user confirmed.
+export function promoteExternalSource(
+  debateId: string,
+  sourceId: string,
+  partyId: string | null = null,
+): Promise<DocumentIngestOut> {
+  const body: { confirm: true; party_id?: string } = { confirm: true }
+  if (partyId) body.party_id = partyId
+  return request<DocumentIngestOut>(
+    `/api/debates/${encodeURIComponent(debateId)}/external-sources/` +
+      `${encodeURIComponent(sourceId)}/promote`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  )
+}
+
 // Direct challenges of a debate, oldest first.
 export function listChallenges(debateId: string): Promise<Challenge[]> {
   return request(`/api/debates/${encodeURIComponent(debateId)}/challenges`)
@@ -209,4 +254,128 @@ export function listChallenges(debateId: string): Promise<Challenge[]> {
 // Moderator diagnostics: usage, caches, coordinator decisions, warnings.
 export function getDiagnostics(debateId: string): Promise<DebateDiagnostics> {
   return request(`/api/debates/${encodeURIComponent(debateId)}/diagnostics`)
+}
+
+// `?q=…&party_id=…&status=…`, without blank filters; `''` when empty.
+export function historyQueryString(query: DebateHistoryQuery): string {
+  const params = new URLSearchParams()
+  const q = query.q?.trim() ?? ''
+  if (q !== '') params.append('q', q)
+  for (const id of query.partyIds ?? []) params.append('party_id', id)
+  for (const status of query.statuses ?? []) params.append('status', status)
+  if (query.createdFrom) params.append('created_from', query.createdFrom)
+  if (query.createdTo) params.append('created_to', query.createdTo)
+  if (query.sort) params.append('sort', query.sort)
+  if (query.order) params.append('order', query.order)
+  if (query.limit !== undefined) params.append('limit', String(query.limit))
+  if (query.offset !== undefined) params.append('offset', String(query.offset))
+  const text = params.toString()
+  return text === '' ? '' : `?${text}`
+}
+
+// The debate history, read-only: it never starts or resumes a debate.
+export function listDebates(
+  query: DebateHistoryQuery = {},
+): Promise<DebateHistoryPage> {
+  return request<DebateHistoryPage>(`/api/debates${historyQueryString(query)}`)
+}
+
+export function renameDebate(id: string, title: string): Promise<Debate> {
+  return request<Debate>(`/api/debates/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+}
+
+// Sends the explicit confirmation: call it only after the user confirmed.
+export async function deleteDebate(id: string): Promise<void> {
+  await request<null>(`/api/debates/${encodeURIComponent(id)}?confirm=true`, {
+    method: 'DELETE',
+  })
+}
+
+// A new `created` debate with the same question, parties and settings.
+export function duplicateDebate(id: string): Promise<Debate> {
+  return request<Debate>(
+    `/api/debates/${encodeURIComponent(id)}/duplicate`,
+    { method: 'POST' },
+  )
+}
+
+const EXPORT_EXTENSIONS: Record<ExportFormat, string> = {
+  markdown: 'md',
+  json: 'json',
+}
+
+// `attachment; filename="x.md"` → `x.md`.
+function attachmentName(header: string | null): string | null {
+  const match = /filename="?([^";]+)"?/i.exec(header ?? '')
+  return match === null ? null : match[1].trim() || null
+}
+
+// A file download named as the server suggests (`fallback` otherwise).
+async function download(url: string, fallback: string): Promise<ExportFile> {
+  const response = await send(url)
+  if (!response.ok) {
+    throw failure(response, await response.json().catch(() => null))
+  }
+  return {
+    blob: await response.blob(),
+    filename:
+      attachmentName(response.headers.get('Content-Disposition')) ?? fallback,
+  }
+}
+
+// An ended debate as a Markdown or JSON file (409 while it can resume).
+export function exportDebate(
+  id: string,
+  format: ExportFormat,
+): Promise<ExportFile> {
+  return download(
+    `/api/debates/${encodeURIComponent(id)}/export?format=${format}`,
+    `debate-${id}.${EXPORT_EXTENSIONS[format]}`,
+  )
+}
+
+// A debate's operational diagnostics as a JSON file (any status).
+export function exportDiagnostics(id: string): Promise<ExportFile> {
+  return download(
+    `/api/debates/${encodeURIComponent(id)}/diagnostics/export`,
+    `debate-${id}-diagnostics.json`,
+  )
+}
+
+// Usage and costs over every debate, from persisted records.
+export function getAnalytics(): Promise<GlobalAnalytics> {
+  return request<GlobalAnalytics>('/api/analytics')
+}
+
+export function getDebateAnalytics(id: string): Promise<DebateAnalytics> {
+  return request<DebateAnalytics>(
+    `/api/debates/${encodeURIComponent(id)}/analytics`,
+  )
+}
+
+// Application settings and new-debate defaults (never secrets).
+export function getSettings(): Promise<SettingsPayload> {
+  return request<SettingsPayload>('/api/settings')
+}
+
+// Stores overrides, all or none: a 422 names each refused key.
+export function updateSettings(
+  values: Record<string, SettingValue>,
+): Promise<SettingsPayload> {
+  return request<SettingsPayload>('/api/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(values),
+  })
+}
+
+// Drops the stored override of `key` (409 when set by the environment).
+export function resetSetting(key: string): Promise<SettingsPayload> {
+  return request<SettingsPayload>(`/api/settings/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+  })
 }

@@ -113,7 +113,6 @@ describe('DebateSetupContainer', () => {
   it('posts the question, parties and limits, then reports the id', async () => {
     const onCreated = await renderLoaded()
 
-    fireEvent.click(screen.getByLabelText('Simulación'))
     fillQuestion('  ¿Transporte público gratuito?  ')
     fireEvent.click(screen.getByLabelText(/Ana Alfa/))
     fireEvent.click(screen.getByLabelText(/Gema Gamma/))
@@ -132,11 +131,93 @@ describe('DebateSetupContainer', () => {
       config: {
         max_words_per_intervention: 300,
         max_cost_eur: '0.5',
-        grounding_mode: 'simulation',
         model: 'fake/debate',
         pause_after_each_intervention: true,
+        fact_check_enabled: true,
+        memory_recent_interventions: 10,
+        memory_summary_enabled: true,
+        parallel_openings: true,
+        web_search_enabled: false,
       },
     })
+  })
+
+  it('disables web search, with why, when no provider is configured', async () => {
+    await renderLoaded()
+    const toggle = screen.getByLabelText<HTMLInputElement>(
+      /Búsqueda web externa/,
+    )
+    expect(toggle.disabled).toBe(true)
+    expect(toggle.checked).toBe(false)
+    expect(screen.getByText(/no hay ningún proveedor de búsqueda configurado/))
+      .toBeDefined()
+  })
+
+  it('offers web search when available and sends the memory and opening choices', async () => {
+    mockFetch(() => json(201, detail().debate))
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/parties') return json(200, parties)
+      if (url === '/api/models') return json(200, models)
+      if (url === '/api/debates/defaults') {
+        return json(200, {
+          ...debateDefaults,
+          memory_summary_enabled: true,
+          parallel_openings: true,
+          web_search_available: true,
+        })
+      }
+      if (url === '/api/debates' && init?.method === 'POST') {
+        return json(201, detail().debate)
+      }
+      return json(404, { detail: 'No encontrado' })
+    })
+    const onCreated = await renderLoaded()
+    const search = screen.getByLabelText<HTMLInputElement>(
+      /Búsqueda web externa/,
+    )
+    expect(search.disabled).toBe(false)
+    expect(screen.getByText(/fuentes externas no son de confianza/))
+      .toBeDefined()
+
+    fireEvent.click(search)
+    fireEvent.click(screen.getByLabelText(/Resúmenes de memoria/))
+    fireEvent.click(screen.getByLabelText(/Aperturas en paralelo/))
+    fireEvent.change(
+      screen.getByLabelText('Intervenciones recientes en memoria'),
+      { target: { value: '6' } },
+    )
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls.find(
+      ([url, options]) => url === '/api/debates' && options?.method === 'POST',
+    )!
+    expect(JSON.parse(init.body).config).toMatchObject({
+      web_search_enabled: true,
+      memory_summary_enabled: false,
+      parallel_openings: false,
+      memory_recent_interventions: 6,
+    })
+  })
+
+  it('rejects a recent-memory window below one before posting', async () => {
+    await renderLoaded()
+    fireEvent.change(
+      screen.getByLabelText('Intervenciones recientes en memoria'),
+      { target: { value: '0' } },
+    )
+    fillQuestion('¿Pregunta?')
+    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
+    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
+    submit()
+
+    expect(
+      screen.getByText('La memoria reciente debe incluir al menos 1 intervención.'),
+    ).toBeDefined()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/debates', expect.anything())
   })
 
   it('shows the validation messages returned by the server', async () => {
@@ -162,82 +243,29 @@ describe('DebateSetupContainer', () => {
     expect(onCreated).not.toHaveBeenCalled()
   })
 
-  it('selects the documentary mode by default and lists it first', async () => {
+  it('offers no debate mode: every debate is documentary', async () => {
     await renderLoaded()
 
-    const radios = screen.getAllByRole<HTMLInputElement>('radio')
-    expect(radios.map((radio) => radio.value)).toEqual([
-      'documentary',
-      'simulation',
-    ])
-    expect(radios.map((radio) => radio.checked)).toEqual([true, false])
-    expect(screen.getByRole('note').textContent).toMatch(/^Modo documental/)
-  })
-
-  it('describes each mode and links it to its radio', async () => {
-    await renderLoaded()
-
-    const documentary = screen.getByLabelText('Documental')
-    const simulation = screen.getByLabelText('Simulación')
-    expect(documentary.getAttribute('aria-describedby')).toBe(
-      'mode-documentary-help',
-    )
-    expect(simulation.getAttribute('aria-describedby')).toBe(
-      'mode-simulation-help',
-    )
-    expect(document.getElementById('mode-documentary-help')?.textContent)
-      .toMatch(/^Los portavoces se basan en los documentos subidos/)
-    expect(document.getElementById('mode-simulation-help')?.textContent)
-      .toMatch(/^Sin documentos: el modelo improvisa las posturas/)
-  })
-
-  it('shows the simulation notice when Simulación is chosen', async () => {
-    await renderLoaded()
-
-    fireEvent.click(screen.getByLabelText('Simulación'))
-
-    expect(screen.getByRole('note').textContent).toMatch(/^Modo simulación/)
-    expect(
-      screen.getByLabelText<HTMLInputElement>('Simulación').checked,
-    ).toBe(true)
-  })
-
-  it('sends the documentary mode and explains it', async () => {
-    const onCreated = await renderLoaded()
-
-    fireEvent.click(screen.getByLabelText('Documental'))
-
+    expect(screen.queryAllByRole('radio')).toEqual([])
+    expect(screen.queryByText(/simulación/i)).toBeNull()
     expect(
       screen.getByText(
         'Las intervenciones se apoyan en los documentos locales indexados.',
       ),
     ).toBeDefined()
-    expect(screen.getByRole('note').textContent).toMatch(/^Modo documental/)
-
-    fillQuestion('¿Pregunta?')
-    fireEvent.click(screen.getByLabelText(/Ana Alfa/))
-    fireEvent.click(screen.getByLabelText(/Bruno Beta/))
-    submit()
-
-    await waitFor(() => expect(onCreated).toHaveBeenCalled())
-    const [, init] = fetchMock.mock.calls.find(
-      ([url, options]) => url === '/api/debates' && options?.method === 'POST',
-    )!
-    expect(JSON.parse(init.body).config.grounding_mode).toBe('documentary')
-    expect(JSON.parse(init.body).config.fact_check_enabled).toBe(true)
+    expect(screen.getByRole('note').textContent).toMatch(
+      /^Portavoces simulados: sus intervenciones no son posiciones oficiales/,
+    )
   })
 
-  it('lets the moderator turn off fact-checking in documentary mode', async () => {
+  it('lets the moderator turn off fact-checking', async () => {
     const onCreated = await renderLoaded()
 
-    fireEvent.click(screen.getByLabelText('Simulación'))
-    expect(screen.queryByLabelText('Verificación de hechos')).toBeNull()
-    fireEvent.click(screen.getByLabelText('Documental'))
     const toggle = screen.getByLabelText<HTMLInputElement>(
       'Verificación de hechos',
     )
     expect(toggle.checked).toBe(true)
-    expect(screen.getByText(/^Solo en modo documental/)).toBeDefined()
+    expect(screen.getByText(/^Tras cada ronda, un verificador/)).toBeDefined()
     expect(screen.getByRole('note').textContent).toMatch(
       /verificador independiente/,
     )
@@ -256,6 +284,7 @@ describe('DebateSetupContainer', () => {
       ([url, options]) => url === '/api/debates' && options?.method === 'POST',
     )!
     expect(JSON.parse(init.body).config.fact_check_enabled).toBe(false)
+    expect(JSON.parse(init.body).config).not.toHaveProperty('grounding_mode')
   })
 
   it.each([
@@ -287,13 +316,15 @@ describe('DebateSetupContainer', () => {
     )
   })
 
-  it('reports that no documents are indexed for the documentary mode', async () => {
+  it('reports that no documents are indexed', async () => {
     mockFetch(() =>
       json(422, {
         detail: [
           {
-            loc: ['body', 'config', 'grounding_mode'],
-            msg: 'No hay documentos indexados para el modo documental.',
+            loc: ['body', 'config'],
+            msg:
+              'No hay documentos indexados: sube al menos un documento ' +
+              'para crear un debate.',
             type: 'value_error',
           },
         ],
@@ -308,9 +339,8 @@ describe('DebateSetupContainer', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toBe(
-      'No hay documentos indexados para el modo documental. ' +
-        'Sube y indexa al menos un documento en la sección de documentos, ' +
-        'o elige el modo Simulación.',
+      'No hay documentos indexados: sube al menos un documento para crear ' +
+        'un debate. Ve a la sección de documentos para subir e indexar uno.',
     )
     expect(onCreated).not.toHaveBeenCalled()
   })

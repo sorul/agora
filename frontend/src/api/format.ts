@@ -21,3 +21,29 @@ export function sourceReference(
     .filter((part): part is string => part !== null && part !== '')
     .join(' · ')
 }
+
+// `45 s`, `12 min 5 s`, `1 h 2 min`; `—` when unknown.
+export function formatDuration(seconds: number | null): string {
+  if (seconds === null) return '—'
+  const total = Math.max(0, Math.round(seconds))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const rest = total % 60
+  if (hours > 0) return `${hours} h ${minutes} min`
+  if (minutes > 0) return `${minutes} min ${rest} s`
+  return `${rest} s`
+}
+
+const DATE_TIME = new Intl.DateTimeFormat('es-ES', {
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+// An ISO timestamp in local time: `17/11/2026, 11:00`.
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : DATE_TIME.format(date)
+}

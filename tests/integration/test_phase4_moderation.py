@@ -115,7 +115,6 @@ def documentary(client: TestClient, **config: Any) -> str:
   return create_debate(
     client,
     party_ids=PARTIES,
-    grounding_mode='documentary',
     max_words_per_intervention=40,
     **config,
   )
@@ -477,13 +476,15 @@ def test_budget_exhaustion_then_set_budget_and_resume(
     _env_file=None,
     data_dir=tmp_path / 'data',
     fake_price_usd_per_1k_tokens=Decimal('1'),
+    embedding_backend='hashing',
   )
   with TestClient(create_app(settings)) as client:
     debate_id = create_debate(
       client,
       party_ids=PARTIES,
       rounds=2,
-      max_cost_eur='1',
+      # Room for the first documentary turns only.
+      max_cost_eur='2',
     )
     with client.websocket_connect(f'/ws/debates/{debate_id}') as ws:
       ws.receive_json()
@@ -525,7 +526,7 @@ def test_budget_exhaustion_then_set_budget_and_resume(
   )
   assert len(data['interventions']) >= 4
   [change] = data['budget_changes']
-  assert (change['previous_eur'], change['new_eur']) == ('1', '50')
+  assert (change['previous_eur'], change['new_eur']) == ('2', '50')
   assert change['committed_eur'] == committed
   assert_transcript_consistent(data)
 

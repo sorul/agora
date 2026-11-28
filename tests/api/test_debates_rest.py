@@ -3,9 +3,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from agora.api.routes.debates import NO_INDEXED_DOCUMENTS
 from tests.api.helpers import (
   PARTY_IDS,
   create_debate,
+  ensure_indexed_document,
   is_final_status,
   read_until,
 )
@@ -32,27 +34,25 @@ def test_defaults_expose_the_debate_config(client: TestClient) -> None:
     'max_words_per_intervention': 300,
     'max_cost_eur': '1',
     'web_search_enabled': False,
-    'grounding_mode': 'documentary',
     'memory_recent_interventions': 10,
+    'memory_summary_enabled': True,
     'fact_check_enabled': True,
     'model': 'fake/debate',
     'parallel_openings': True,
     'pause_after_each_intervention': True,
-    'grounding_modes': ['simulation', 'documentary'],
     'max_budget_cap_eur': '100',
+    'web_search_available': False,
   }
 
 
 def test_create_debate_returns_it_with_its_config(client: TestClient) -> None:
+  ensure_indexed_document(client)
   response = client.post(
     '/api/debates',
     json={
       'question': '  ¿Qué hacemos con la vivienda?  ',
       'party_ids': PARTY_IDS[:2],
-      'config': {
-        'max_cost_eur': '0.5',
-        'grounding_mode': 'simulation',
-      },
+      'config': {'max_cost_eur': '0.5'},
     },
   )
 
@@ -99,7 +99,7 @@ def test_create_debate_returns_it_with_its_config(client: TestClient) -> None:
     {
       'question': 'Tema',
       'party_ids': PARTY_IDS[:2],
-      'config': {'grounding_mode': 'documental'},
+      'config': {'grounding_mode': 'simulation'},
     },
     {'question': 'Tema', 'party_ids': PARTY_IDS[:2], 'config': {'x': 1}},
   ],
@@ -131,10 +131,15 @@ def test_debate_detail_after_a_run(client: TestClient) -> None:
   assert [i['sequence'] for i in interventions] == list(
     range(1, len(interventions) + 1)
   )
-  assert all(i['citations'] == [] for i in interventions)
+  # Only the reference document is indexed, so only it can be cited.
+  assert all(
+    c['filename'] == 'referencia.txt'
+    for i in interventions
+    for c in i['citations']
+  )
   costs = body['costs']
   assert costs['total_eur'] == '0'
-  assert set(costs['by_agent']) == set(PARTY_IDS[:3])
+  assert set(costs['by_agent']) == {*PARTY_IDS[:3], 'fact_checker'}
   assert costs['max_cost_eur'] == '1'
   assert costs['remaining_eur'] == '1'
   assert costs['actual_eur'] == '0'
@@ -142,48 +147,58 @@ def test_debate_detail_after_a_run(client: TestClient) -> None:
   assert costs['has_incomplete'] is False
 
 
-def test_new_debates_default_to_documentary_without_documents(
-  client: TestClient,
-) -> None:
+def test_debates_require_an_indexed_document(client: TestClient) -> None:
   response = client.post(
     '/api/debates',
     json={'question': '¿Vivienda?', 'party_ids': PARTY_IDS[:2]},
   )
 
   assert response.status_code == 422
-  assert response.json()['detail'][0]['loc'] == [
-    'body',
-    'config',
-    'grounding_mode',
-  ]
+  [error] = response.json()['detail']
+  assert error['loc'] == ['body', 'config']
+  assert error['msg'] == NO_INDEXED_DOCUMENTS
 
 
-def test_simulation_is_still_selectable_explicitly(
-  client: TestClient,
-) -> None:
-  response = client.post(
-    '/api/debates',
-    json={
-      'question': '¿Vivienda?',
-      'party_ids': PARTY_IDS[:2],
-      'config': {'grounding_mode': 'simulation'},
-    },
-  )
+def test_grounding_mode_is_no_longer_accepted(client: TestClient) -> None:
+  # Simulation mode was removed: the field is an unknown config key.
+  ensure_indexed_document(client)
+  for mode in ('simulation', 'documentary'):
+    response = client.post(
+      '/api/debates',
+      json={
+        'question': '¿Vivienda?',
+        'party_ids': PARTY_IDS[:2],
+        'config': {'grounding_mode': mode},
+      },
+    )
 
-  assert response.status_code == 201
-  assert response.json()['config']['grounding_mode'] == 'simulation'
+    assert response.status_code == 422
+    [error] = response.json()['detail']
+    assert error['loc'] == ['body', 'config', 'grounding_mode']
+    assert error['type'] == 'extra_forbidden'
+
+
+def test_created_debates_have_no_grounding_mode(client: TestClient) -> None:
+  debate_id = create_debate(client)
+
+  body = client.get(f'/api/debates/{debate_id}').json()
+
+  assert 'grounding_mode' not in body['debate']['config']
+  assert 'grounding_modes' not in client.get('/api/debates/defaults').json()
 
 
 def test_new_debates_pause_after_each_intervention_by_default(
   client: TestClient,
 ) -> None:
+  ensure_indexed_document(client)
+
   def create(config: dict[str, object]) -> bool:
     response = client.post(
       '/api/debates',
       json={
         'question': '¿Vivienda?',
         'party_ids': PARTY_IDS[:2],
-        'config': {'grounding_mode': 'simulation', **config},
+        'config': config,
       },
     )
     assert response.status_code == 201

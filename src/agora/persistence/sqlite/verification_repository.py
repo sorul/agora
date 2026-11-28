@@ -25,6 +25,10 @@ entries stored before they existed), and each evidence row keeps the
 document's `publication_date` / `document_version` as they were when the
 claim was verified (NULL for older rows): later metadata edits never
 rewrite a stored verdict.
+
+External evidence of a web search debate's verdicts (migration 28) is
+stored in `claim_external_evidence`, one row per marker pointing at the
+debate's stored external source, saved and replaced with its claim.
 """
 
 import json
@@ -48,6 +52,7 @@ from agora.verification.models import (
   ClaimVerdict,
   EvidenceRef,
   EvidenceRelation,
+  ExternalEvidenceRef,
   InterventionCorrection,
   RoundVerification,
   RoundVerificationStatus,
@@ -149,6 +154,22 @@ class SqliteVerificationRepository:
           )
           for verdict in verdicts
           for position, e in enumerate(verdict.evidence)
+        ],
+      )
+      await self._conn.executemany(
+        'INSERT INTO claim_external_evidence (claim_id, position, marker,'
+        ' debate_id, source_id, relation) VALUES (?, ?, ?, ?, ?, ?)',
+        [
+          (
+            verdict.claim_id,
+            position,
+            e.marker,
+            verification.debate_id,
+            e.source_id,
+            e.relation.value,
+          )
+          for verdict in verdicts
+          for position, e in enumerate(verdict.external_evidence)
         ],
       )
     except sqlite3.IntegrityError as error:
@@ -372,12 +393,56 @@ class SqliteVerificationRepository:
   async def _verified(
     self, debate_id: str, rows: list[Any]
   ) -> list[VerifiedClaim]:
-    evidence = await self._evidence([row[0] for row in rows])
+    ids = [row[0] for row in rows]
+    evidence = await self._evidence(ids)
+    external = await self._external_evidence(ids)
     refs = await self._refs(debate_id) if rows else {}
     return [
-      _to_verified(row, evidence.get(row[0], ()), refs.get(row[0]))
+      _to_verified(
+        row,
+        evidence.get(row[0], ()),
+        refs.get(row[0]),
+        external.get(row[0], ()),
+      )
       for row in rows
     ]
+
+  async def _external_evidence(
+    self, claim_ids: list[str]
+  ) -> dict[str, tuple[ExternalEvidenceRef, ...]]:
+    if not claim_ids:
+      return {}
+    placeholders = ', '.join('?' for _ in claim_ids)
+    async with self._conn.execute(
+      'SELECT e.claim_id, e.marker, e.relation, s.source_id, s.url,'
+      ' s.title, s.publisher, s.published_date, s.retrieved_at, s.excerpt,'
+      ' s.source_kind FROM claim_external_evidence e'
+      ' JOIN external_sources s'
+      ' ON s.debate_id = e.debate_id AND s.source_id = e.source_id'
+      f' WHERE e.claim_id IN ({placeholders})'
+      ' ORDER BY e.claim_id, e.position',
+      claim_ids,
+    ) as cursor:
+      rows = await cursor.fetchall()
+    grouped: dict[str, list[ExternalEvidenceRef]] = {}
+    for row in rows:
+      grouped.setdefault(row[0], []).append(
+        ExternalEvidenceRef(
+          marker=row[1],
+          relation=EvidenceRelation(row[2]),
+          source_id=row[3],
+          url=row[4],
+          title=row[5],
+          publisher=row[6],
+          published_date=(
+            None if row[7] is None else date.fromisoformat(row[7])
+          ),
+          retrieved_at=datetime.fromisoformat(row[8]),
+          excerpt=row[9],
+          source_kind=row[10],
+        )
+      )
+    return {claim_id: tuple(refs) for claim_id, refs in grouped.items()}
 
   async def _refs(self, debate_id: str) -> dict[str, str]:
     async with self._conn.execute(
@@ -632,7 +697,10 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _to_verified(
-  row: Any, evidence: tuple[EvidenceRef, ...], ref: str | None
+  row: Any,
+  evidence: tuple[EvidenceRef, ...],
+  ref: str | None,
+  external: tuple[ExternalEvidenceRef, ...] = (),
 ) -> VerifiedClaim:
   claim = Claim(
     id=row[0],
@@ -660,6 +728,7 @@ def _to_verified(
     explanation=row[12],
     uncertainty=Uncertainty(row[13]),
     evidence=evidence,
+    external_evidence=external,
     model=row[14],
     cache_key=row[15],
     from_cache=bool(row[16]),

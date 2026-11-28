@@ -39,9 +39,11 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
 
   assert version == (len(MIGRATIONS),)
   assert tables == [
+    'app_settings',
     'budget_changes',
     'challenges',
     'claim_evidence',
+    'claim_external_evidence',
     'claim_extraction_cache',
     'claims',
     'cost_records',
@@ -51,8 +53,11 @@ async def test_migrations_are_idempotent(tmp_path: Path) -> None:
     'debates',
     'directed_questions',
     'documents',
+    'external_searches',
+    'external_sources',
     'intervention_citations',
     'intervention_corrections',
+    'intervention_external_citations',
     'interventions',
     'memory_summaries',
     'moderator_commands',

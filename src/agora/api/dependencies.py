@@ -6,7 +6,8 @@ roll back) per method, so two concurrent writes on the same connection
 could commit or roll back each other's work. Request handlers only write
 when creating a debate or changing documents (through `KnowledgeRuntime`),
 under `database_write_lock`; debates write through their own connection
-inside `DebateRunner`.
+inside `DebateRunner`. Setting overrides (`settings_store`) are written
+under the same lock.
 """
 
 import asyncio
@@ -18,6 +19,8 @@ from fastapi import Request
 from agora.config import Settings
 from agora.knowledge.runtime import KnowledgeRuntime
 from agora.orchestration.runner import DebateRunner
+from agora.search.ports import SearchProvider
+from agora.settings_store.service import SettingsStore
 
 
 def get_database(request: Request) -> aiosqlite.Connection:
@@ -38,3 +41,12 @@ def get_knowledge(request: Request) -> KnowledgeRuntime:
 
 def get_runner(request: Request) -> DebateRunner:
   return cast(DebateRunner, request.app.state.runner)
+
+
+def get_settings_store(request: Request) -> SettingsStore:
+  return cast(SettingsStore, request.app.state.settings_store)
+
+
+def get_search_provider(request: Request) -> SearchProvider:
+  """The configured search adapter (the disabled one by default)."""
+  return cast(SearchProvider, request.app.state.search_provider)

@@ -13,6 +13,7 @@ pending row keeps its `created_at` in `settled_at` until it is settled.
 import json
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +30,18 @@ _COLUMNS = (
 _PENDING_COLUMNS = (
   'debate_id, command_id, type, payload, observed_status, created_at'
 )
+
+
+@dataclass(frozen=True)
+class CommandLogEntry:
+  """One recorded command without its payload (diagnostics)."""
+
+  command_id: str
+  type: str
+  status: str
+  code: str | None
+  created_at: datetime
+  settled_at: datetime | None
 
 
 class SqliteModeratorCommandRepository:
@@ -58,6 +71,30 @@ class SqliteModeratorCommandRepository:
       created_at=datetime.fromisoformat(row[7]),
       settled_at=datetime.fromisoformat(row[8]),
     )
+
+  async def list_for_debate(self, debate_id: str) -> list[CommandLogEntry]:
+    """Every recorded command of `debate_id` (pending ones included),
+    oldest first, without its payload."""
+    async with self._conn.execute(
+      'SELECT command_id, type, status, code, created_at, settled_at'
+      ' FROM moderator_commands WHERE debate_id = ?'
+      ' ORDER BY created_at, rowid',
+      (debate_id,),
+    ) as cursor:
+      rows = await cursor.fetchall()
+    return [
+      CommandLogEntry(
+        command_id=row[0],
+        type=row[1],
+        status=row[2],
+        code=row[3],
+        created_at=datetime.fromisoformat(row[4]),
+        settled_at=None
+        if row[2] == 'pending'
+        else datetime.fromisoformat(row[5]),
+      )
+      for row in rows
+    ]
 
   async def pending(
     self, debate_id: str, command_id: str

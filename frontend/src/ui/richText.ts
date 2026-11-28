@@ -1,7 +1,8 @@
 // Splits intervention text into plain text, `@HANDLE` mentions of the
 // debate participants, the `[sin verificar]` / `[hipotético]` labels and
 // the `[RECTIFICO V-…]` / `[RECONOZCO V-…]` resolution markers, plus bare
-// `V-…` finding references left in historical content.
+// `V-…` finding references left in historical content, and the `[Wn]`
+// markers of external web sources (Phase 6).
 
 import type { Party } from '../api/types.ts'
 
@@ -25,6 +26,8 @@ export type ContentToken =
     }
   // A bare finding reference; `ref` is normalized like above.
   | { kind: 'findingRef'; text: string; ref: string }
+  // An external source marker; `marker` is `W1`, `W2`…
+  | { kind: 'externalRef'; text: string; marker: string }
 
 const LABELS = /(\[sin verificar\]|\[hipotético\])/i
 // Mirrors `orchestration/corrections.py` (case-insensitive, spaces
@@ -33,6 +36,8 @@ const RESOLUTION_MARKER =
   /\[\s*(RECTIFICO|RECONOZCO)\s+V\s*-\s*([0-9a-f]{6,64})\s*\]/gi
 // A whole `V-<hex>` token, not part of a word.
 const FINDING_REF = /(?<![\p{L}\p{N}_-])V-([0-9a-f]{6,64})(?![\p{L}\p{N}_-])/giu
+// Mirrors `search/models.py` `ExternalMarker` (`W1`.., never `W0`).
+const EXTERNAL_MARKER = /\[(W[1-9]\d*)\]/g
 // Mirrors the backend: a case-sensitive whole token, not part of a word
 // or of an e-mail address.
 const MENTION = /(?<![\p{L}\p{N}_@])@([A-Z][A-Z0-9]{1,9})(?![\p{L}\p{N}_])/gu
@@ -79,6 +84,20 @@ function tokenizeMentions(
   pushText(tokens, text.slice(cursor))
 }
 
+function tokenizeExternal(
+  tokens: ContentToken[],
+  text: string,
+  targets: Map<string, MentionTarget>,
+) {
+  let cursor = 0
+  for (const match of text.matchAll(EXTERNAL_MARKER)) {
+    tokenizeMentions(tokens, text.slice(cursor, match.index), targets)
+    tokens.push({ kind: 'externalRef', text: match[0], marker: match[1] })
+    cursor = match.index + match[0].length
+  }
+  tokenizeMentions(tokens, text.slice(cursor), targets)
+}
+
 function tokenizeRefs(
   tokens: ContentToken[],
   text: string,
@@ -86,7 +105,7 @@ function tokenizeRefs(
 ) {
   let cursor = 0
   for (const match of text.matchAll(FINDING_REF)) {
-    tokenizeMentions(tokens, text.slice(cursor, match.index), targets)
+    tokenizeExternal(tokens, text.slice(cursor, match.index), targets)
     tokens.push({
       kind: 'findingRef',
       text: match[0],
@@ -94,7 +113,7 @@ function tokenizeRefs(
     })
     cursor = match.index + match[0].length
   }
-  tokenizeMentions(tokens, text.slice(cursor), targets)
+  tokenizeExternal(tokens, text.slice(cursor), targets)
 }
 
 function tokenizeMarkers(

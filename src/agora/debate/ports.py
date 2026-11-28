@@ -1,6 +1,6 @@
 """Ports of the debate feature, implemented by outbound adapters."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Protocol
@@ -10,6 +10,8 @@ from agora.debate.commands import CommandRecord, PendingCommand
 from agora.debate.models import (
   Debate,
   DebateStatus,
+  HistoryPage,
+  HistoryQuery,
   Intervention,
   Round,
   RoundStatus,
@@ -46,6 +48,23 @@ class DebateRepository(Protocol):
     commit (`agora.debate.questions.TERMINAL_OUTCOMES`) and returns
     exactly those (empty otherwise), for the caller to announce.
     """
+    ...
+
+  async def rename(self, debate_id: str, title: str) -> Debate | None:
+    """Set the title (any status); `None` when the debate is unknown."""
+    ...
+
+  async def delete(
+    self, debate_id: str, *, statuses: Collection[DebateStatus]
+  ) -> bool:
+    """Delete the debate and every row it owns in one transaction, only
+    while its persisted status is one of `statuses`. Shared rows
+    (documents, parties, caches) and other debates stay. False when
+    nothing was deleted (unknown debate or another status)."""
+    ...
+
+  async def list_history(self, query: HistoryQuery) -> HistoryPage:
+    """A bounded, filtered and sorted page of debate summaries."""
     ...
 
   async def append_intervention(self, intervention: Intervention) -> None: ...

@@ -25,6 +25,7 @@ function renderControls(
     reason?: string | null
     pending?: Partial<PendingControls>
     lastCommand?: CommandOutcome | null
+    verifying?: boolean
   } = {},
 ) {
   const handlers = {
@@ -42,6 +43,7 @@ function renderControls(
     participants: parties.slice(0, 2),
     budget: { maxCostEur: '1', committedEur: '0.4', remainingEur: '0.6' },
     lastCommand: overrides.lastCommand ?? null,
+    verifying: overrides.verifying,
     ...handlers,
   }
   const view = render(<ModeratorControls {...props} />)
@@ -309,5 +311,25 @@ describe('ModeratorControls budget', () => {
 
     expect(handlers.onSetBudget).not.toHaveBeenCalled()
     expect(screen.getByText(/máximo permitido por el servidor/)).toBeDefined()
+  })
+})
+
+describe('ModeratorControls end of round', () => {
+  it('stays pressed and disabled while the closed round is verified', () => {
+    const { onEndRound } = renderControls('running', { verifying: true })
+
+    const endRound = button(/Terminar ronda/)
+    expect(endRound.disabled).toBe(true)
+    expect(endRound.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(endRound)
+    expect(onEndRound).not.toHaveBeenCalled()
+  })
+
+  it('is released once the verification is over', () => {
+    renderControls('paused', { verifying: false })
+
+    const endRound = button(/Terminar ronda/)
+    expect(endRound.disabled).toBe(false)
+    expect(endRound.getAttribute('aria-pressed')).toBe('false')
   })
 })
