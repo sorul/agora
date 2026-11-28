@@ -535,7 +535,10 @@ class DebateRunner:
       run.stop_reason = PAUSE_REASON
       if run.context is not None and run.context.fact_check is not None:
         run.context.fact_check.cancel_as_pause()
-      note_cancellation(debate_id, run.stop_reason)
+      # A task already done has run its `finally` (which forgets the
+      # note): noting now would leak into the debate's next run.
+      if run.task is not None and not run.task.done():
+        note_cancellation(debate_id, run.stop_reason)
       run.task.cancel()
       await self.wait(debate_id)
       # The task records `paused`; should it have ended without doing so
@@ -590,7 +593,10 @@ class DebateRunner:
       else:
         # No await between the check and the cancel.
         run.stop_reason = END_ROUND_REASON
-        note_cancellation(debate_id, run.stop_reason)
+        # A task already done has run its `finally` (which forgets the
+        # note): noting now would leak into the debate's next run.
+        if run.task is not None and not run.task.done():
+          note_cancellation(debate_id, run.stop_reason)
         run.task.cancel()
         relaunch = True
     await self.wait(debate_id)
@@ -683,7 +689,10 @@ class DebateRunner:
       ):
         # No await between the check and the cancel.
         run.stop_reason = MESSAGE_REASON
-        note_cancellation(debate_id, run.stop_reason)
+        # A task already done has run its `finally` (which forgets the
+        # note): noting now would leak into the debate's next run.
+        if run.task is not None and not run.task.done():
+          note_cancellation(debate_id, run.stop_reason)
         run.task.cancel()
         relaunch = True
       else:
@@ -1124,7 +1133,10 @@ class DebateRunner:
       return debate is not None and debate.status is DebateStatus.STOPPED
     if not run.task.cancelling():
       run.stop_reason = reason
-      note_cancellation(debate_id, run.stop_reason)
+      # A task already done has run its `finally` (which forgets the
+      # note): noting now would leak into the debate's next run.
+      if run.task is not None and not run.task.done():
+        note_cancellation(debate_id, run.stop_reason)
       run.task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
       await asyncio.shield(run.task)

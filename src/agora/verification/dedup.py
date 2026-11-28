@@ -9,9 +9,11 @@ a verdict for a different proposition:
 
 - the negations (`no`, `nunca`…) and opposing stances (`rechaza`,
   `elimina`, `deroga`…) must coincide;
-- numbers must coincide for factual claims; a party position may only
-  omit numbers of the other (`El programa de 2026 propone X` and
-  `propone X` are one proposal, `50 %` and `40 %` are not);
+- the direction of change (`aumentar`/`reducir`, `subió`/`bajó`…)
+  counts as a stance and must coincide;
+- numbers must coincide; a party position may only omit a year
+  (`El programa de 2026 propone X` and `propone X` are one proposal,
+  `50 %` and `40 %`, or `50.000 viviendas` and `viviendas`, are not);
 - claims with fewer than `MIN_TOKENS` content words must have the same
   stems.
 
@@ -122,7 +124,32 @@ _STANCES = (
   'impid',
   'imped',
   'frena',
+  # Direction of change: `aumentar X` and `reducir X` are opposite
+  # propositions even when every other word coincides.
+  'aumen',
+  'incre',
+  'subir',
+  'subio',
+  'sube',
+  'suben',
+  'subid',
+  'eleva',
+  'reduc',
+  'baj',
+  'dismi',
+  'recor',
+  'crec',
+  'cae',
+  'caen',
+  'cayo',
+  'desce',
+  'mejor',
+  'empeo',
+  'ampli',
+  'limit',
+  'congel',
 )
+_YEAR = re.compile(r'(?:19|20)\d\d')
 
 
 @dataclass(frozen=True)
@@ -168,7 +195,9 @@ def tokens_equivalent(a: ClaimTokens, b: ClaimTokens, kind: ClaimKind) -> bool:
   if a.negations != b.negations or a.stances != b.stances:
     return False
   if kind is ClaimKind.PARTY_POSITION:
-    if not (a.numbers <= b.numbers or b.numbers <= a.numbers):
+    # Only a year (`el programa de 2026`) may be omitted; a quantity
+    # (`50.000 viviendas`) is part of what must be verified.
+    if any(not _YEAR.fullmatch(n) for n in a.numbers ^ b.numbers):
       return False
   elif a.numbers != b.numbers:
     return False

@@ -189,3 +189,28 @@ def test_pdf_pages_keep_their_numbers_after_cleanup() -> None:
     )
     for n, m in ((1, 1), (2, 2), (4, 3), (5, 4))
   ]
+
+
+@pytest.mark.parametrize(
+  'text',
+  [
+    'El maître del restaurante.',
+    'El Ñandú es un ave.',
+    'Un ñu y un Ñu.',
+    'CAFÉ… y más',
+    'La ÒPERA del CONSELL i la FUNDACIÓ',
+    'ÒHola mÓn',
+    'PAÑUELO y GARANTÍA',
+  ],
+)
+def test_genuine_text_survives_a_document_signature(text: str) -> None:
+  # Verifier probe (phase 6.1): a document-wide signature must not turn
+  # genuine Latin-1 letters into punctuation.
+  assert repair_mojibake(text, signature=True) == text
+
+
+def test_spaced_and_glued_em_dashes_and_quotes_are_still_repaired() -> None:
+  text = 'La sanidad Ñ dijo Ñ es públicaÑy gratuita. ÒNuestro modeloÓ.'
+  assert repair_mojibake(text, signature=True) == (
+    'La sanidad — dijo — es pública—y gratuita. “Nuestro modelo”.'
+  )

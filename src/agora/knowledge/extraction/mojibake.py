@@ -24,12 +24,23 @@ _UPPER_LOOKALIKE = re.compile(
   rf'(?:(?<=[{_UPPER}])[çêîò](?![a-zà-ÿ]))'
   rf'|(?:(?<![a-zà-ÿ])[çêîò](?=[{_UPPER}]))'
 )
-# MacRoman em dash (0xD1) read as `Ñ` outside an uppercase word.
-_EM_DASH = re.compile(rf'(?<![{_UPPER}])Ñ(?![{_UPPER}])')
+# MacRoman em dash (0xD1) read as `Ñ` outside an uppercase word. A
+# word-initial `Ñ` before lowercase is kept only for the few Spanish
+# roots that start with ñ (`El Ñandú`); `plurianual Ñrevisable` is a dash.
+_N_ROOTS = 'andú|andu|oñ|oqui|u\\b|ame|apa|ato|iqui'
+_EM_DASH = re.compile(rf'(?<![{_UPPER}])Ñ(?![{_UPPER}])(?!(?:{_N_ROOTS}))')
 # MacRoman ellipsis (0xC9) read as `É` right after a word, before no letter.
 _ELLIPSIS = re.compile(r'(?<=[a-zà-ÿ])É(?![^\W\d_])')
-_DOUBLE_QUOTES = re.compile(r'Ò([^ÒÓ\n]{1,300})Ó')
-_SINGLE_QUOTES = re.compile(r'Ô([^ÔÕ\n]{1,300})Õ')
+# Paired quotes: opening after a non-letter, closing before a non-letter,
+# around text with lowercase letters (Catalan `ÒPERA … FUNDACIÓ` stays).
+_DOUBLE_QUOTES = re.compile(
+  rf'(?<![^\W\d_])Ò(?=[^ÒÓ\n]*[a-zà-ÿ])([^ÒÓ\n]{{1,300}})'
+  rf'(?<![{_UPPER}])Ó(?![^\W\d_])'
+)
+_SINGLE_QUOTES = re.compile(
+  rf'(?<![^\W\d_])Ô(?=[^ÔÕ\n]*[a-zà-ÿ])([^ÔÕ\n]{{1,300}})'
+  rf'(?<![{_UPPER}])Õ(?![^\W\d_])'
+)
 
 
 def has_mojibake_signature(text: str) -> bool:
