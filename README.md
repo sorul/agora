@@ -259,7 +259,9 @@ Disabled by default, behind two switches:
    the server has a provider.
 
 When enabled, a spokesperson searches only when the local documents
-give too little evidence, and the fact-checker only for factual claims
+give too little evidence, or when it says they do not cover the question
+(«no consta…»): then the turn is written again with the web results.
+The fact-checker searches only for factual claims
 without local evidence or with figures or legal references. External
 content is treated as untrusted data: sanitized, never followed as
 instructions, cited as `[Wn]` apart from local citations, and never

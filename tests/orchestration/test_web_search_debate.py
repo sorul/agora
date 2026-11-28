@@ -314,3 +314,79 @@ async def test_pause_during_a_search_leaves_no_half_written_rows(
     [row] = [r for r in records if r.purpose == 'search']
     assert row.accounting_status == 'incomplete'
     await runner.shutdown()
+
+
+MISSING = 'No consta documentación de nuestro partido sobre este asunto.'
+RETRIED = 'Según la fuente externa [W1], el paro juvenil es del 25 %.'
+
+
+async def test_a_turn_declaring_missing_evidence_searches_and_retries(
+  web: WebEnv,
+) -> None:
+  await _create(web, HOUSING, parallel_openings=False)
+  llm = fake_llm(MISSING, RETRIED)
+
+  interventions = await web.run(llm, web.provider)
+
+  first = interventions[0]
+  # Local evidence was enough by count, but the speaker said it was not:
+  # one search, then the turn is generated again with its results.
+  assert [c.query for c in web.provider_spy.calls] == [HOUSING]
+  assert first.content == RETRIED
+  assert [c.marker for c in first.external_citations] == ['W1']
+  turns = [
+    r for r in llm.requests if r.metadata.get('intervention_id') == first.id
+  ]
+  assert len(turns) == 2
+  assert '«datos no fiables» [W1]' not in turns[0].messages[-1].content
+  assert '«datos no fiables» [W1]' in turns[1].messages[-1].content
+  [cancelled] = [
+    e
+    for e in web.bus.of_type('intervention.cancelled')
+    if e.intervention_id == first.id
+  ]
+  assert cancelled.payload['reason'] == 'web_search_retry'
+  started = [
+    e
+    for e in web.bus.of_type('intervention.started')
+    if e.intervention_id == first.id
+  ]
+  assert len(started) == 2
+
+
+async def test_without_web_results_the_first_text_is_kept(
+  tmp_path: Path,
+) -> None:
+  spy = FakeSearchProvider(default_results=[])
+  async for env in _env(tmp_path, spy):
+    await _create(env, HOUSING, parallel_openings=False)
+    llm = fake_llm(MISSING)
+
+    interventions = await env.run(llm, env.provider)
+
+    first = interventions[0]
+    assert [c.query for c in spy.calls] == [HOUSING]
+    assert first.content == MISSING
+    assert first.external_citations == ()
+    turns = [
+      r for r in llm.requests if r.metadata.get('intervention_id') == first.id
+    ]
+    assert len(turns) == 1
+    assert not [
+      e
+      for e in env.bus.of_type('intervention.cancelled')
+      if e.intervention_id == first.id
+    ]
+
+
+async def test_missing_evidence_never_searches_without_web_search(
+  web: WebEnv, constructed: list[object]
+) -> None:
+  await web.create(HOUSING, fact_check_enabled=False, parallel_openings=False)
+  llm = fake_llm(MISSING)
+
+  interventions = await web.run(llm, web.provider)
+
+  assert constructed == []
+  assert web.provider_spy.calls == []
+  assert interventions[0].content == MISSING

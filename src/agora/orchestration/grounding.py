@@ -49,6 +49,13 @@ reached, disabled adapter) is logged (`search.skipped`) and the turn goes
 on with its local evidence only: no source is ever fabricated. Without
 the capability no search object exists and none of this runs.
 
+The count can say "enough" while the passages are only on the topic and
+do not answer the question; the speaker then says so ("no consta…",
+"nuestros documentos no abordan…"). `declares_missing_evidence` detects
+that declaration (Spanish patterns, no LLM call); a turn that made it
+without searching searches once (`force`) and, when the web returns
+sources, is generated again with them (see `orchestration.graph`).
+
 Each passage carries its document's temporal metadata (`SourceContext`),
 joined from SQLite by `document_id` with one `list_documents` query per
 turn (Qdrant payloads are never used for it). A missing row or a failed
@@ -99,6 +106,18 @@ _WEB_MARKER = re.compile(r'([FW])(\d+)')
 WEB_SEARCH_MIN_LOCAL_PASSAGES = 2
 """Local passages below which a turn of a web search debate searches."""
 MAX_WEB_QUERY_CHARS = 300
+# A speaker declaring its documents do not cover the question (Spanish).
+_MISSING_EVIDENCE = re.compile(
+  r'\bno\s+(?:consta|constan|figura|figuran|aparece|aparecen|recoge|'
+  r'recogen|aborda|abordan|menciona|mencionan|trata|tratan|incluye|'
+  r'incluyen|contempla|contemplan|especifica|especifican|detalla|'
+  r'detallan)\b'
+  r'|\bno\s+(?:hay|tenemos|disponemos\s+de|existe|existen)\s+'
+  r'(?:\w+\s+){0,3}?(?:documentaci[oó]n|datos|informaci[oó]n|'
+  r'documentos?|evidencias?|fuentes?|referencias?)\b'
+  r'|\bsin\s+(?:documentaci[oó]n|datos|evidencias?|fuentes?)\b',
+  re.IGNORECASE,
+)
 
 
 class WebSearch(Protocol):
@@ -244,6 +263,11 @@ def needs_web_search(evidence: Sequence[EvidencePassage]) -> bool:
   return len(evidence) < WEB_SEARCH_MIN_LOCAL_PASSAGES
 
 
+def declares_missing_evidence(text: str) -> bool:
+  """Whether a turn says its documents do not cover the question."""
+  return _MISSING_EVIDENCE.search(text) is not None
+
+
 def build_web_query(topic: str, directed: str | None) -> str:
   """The directed question the turn answers, else the current topic,
   bounded: never history nor document text."""
@@ -260,12 +284,14 @@ async def search_external(
   agent_id: str,
   round_number: int,
   intervention_id: str,
+  force: bool = False,
 ) -> tuple[ExternalPassage, ...] | None:
   """The turn's external sources: `None` without web search (no search
-  object), empty when local evidence suffices or the search failed."""
+  object), empty when local evidence suffices (unless `force`) or the
+  search failed."""
   if search is None:
     return None
-  if not needs_web_search(evidence):
+  if not force and not needs_web_search(evidence):
     return ()
   try:
     outcome = await search.search(

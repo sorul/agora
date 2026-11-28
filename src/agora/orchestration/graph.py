@@ -95,8 +95,8 @@ import contextlib
 import dataclasses
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import uuid4
@@ -132,6 +132,7 @@ from agora.llm.catalog import (
   intervention_max_tokens,
 )
 from agora.llm.ports import (
+  ChatMessage,
   LLMClient,
   LLMRequest,
   StreamCompleted,
@@ -193,6 +194,7 @@ from agora.orchestration.grounding import (
   WebSearch,
   build_retrieval_query,
   build_web_query,
+  declares_missing_evidence,
   retrieve_evidence,
   search_external,
   validate_citations,
@@ -238,6 +240,9 @@ logger = logging.getLogger(__name__)
 
 # `intervention.cancelled` reason of a parallel opening whose call failed.
 OPENING_FAILED_REASON = 'execution_failed'
+# `intervention.cancelled` reason of a turn discarded to be generated
+# again with web sources (its speaker declared missing local evidence).
+WEB_SEARCH_RETRY_REASON = 'web_search_retry'
 
 
 class AutoPause(Exception):
@@ -775,6 +780,7 @@ def build_debate_graph(ctx: DebateContext) -> StateGraph[DebateGraphState]:
         addressed_by=addressed_by,
       )
     streamed = await _stream_turn(ctx, turn)
+    turn, streamed = await _retry_with_web(ctx, turn, streamed)
     updated, stored = await _persist_turn(ctx, coordinator, turn, streamed)
     updated = await _check_repetition(ctx, updated, turn, stored)
     ctx.auto_pause_due = True
@@ -893,6 +899,13 @@ class _PreparedTurn:
   correctable: int
   # `None` without web search; else the turn's external sources.
   external: tuple[ExternalPassage, ...] | None = None
+  # Web search only: the turn's bounded query, and its messages rebuilt
+  # with other external sources (the retry after a declared gap).
+  web_query: str = ''
+  messages_with: (
+    Callable[[tuple[ExternalPassage, ...]], tuple[ChatMessage, ChatMessage]]
+    | None
+  ) = None
 
 
 @dataclass(frozen=True)
@@ -977,30 +990,37 @@ async def _prepare_turn(
     cache=ctx.retrieval_cache,
     trace=ctx.trace,
   )
+  web_query = build_web_query(
+    memory.topic, None if answering is None else answering[1].content
+  )
   external = await search_external(
     ctx.search,
     evidence,
-    build_web_query(
-      memory.topic, None if answering is None else answering[1].content
-    ),
+    web_query,
     debate_id=ctx.debate_id,
     agent_id=speaker.party.id,
     round_number=coordinator.round_number,
     intervention_id=live.intervention_id,
   )
-  messages = build_documentary_messages(
-    question=memory.topic,
-    speaker=speaker,
-    participants=ctx.participants,
-    recent=recent,
-    turn=turn,
-    max_words=config.max_words_per_intervention,
-    evidence=evidence,
-    feedback=feedback,
-    moderation=moderation,
-    summary=summary,
-    external=external or (),
-  )
+
+  def messages_with(
+    sources: tuple[ExternalPassage, ...],
+  ) -> tuple[ChatMessage, ChatMessage]:
+    return build_documentary_messages(
+      question=memory.topic,
+      speaker=speaker,
+      participants=ctx.participants,
+      recent=recent,
+      turn=turn,
+      max_words=config.max_words_per_intervention,
+      evidence=evidence,
+      feedback=feedback,
+      moderation=moderation,
+      summary=summary,
+      external=sources,
+    )
+
+  messages = messages_with(external or ())
   if digest is not None or ctx.memory is not None:
     _log_context_built(
       ctx,
@@ -1053,6 +1073,8 @@ async def _prepare_turn(
     evidence=evidence,
     correctable=correctable,
     external=external,
+    web_query=web_query,
+    messages_with=None if external is None else messages_with,
   )
 
 
@@ -1117,6 +1139,65 @@ async def _stream_turn(
       limiter, read_to_end, ctx.debate_id, live.intervention_id
     ),
   )
+
+
+async def _retry_with_web(
+  ctx: DebateContext, turn: _PreparedTurn, streamed: _StreamedTurn
+) -> tuple[_PreparedTurn, _StreamedTurn]:
+  """A web search debate turn that did not search, but whose speaker
+  declared its documents do not cover the question, searches once and,
+  when the web returns sources, is generated again with them: the first
+  text is discarded (`intervention.cancelled`, `web_search_retry`) and
+  the same intervention streams anew. Without sources (none found, a
+  failure, a limit or the budget) the first text is kept."""
+  if (
+    turn.messages_with is None
+    or turn.external
+    or not declares_missing_evidence(streamed.content)
+  ):
+    return turn, streamed
+  live = turn.live
+  external = await search_external(
+    ctx.search,
+    turn.evidence,
+    turn.web_query,
+    debate_id=ctx.debate_id,
+    agent_id=live.party_id,
+    round_number=live.round_number,
+    intervention_id=live.intervention_id,
+    force=True,
+  )
+  if not external:
+    return turn, streamed
+  logger.info(
+    'Debate %s: %s declared missing evidence; retrying %s with %d web sources',
+    ctx.debate_id,
+    live.party_id,
+    live.intervention_id,
+    len(external),
+    extra={
+      'event': 'search.retry',
+      'debate_id': ctx.debate_id,
+      'agent_id': live.party_id,
+      'intervention_id': live.intervention_id,
+    },
+  )
+  ctx.lives.pop(live.intervention_id, None)
+  await ctx.sink.publish(
+    'intervention.cancelled',
+    ctx.debate_id,
+    {'reason': WEB_SEARCH_RETRY_REASON},
+    intervention_id=live.intervention_id,
+  )
+  live.text = ''
+  retried = replace(
+    turn,
+    request=turn.request.model_copy(
+      update={'messages': turn.messages_with(external)}
+    ),
+    external=external,
+  )
+  return retried, await _stream_turn(ctx, retried)
 
 
 async def _persist_turn(
