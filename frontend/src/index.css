@@ -1337,3 +1337,29 @@ input[type='search'] {
 .external-sources {
   margin-top: 1rem;
 }
+
+.external-sources > summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+/* One group per searcher; the left rule takes the party color. */
+.external-source-group {
+  border-left: 4px solid var(--border, #9ca0b0);
+  padding-left: 0.75rem;
+  margin: 0.75rem 0;
+}
+
+.external-source-group h4 {
+  margin: 0 0 0.25rem;
+}
+
+.external-source-group ul {
+  margin: 0;
+  padding-left: 1rem;
+}
+
+.external-source-group li {
+  margin-bottom: 0.5rem;
+}

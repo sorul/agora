@@ -97,6 +97,10 @@ export interface ExternalSourceOut {
   source_kind: SourceKind | string
   promoted: boolean
   document_id: string | null
+  // Agents whose searches returned it (party ids or `fact_checker`).
+  retrieved_by?: string[]
+  // Parties citing it in an intervention.
+  cited_by?: string[]
 }
 
 export interface Spokesperson {

@@ -28,6 +28,7 @@ import {
 import { tokenizeContent } from '../ui/richText.ts'
 import { DebateStatusBar } from './DebateStatusBar.tsx'
 import { DocumentList } from './DocumentList.tsx'
+import { ExternalSourceList } from './ExternalSourceList.tsx'
 import { InterventionCard } from './InterventionCard.tsx'
 import { RoundVerificationPanel } from './RoundVerificationPanel.tsx'
 
@@ -391,5 +392,100 @@ describe('promoting an external source to the local corpus', () => {
     expect(within(dialog).getByRole('alert').textContent).toBe(
       'Índice no disponible.',
     )
+  })
+})
+
+describe('the debate external sources block', () => {
+  function source(
+    id: string,
+    title: string,
+    retrievedBy: string[],
+    citedBy: string[] = [],
+  ): ExternalSourceOut {
+    return {
+      source_id: id,
+      url: `https://example.org/${id}`,
+      title,
+      publisher: 'example.org',
+      published_date: null,
+      retrieved_at: '2026-11-20T10:30:00Z',
+      excerpt: 'Extracto.',
+      source_kind: 'unknown',
+      promoted: false,
+      document_id: null,
+      retrieved_by: retrievedBy,
+      cited_by: citedBy,
+    }
+  }
+
+  function renderList(sources: ExternalSourceOut[]) {
+    return render(
+      <ExternalSourceList
+        sources={sources}
+        participants={parties}
+        notes={{}}
+        busy={false}
+        onPromote={() => {}}
+      />,
+    )
+  }
+
+  function groupTitles(view: ReturnType<typeof render>) {
+    return Array.from(view.container.querySelectorAll('h4')).map(
+      (h) => h.textContent,
+    )
+  }
+
+  it('starts folded, with the source count in its summary', () => {
+    const view = renderList([
+      source('a', 'Fuente A', ['p-alfa']),
+      source('b', 'Fuente B', ['p-beta']),
+    ])
+
+    const details = view.container.querySelector('details')
+    expect(details).not.toBeNull()
+    expect(details?.open).toBe(false)
+    expect(details?.querySelector('summary')?.textContent).toBe(
+      'Fuentes externas del debate (2)',
+    )
+  })
+
+  it('groups the sources by the party that searched, in debate order', () => {
+    const view = renderList([
+      source('b', 'Fuente B', ['p-beta']),
+      source('a', 'Fuente A', ['p-alfa']),
+      source('v', 'Fuente V', ['fact_checker']),
+      source('x', 'Fuente X', []),
+    ])
+
+    expect(groupTitles(view)).toEqual([
+      'Partido Alfa (1)',
+      'Partido Beta (1)',
+      'Verificador independiente (1)',
+      'Sin atribuir (1)',
+    ])
+    const alfa = screen.getByRole('region', { name: 'Partido Alfa' })
+    expect(within(alfa).getByText('Fuente A')).toBeTruthy()
+    expect(within(alfa).queryByText('Fuente B')).toBeNull()
+  })
+
+  it('lists a source under every party that found it', () => {
+    renderList([source('a', 'Fuente A', ['p-alfa', 'p-beta'])])
+
+    for (const name of ['Partido Alfa', 'Partido Beta']) {
+      const group = screen.getByRole('region', { name })
+      expect(within(group).getByText('Fuente A')).toBeTruthy()
+    }
+  })
+
+  it('marks the sources the party cited in its interventions', () => {
+    renderList([
+      source('a', 'Fuente A', ['p-alfa', 'p-beta'], ['p-beta']),
+    ])
+
+    const alfa = screen.getByRole('region', { name: 'Partido Alfa' })
+    const beta = screen.getByRole('region', { name: 'Partido Beta' })
+    expect(within(alfa).queryByText('Citada en sus intervenciones')).toBeNull()
+    expect(within(beta).getByText('Citada en sus intervenciones')).toBeTruthy()
   })
 })

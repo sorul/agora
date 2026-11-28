@@ -89,12 +89,19 @@ async def _require_debate(
 async def list_external_sources(
   debate_id: str, database: Database
 ) -> list[ExternalSourceOut]:
-  """The debate's stored external sources (first retrieval order) and
-  whether each was promoted to the local corpus."""
+  """The debate's stored external sources (first retrieval order),
+  whether each was promoted to the local corpus, who searched for it and
+  who cited it."""
   await _require_debate(database, debate_id)
-  sources = await SqliteExternalSourceRepository(database).list_sources(
-    debate_id
-  )
+  repository = SqliteExternalSourceRepository(database)
+  sources = await repository.list_sources(debate_id)
+  retrieved: dict[str, list[str]] = {}
+  for search in await repository.list_searches(debate_id):
+    for source_id in search.source_ids:
+      agents = retrieved.setdefault(source_id, [])
+      if search.agent_id not in agents:
+        agents.append(search.agent_id)
+  cited = await repository.cited_by(debate_id)
   documents = SqliteDocumentRepository(database)
   listed = []
   for source in sources:
@@ -102,7 +109,12 @@ async def list_external_sources(
       origin_ref(debate_id, source.source_id)
     )
     listed.append(
-      _source_out(source, None if document is None else document.id)
+      _source_out(
+        source,
+        None if document is None else document.id,
+        retrieved_by=retrieved.get(source.source_id, []),
+        cited_by=cited.get(source.source_id, []),
+      )
     )
   return listed
 
@@ -186,7 +198,11 @@ def _already_promoted(document_id: str) -> HTTPException:
 
 
 def _source_out(
-  source: ExternalSource, document_id: str | None
+  source: ExternalSource,
+  document_id: str | None,
+  *,
+  retrieved_by: list[str] | None = None,
+  cited_by: list[str] | None = None,
 ) -> ExternalSourceOut:
   return ExternalSourceOut(
     source_id=source.source_id,
@@ -199,6 +215,8 @@ def _source_out(
     source_kind=source.source_kind,
     promoted=document_id is not None,
     document_id=document_id,
+    retrieved_by=retrieved_by or [],
+    cited_by=cited_by or [],
   )
 
 

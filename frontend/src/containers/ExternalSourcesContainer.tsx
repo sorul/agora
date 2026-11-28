@@ -95,6 +95,7 @@ export function ExternalSourcesContainer({
     <>
       <ExternalSourceList
         sources={sources}
+        participants={participants}
         notes={notes}
         busy={busy}
         onPromote={open}

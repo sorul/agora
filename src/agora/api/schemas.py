@@ -905,7 +905,10 @@ class ExternalSourceOut(_Out):
   from the local corpus. `published_date` is `None` when unknown (never
   invented); `excerpt` is the sanitized provider snippet (untrusted).
   `promoted` says whether the user added it to the local corpus;
-  `document_id` is that local document."""
+  `document_id` is that local document. `retrieved_by` lists the agents
+  whose searches returned it (party ids, or `fact_checker`) and
+  `cited_by` the parties citing it in an intervention, each once in
+  order."""
 
   source_id: str
   url: str
@@ -917,6 +920,8 @@ class ExternalSourceOut(_Out):
   source_kind: str
   promoted: bool = False
   document_id: str | None = None
+  retrieved_by: list[str] = []
+  cited_by: list[str] = []
 
 
 class ExternalSourcePromoteIn(BaseModel):

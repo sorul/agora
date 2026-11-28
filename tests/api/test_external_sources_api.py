@@ -2,6 +2,7 @@
 one source to the local corpus (hashing embedder, Qdrant local mode and
 SQLite under `tmp_path`; no network, Agora never downloads the page)."""
 
+import json
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -260,3 +261,74 @@ def test_party_assignment_is_optional_and_validated(
   assert document['party_id'] == PARTY_IDS[0]
   assert document['source_type'] == 'reference'
   assert document['origin'] == 'web'
+
+
+def _searched(
+  client: TestClient, debate_id: str, agent_id: str, source_ids: list[str]
+) -> None:
+  sql(
+    client,
+    'INSERT INTO external_searches (debate_id, query, query_hash, scope,'
+    ' agent_id, provider, status, result_count, source_ids, created_at)'
+    " VALUES (?, 'q', 'h', 's', ?, 'fake', 'completed', ?, ?,"
+    " '2026-11-20T10:30:00+00:00')",
+    (debate_id, agent_id, len(source_ids), json.dumps(source_ids)),
+  )
+
+
+def _cited(
+  client: TestClient, debate_id: str, speaker_id: str, source_id: str
+) -> None:
+  intervention_id = f'i-{speaker_id}'
+  sql(
+    client,
+    'INSERT INTO interventions (id, debate_id, round_number, sequence,'
+    ' speaker_id, kind, content, addressed_to, citations, created_at)'
+    " VALUES (?, ?, 1, ?, ?, 'reply', 'Según [W1].', '[]', '[]',"
+    " '2026-11-20T10:32:00+00:00')",
+    (intervention_id, debate_id, PARTY_IDS.index(speaker_id) + 1, speaker_id),
+  )
+  sql(
+    client,
+    'INSERT INTO intervention_external_citations (intervention_id,'
+    " position, marker, debate_id, source_id) VALUES (?, 0, 'W1', ?, ?)",
+    (intervention_id, debate_id, source_id),
+  )
+
+
+def test_listing_says_who_searched_and_who_cited_each_source(
+  client: TestClient,
+) -> None:
+  debate_id = _debate_with_sources(client)
+  party_a, party_b = PARTY_IDS[0], PARTY_IDS[1]
+  _searched(client, debate_id, party_a, ['ext-paro'])
+  _searched(client, debate_id, party_b, ['ext-paro', 'ext-opinion'])
+  _searched(client, debate_id, 'fact_checker', ['ext-paro'])
+  # A repeated search by the same agent is listed once.
+  _searched(client, debate_id, party_a, ['ext-paro'])
+  _cited(client, debate_id, party_b, 'ext-opinion')
+
+  listed = {
+    s['source_id']: s
+    for s in client.get(f'/api/debates/{debate_id}/external-sources').json()
+  }
+
+  assert listed['ext-paro']['retrieved_by'] == [
+    party_a,
+    party_b,
+    'fact_checker',
+  ]
+  assert listed['ext-paro']['cited_by'] == []
+  assert listed['ext-opinion']['retrieved_by'] == [party_b]
+  assert listed['ext-opinion']['cited_by'] == [party_b]
+
+
+def test_a_source_without_a_search_record_has_no_attribution(
+  client: TestClient,
+) -> None:
+  debate_id = _debate_with_sources(client)
+
+  listed = client.get(f'/api/debates/{debate_id}/external-sources').json()
+
+  assert all(s['retrieved_by'] == [] for s in listed)
+  assert all(s['cited_by'] == [] for s in listed)
