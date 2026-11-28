@@ -1186,3 +1186,62 @@ describe('debateReducer challenges and repetition flags', () => {
     expect({ ...next, cursor: state.cursor }).toEqual(state)
   })
 })
+
+describe('round verification placeholder', () => {
+  const roundCompleted = (seq: number, reason = 'moderator_ended') =>
+    ({
+      type: 'round.completed',
+      debate_id: DEBATE_ID,
+      intervention_id: null,
+      seq,
+      payload: { round_number: 1, status: 'completed', reason },
+    }) satisfies ServerEvent
+
+  it('shows the round as verifying as soon as it is completed', () => {
+    const state = apply([snapshot(0), roundCompleted(1)])
+
+    expect(state.verifications).toEqual([
+      expect.objectContaining({
+        round_number: 1,
+        status: 'pending',
+        findings: [],
+      }),
+    ])
+  })
+
+  it('is replaced by the verification result', () => {
+    const state = apply([
+      snapshot(0),
+      roundCompleted(1),
+      verified(2, roundVerification(1)),
+    ])
+
+    expect(state.verifications).toEqual([
+      expect.objectContaining({ round_number: 1, status: 'completed' }),
+    ])
+  })
+
+  it('never replaces a verification already received', () => {
+    const state = apply([
+      snapshot(0),
+      verified(1, roundVerification(1)),
+      roundCompleted(2),
+    ])
+
+    expect(state.verifications).toEqual([
+      expect.objectContaining({ round_number: 1, status: 'completed' }),
+    ])
+  })
+
+  it('is not shown when fact-checking is off', () => {
+    const base = detail()
+    const state = apply([
+      snapshot(0, {
+        debate: { ...base.debate, config: { ...base.debate.config, fact_check_enabled: false } },
+      }),
+      roundCompleted(1),
+    ])
+
+    expect(state.verifications).toEqual([])
+  })
+})

@@ -41,6 +41,8 @@ interface ModeratorControlsProps {
   pendingQuestions?: number
   // Paused by the automatic pause: «Reanudar» stands out.
   autoPaused?: boolean
+  // A closed round is being verified: «Terminar ronda» stays pressed.
+  verifying?: boolean
 }
 
 const TEXT_MAX_LENGTH = 2000
@@ -104,6 +106,7 @@ export function ModeratorControls({
   onSetBudget,
   pendingQuestions = 0,
   autoPaused = false,
+  verifying = false,
 }: ModeratorControlsProps) {
   return (
     <section className="moderator-controls" aria-label="Controles del moderador">
@@ -112,6 +115,7 @@ export function ModeratorControls({
         availability={availability}
         busy={pending.lifecycle !== null}
         autoPaused={autoPaused}
+        verifying={verifying}
         onPause={onPause}
         onResume={onResume}
         onEndRound={onEndRound}
@@ -153,6 +157,7 @@ function Lifecycle({
   availability,
   busy,
   autoPaused,
+  verifying,
   onPause,
   onResume,
   onEndRound,
@@ -161,6 +166,7 @@ function Lifecycle({
   availability: ModeratorAvailability
   busy: boolean
   autoPaused: boolean
+  verifying: boolean
   onPause: () => void
   onResume: () => void
   onEndRound: () => void
@@ -218,7 +224,10 @@ function Lifecycle({
       </button>
       <button
         type="button"
-        disabled={!availability.endRound || busy}
+        className={verifying ? 'pressed' : undefined}
+        aria-pressed={verifying}
+        title={verifying ? 'Verificando la ronda terminada…' : undefined}
+        disabled={!availability.endRound || busy || verifying}
         onClick={onEndRound}
       >
         Terminar ronda

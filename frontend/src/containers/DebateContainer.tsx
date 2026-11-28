@@ -248,6 +248,9 @@ export function DebateContainer({
                 state.debate.status === 'paused' &&
                 state.debate.status_reason === 'auto_pause'
               }
+              verifying={state.verifications.some(
+                (v) => v.status === 'pending',
+              )}
               participants={state.participants}
               budget={
                 state.costs === null
