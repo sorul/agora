@@ -3,6 +3,7 @@
 Money is always a decimal string in euros; datetimes are ISO 8601.
 """
 
+import re
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
@@ -340,7 +341,11 @@ class RoundOut(_Out):
 
 
 class CitationOut(_Out):
-  """A validated reference from an intervention to a local passage."""
+  """A validated reference from an intervention to a local passage.
+
+  `marker` is the `F<n>` the turn used for it in `content`; `None` for
+  citations stored before migration 30 (`citation_markers` infers it
+  from the content, as the exports and the frontend do)."""
 
   document_id: str
   chunk_id: str
@@ -348,10 +353,33 @@ class CitationOut(_Out):
   page: int | None
   section: str | None
   excerpt: str
+  marker: str | None = None
 
   @classmethod
   def of(cls, citation: Citation) -> 'CitationOut':
     return cls.model_validate(citation.model_dump(mode='json'))
+
+
+_MARKER_GROUP = re.compile(r'\[\s*([FW]\d+(?:\s*[,;]\s*[FW]\d+)*)\s*\]')
+_LOCAL_MARKER = re.compile(r'F(\d+)')
+
+
+def citation_markers(
+  content: str, count: int, invalid: Iterable[str] = ()
+) -> list[str | None]:
+  """The markers of `count` citations stored without one, as the
+  citation validation assigned them: the distinct valid `[Fn]` markers
+  of `content` in order of first appearance (`F03` is `F3`; markers in
+  `invalid`, such as `[F9]`, matched no passage). `None` past the
+  markers found."""
+  rejected = set(invalid)
+  found: list[str] = []
+  for group in _MARKER_GROUP.finditer(content):
+    for number in _LOCAL_MARKER.findall(group.group(1)):
+      marker = f'F{int(number)}'
+      if f'[{marker}]' not in rejected and marker not in found:
+        found.append(marker)
+  return [*found[:count], *([None] * max(0, count - len(found)))]
 
 
 class ExternalCitationOut(_Out):
@@ -407,6 +435,9 @@ class InterventionOut(_Out):
   `content` never contains the internal markers. Interventions stored
   before markers were filtered have none and may still show the markers
   in `content`.
+
+  `citations` each carry the `marker` (`F<n>`) the turn used (`None`
+  for historical rows, see `CitationOut`).
 
   `evidence_status` is `None` for moderator rows, else `supported`,
   `unsupported` or `no_evidence`; `invalid_citation_markers` lists cited

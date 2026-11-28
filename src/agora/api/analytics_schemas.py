@@ -12,7 +12,7 @@ missing provider usage is never invented, only counted in
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from agora.analytics.models import (
   CoordinationMetrics,
@@ -38,7 +38,10 @@ def _eur(value: Decimal | None) -> str | None:
 
 class UsageOut(_Out):
   """LLM usage of a set of calls (see `agora.analytics.UsageTotals`):
-  `cost_eur = reported_cost_eur + estimated_cost_eur`."""
+  `cost_eur = reported_cost_eur + estimated_cost_eur`. `failed_calls`
+  and `cancelled_calls` split the failed-or-cancelled ones by end reason
+  (cancellations are expected, never errors); `end_reasons` counts the
+  calls per end reason."""
 
   calls: int
   reported_calls: int
@@ -53,6 +56,9 @@ class UsageOut(_Out):
   estimated_input_tokens: int
   estimated_output_tokens: int
   avg_latency_ms: float | None
+  failed_calls: int = 0
+  cancelled_calls: int = 0
+  end_reasons: dict[str, int] = Field(default_factory=dict)
 
   @classmethod
   def of(cls, usage: UsageTotals) -> 'UsageOut':

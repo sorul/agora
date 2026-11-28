@@ -368,6 +368,9 @@ def downgrade_to_v17(path: Path) -> None:
     for table in PHASE5_TABLES:
       conn.execute(f'DROP TABLE {table}')
     conn.execute('ALTER TABLE cost_records DROP COLUMN latency_ms')
+    # Migration 30 added the call end reason and the citation marker.
+    conn.execute('ALTER TABLE cost_records DROP COLUMN end_reason')
+    conn.execute('ALTER TABLE intervention_citations DROP COLUMN marker')
     # Phase 6 (migration 24) added the debate title after Phase 5.
     conn.execute('ALTER TABLE debates DROP COLUMN title')
     # Migration 25 added the citation snapshot columns.
@@ -459,11 +462,14 @@ def strip_phase5_state(path: Path) -> int:
 
 
 def readable(client: TestClient, debate_id: str) -> dict[str, Any]:
-  """The REST history of a debate, without the Phase 5 additive field
-  whose rows the downgrade removed."""
+  """The REST history of a debate, without the additive fields whose
+  rows the downgrade removed (Phase 5 repetition flags, the citation
+  marker of migration 30)."""
   data = detail(client, debate_id)
   for turn in data['interventions']:
     turn.pop('repetition_flags', None)
+    for citation in turn['citations']:
+      citation.pop('marker', None)
   return data
 
 
@@ -539,6 +545,8 @@ def test_a_pre_phase5_database_upgrades_and_stays_readable(
     assert after == before
     for turn in detail(client, finished)['interventions']:
       assert turn['repetition_flags'] == []
+      # Rows stored before migration 30 keep no marker.
+      assert all(c['marker'] is None for c in turn['citations'])
     assert client.get(f'/api/debates/{finished}/challenges').json() == []
     diagnostics = client.get(f'/api/debates/{finished}/diagnostics')
     assert diagnostics.status_code == 200, diagnostics.text

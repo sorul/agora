@@ -132,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sink=bus,
         checkpointer=checkpointer,
         retrieval_provider=knowledge.retrieval,
+        chunk_lookup=knowledge,
         search_provider=search_provider,
       )
       stack.push_async_callback(runner.shutdown)

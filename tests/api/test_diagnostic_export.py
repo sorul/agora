@@ -41,7 +41,7 @@ def test_export_is_a_versioned_json_download(
   assert disposition.startswith('attachment; filename="')
   assert disposition.endswith('-diagnostics.json"')
   body = response.json()
-  assert body['schema_version'] == 1
+  assert body['schema_version'] == 2
   assert body['kind'] == 'agora.debate_diagnostics'
   assert body['generated_at']
   assert body['debate']['id'] == stopped
@@ -98,7 +98,7 @@ def test_export_holds_the_operational_record(
   assert 'rule' in decisions[0]['payload']
   assert body['errors']['debate_failure'] is None
   assert isinstance(body['errors']['execution_failures'], list)
-  assert isinstance(body['errors']['failed_or_cancelled_llm_calls'], list)
+  assert isinstance(body['errors']['failed_llm_calls'], list)
   assert (
     body['moderator_commands'] == []
     or 'status' in (body['moderator_commands'][0])
@@ -116,7 +116,9 @@ def test_export_lists_errors_of_a_failed_debate(
   )
   sql(
     client,
-    "UPDATE cost_records SET accounting_status = 'incomplete'"
+    # A row stored before migration 30: no end reason (`unknown`).
+    "UPDATE cost_records SET accounting_status = 'incomplete',"
+    ' end_reason = NULL'
     ' WHERE rowid = (SELECT MIN(rowid) FROM cost_records WHERE'
     ' debate_id = ?)',
     (stopped,),
@@ -137,8 +139,9 @@ def test_export_lists_errors_of_a_failed_debate(
   }
   (failure,) = errors['execution_failures']
   assert failure['payload']['reason'] == 'llm_timeout'
-  (call,) = errors['failed_or_cancelled_llm_calls']
+  (call,) = errors['failed_llm_calls']
   assert call['accounting_status'] == 'incomplete'
+  assert (call['end_reason'], call['outcome']) == (None, 'unknown')
   assert call['call_id']
 
 
@@ -253,9 +256,45 @@ def test_export_lists_search_requests_apart_from_llm_calls(
   assert search['provider'] == 'search:fake'
   assert search['cost_eur'] == '0.005'
   assert 'search-1' not in {c['call_id'] for c in body['llm_calls']}
-  assert [
-    r['call_id'] for r in body['errors']['failed_or_cancelled_search_requests']
-  ] == ['search-1']
+  assert [r['call_id'] for r in body['errors']['failed_search_requests']] == [
+    'search-1'
+  ]
   assert body['analytics']['search']['requests'] == 1
   assert analytics['search']['requests'] == 1
   assert body['analytics']['usage']['calls'] == len(body['llm_calls'])
+
+
+def test_expected_cancellations_are_not_errors(
+  client: TestClient, stopped: str
+) -> None:
+  # Brief §12: a gap web-search retry and a moderator stop cancel calls
+  # on purpose; a provider error is a failure.
+  for reason, status in (
+    ('cancelled_web_search_retry', 'incomplete'),
+    ('cancelled_moderator_stop', 'incomplete'),
+    ('failed_provider', 'incomplete'),
+  ):
+    sql(
+      client,
+      'UPDATE cost_records SET accounting_status = ?, end_reason = ?'
+      ' WHERE rowid = (SELECT MIN(rowid) FROM cost_records WHERE'
+      " debate_id = ? AND (end_reason IS NULL OR end_reason = 'completed'))",
+      (status, reason, stopped),
+    )
+
+  body = diagnostics(client, stopped).json()
+
+  failed = body['errors']['failed_llm_calls']
+  assert [c['end_reason'] for c in failed] == ['failed_provider']
+  assert failed[0]['outcome'] == 'failed'
+  outcomes = body['call_outcomes']['llm_calls']
+  assert sorted(c['end_reason'] for c in outcomes['cancelled']) == [
+    'cancelled_moderator_stop',
+    'cancelled_web_search_retry',
+  ]
+  counts = outcomes['by_end_reason']
+  assert counts['cancelled_web_search_retry'] == 1
+  assert counts['failed_provider'] == 1
+  assert sum(counts.values()) == len(body['llm_calls'])
+  usage = body['analytics']['usage']
+  assert (usage['failed_calls'], usage['cancelled_calls']) == (1, 2)

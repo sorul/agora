@@ -49,6 +49,9 @@ export type EvidenceStatus = 'supported' | 'unsupported' | 'no_evidence'
 
 // A validated reference to a local passage. Citations are deduplicated
 // in first-appearance order: `[F2]` is not necessarily the second one.
+// `marker` is the `F<n>` the content uses for it: stored for new rows,
+// inferred by the server for historical ones (`marker_inferred`), `null`
+// or absent when unknown.
 export interface Citation {
   document_id: string
   chunk_id: string
@@ -56,6 +59,8 @@ export interface Citation {
   page: number | null
   section: string | null
   excerpt: string
+  marker?: string | null
+  marker_inferred?: boolean
 }
 
 // Kind of an external web source (never implies the content is true).
@@ -736,6 +741,11 @@ export interface UsageTotals {
   estimated_input_tokens: number
   estimated_output_tokens: number
   avg_latency_ms: number | null
+  // Failed-or-cancelled calls split by why they ended (cancellations are
+  // expected, never errors), and calls per end reason.
+  failed_calls?: number
+  cancelled_calls?: number
+  end_reasons?: Record<string, number>
 }
 
 export interface RoleUsage extends UsageTotals {

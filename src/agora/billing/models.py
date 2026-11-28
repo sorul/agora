@@ -24,6 +24,66 @@ ESTIMATED_STATUSES: frozenset[AccountingStatus] = frozenset(
   {'pending', 'estimated', 'incomplete'}
 )
 
+CallEndReason = Literal[
+  'completed',
+  'cancelled_web_search_retry',
+  'cancelled_word_limit',
+  'cancelled_closed_early',
+  'cancelled_moderator_pause',
+  'cancelled_moderator_stop',
+  'cancelled_moderator_message',
+  'cancelled_moderator_ended',
+  'cancelled_server_shutdown',
+  'cancelled',
+  'failed_provider',
+  'failed_timeout',
+  'failed_invalid_output',
+  'failed_error',
+  'interrupted',
+]
+"""Why a ledger row's call ended (`CostRecord.end_reason`, migration 30).
+
+- `completed`: the provider answered (`actual` or `estimated` row).
+- `cancelled_*`: Agora stopped the call on purpose, an expected outcome
+  and never an application error: `web_search_retry` (the speaker
+  declared a gap in its documents; the turn is retried with web
+  sources), `word_limit` (the turn reached its word limit),
+  `closed_early` (the consumer closed the stream without saying why),
+  `moderator_pause` / `moderator_stop` / `moderator_ended` (the
+  moderator paused, stopped or ended the round), `moderator_message`
+  (the turn was superseded by a moderator message),
+  `server_shutdown`, or `cancelled` (the task was cancelled for no
+  recorded reason).
+- `failed_*`: the call did not produce an answer: `provider` (provider
+  error), `timeout`, `invalid_output` (the stream ended without a
+  completed response) or `error` (any other exception).
+- `interrupted`: the server crashed while the call was open (startup
+  recovery).
+
+`None` while the call is pending and for rows stored before migration
+30. A call refused by the budget never reaches the provider and writes
+no row (it raises `BudgetExceededError`, logged as `llm.call.refused`).
+"""
+
+CallOutcome = Literal['pending', 'completed', 'cancelled', 'failed', 'unknown']
+
+
+def call_outcome(
+  status: AccountingStatus, end_reason: CallEndReason | None
+) -> CallOutcome:
+  """The coarse outcome of a ledger row: `cancelled` calls are expected
+  (never errors); `unknown` is an `incomplete` row stored before the end
+  reason existed."""
+  if end_reason is None:
+    if status == 'pending':
+      return 'pending'
+    return 'unknown' if status == 'incomplete' else 'completed'
+  if end_reason == 'completed':
+    return 'completed'
+  if end_reason.startswith('cancelled'):
+    return 'cancelled'
+  return 'failed'
+
 
 class TokenUsage(BaseModel):
   """Tokens consumed by a single LLM call."""
@@ -44,7 +104,8 @@ class CostRecord(BaseModel):
   Each LLM call owns one row, identified by `call_id` and updated in place
   as the call progresses (see `AccountingStatus`). `latency_ms` is the
   wall time of the provider call (`None` while pending and for rows
-  written before migration 19). `estimated` is the
+  written before migration 19). `end_reason` says why the call ended
+  (see `CallEndReason`; `outcome` is its coarse class). `estimated` is the
   legacy flag, always `accounting_status != 'actual'`; when only
   `estimated` is given, the status is derived from it. `pricing_source`
   names where the unit price came from (for example `litellm`).
@@ -66,6 +127,11 @@ class CostRecord(BaseModel):
   estimated: bool = False
   latency_ms: NonNegativeInt | None = None
   created_at: UtcDatetime = Field(default_factory=utc_now)
+  end_reason: CallEndReason | None = None
+
+  @property
+  def outcome(self) -> CallOutcome:
+    return call_outcome(self.accounting_status, self.end_reason)
 
   @model_validator(mode='before')
   @classmethod

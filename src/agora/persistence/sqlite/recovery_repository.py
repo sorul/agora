@@ -174,10 +174,12 @@ class SqliteRecoveryRepository:
     self, debate_id: str, ended_at: datetime
   ) -> None:
     """Inside the caller's transaction: pending ledger rows become
-    incomplete and pending verifications fail as `interrupted`."""
+    incomplete (end reason `interrupted`) and pending verifications
+    fail as `interrupted`."""
     await self._conn.execute(
       "UPDATE cost_records SET accounting_status = 'incomplete',"
-      " estimated = 1 WHERE debate_id = ? AND accounting_status = 'pending'",
+      " estimated = 1, end_reason = 'interrupted'"
+      " WHERE debate_id = ? AND accounting_status = 'pending'",
       (debate_id,),
     )
     # A verification cut off by the crash is never resumed.

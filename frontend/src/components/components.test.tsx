@@ -358,7 +358,44 @@ describe('InterventionCard grounding', () => {
 
     const marks = container.querySelectorAll('mark.unverified')
     expect(marks).toHaveLength(1)
-    expect(marks[0].textContent).toBe('[sin verificar]')
+    expect(marks[0].textContent).toBe('sin verificar')
+  })
+
+  it('links [Fn] markers to their citation, stored or inferred', () => {
+    const { container } = card({
+      anchorId: 'turn-1',
+      content: 'Más centros [F2] y menos listas [F1, F9].',
+      invalidMarkers: ['[F9]'],
+      citations: [
+        citation('doc-1:0002', { page: 35, marker: 'F2' }),
+        // Historical row: its marker is inferred from the text order.
+        citation('doc-1:0001', { page: 4 }),
+      ],
+    })
+
+    const second = screen.getByRole('link', {
+      name: 'Fuente F2: programa.pdf · pág. 35',
+    })
+    expect(second.textContent).toBe('F2')
+    expect(second.closest('sup')).not.toBeNull()
+    const target = second.getAttribute('href')?.slice(1) ?? ''
+    const item = globalThis.document.getElementById(target)
+    expect(item?.textContent).toContain('[F2]')
+    expect(item?.textContent).toContain('pág. 35')
+    const first = screen.getByRole('link', {
+      name: 'Fuente F1: programa.pdf · pág. 4',
+    })
+    expect(first.getAttribute('title')).toContain('«')
+    // An invalid marker stays visible as text, never a link.
+    expect(screen.queryByRole('link', { name: /F9/ })).toBeNull()
+    expect(container.querySelector('.content')?.textContent).toContain('[F9]')
+  })
+
+  it('keeps a marker without a citation as plain text', () => {
+    card({ content: 'Texto [F1].', citations: [] })
+
+    expect(screen.queryByRole('link', { name: /F1/ })).toBeNull()
+    expect(screen.getByText('[F1]')).toBeDefined()
   })
 
   it('notes discarded invalid references', () => {

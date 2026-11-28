@@ -46,7 +46,7 @@ from agora.debate.models import (
 )
 from agora.debate.questions import DirectedQuestion
 from agora.knowledge.models import Citation
-from agora.persistence.sqlite.challenge_repository import expire_on_finish
+from agora.persistence.sqlite.challenge_repository import expire_on_terminal
 from agora.persistence.sqlite.question_repository import settle_pending
 from agora.search.models import ExternalCitation
 
@@ -90,7 +90,7 @@ _HISTORY_SORT = {
 }
 _CITATION_COLUMNS = (
   'intervention_id, position, document_id, chunk_id, filename, page, '
-  'section, excerpt'
+  'section, excerpt, marker'
 )
 _SNAPSHOT_COLUMNS = (
   'source_title, effective_date, publication_date, document_version'
@@ -300,11 +300,11 @@ class SqliteDebateRepository:
     if changed:
       # A terminal status settles the pending directed questions in the
       # same commit (see `agora.debate.questions`); the rows it settled
-      # are returned for the caller to announce. `finished` also expires
-      # the pending challenges (`expire_on_finish`).
+      # are returned for the caller to announce. It also expires the
+      # pending challenges (`expire_on_terminal`).
       try:
         settled = await settle_pending(self._conn, debate_id, status)
-        await expire_on_finish(self._conn, debate_id, status)
+        await expire_on_terminal(self._conn, debate_id, status)
       except BaseException:
         await self._conn.rollback()
         raise
@@ -369,7 +369,7 @@ class SqliteDebateRepository:
       # (migration 25): it outlives the document.
       await self._conn.executemany(
         f'INSERT INTO intervention_citations ({_CITATION_COLUMNS},'
-        f' {_SNAPSHOT_COLUMNS}) SELECT ?, ?, ?, ?, ?, ?, ?, ?,'
+        f' {_SNAPSHOT_COLUMNS}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?,'
         ' d.source_title, d.effective_date, d.publication_date,'
         ' d.document_version FROM (SELECT ? AS id) c'
         ' LEFT JOIN documents d ON d.id = c.id',
@@ -383,6 +383,7 @@ class SqliteDebateRepository:
             c.page,
             c.section,
             c.excerpt,
+            c.marker,
             c.document_id,
           )
           for position, c in enumerate(intervention.citations)
@@ -490,6 +491,7 @@ class SqliteDebateRepository:
               page=row[5],
               section=row[6],
               excerpt=row[7],
+              marker=row[8],
             )
           )
     return {key: tuple(value) for key, value in found.items()}

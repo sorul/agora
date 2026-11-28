@@ -388,6 +388,11 @@ export function interventionAnchor(interventionId: string): string {
 
 // DOM id of an external citation of one intervention (`scope` is its
 // anchor), so its `[Wn]` markers can link to it.
+// DOM id of a local citation of an intervention, by its `F<n>` marker.
+export function citationAnchor(scope: string, marker: string): string {
+  return `${scope}-cite-${marker}`
+}
+
 export function externalCitationAnchor(scope: string, marker: string): string {
   return `${scope}-ext-${marker}`
 }

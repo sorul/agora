@@ -15,8 +15,14 @@ class UsageTotals:
   `estimated_*` sums the other rows (`estimated`, `incomplete`,
   `pending`): Agora's worst case or conservative estimate.
   `failed_or_cancelled_calls` counts `incomplete` rows (cancelled,
-  failed, timed out, closed early or cut by a crash; the ledger does not
-  tell these apart). `avg_latency_ms` ignores rows without a latency.
+  failed, timed out, closed early or cut by a crash). Their end reason
+  (migration 30, `agora.billing.models.CallEndReason`) tells them apart:
+  `cancelled_calls` were stopped on purpose (a gap web-search retry, the
+  word limit, the moderator; expected, never errors), `failed_calls`
+  failed or were cut by a crash; `incomplete` rows stored before the
+  end reason existed are in neither. `end_reasons` counts the rows per
+  end reason (`unknown` for rows without one). `avg_latency_ms` ignores
+  rows without a latency.
   """
 
   calls: int = 0
@@ -32,6 +38,9 @@ class UsageTotals:
   estimated_input_tokens: int = 0
   estimated_output_tokens: int = 0
   avg_latency_ms: float | None = None
+  failed_calls: int = 0
+  cancelled_calls: int = 0
+  end_reasons: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

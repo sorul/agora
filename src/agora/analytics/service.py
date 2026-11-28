@@ -73,7 +73,19 @@ def summarize(records: Iterable[CostRecord]) -> UsageTotals:
     estimated_input_tokens=sum(r.usage.prompt_tokens for r in others),
     estimated_output_tokens=sum(r.usage.completion_tokens for r in others),
     avg_latency_ms=sum(latencies) / len(latencies) if latencies else None,
+    failed_calls=sum(r.outcome == 'failed' for r in rows),
+    cancelled_calls=sum(r.outcome == 'cancelled' for r in rows),
+    end_reasons=end_reason_counts(rows),
   )
+
+
+def end_reason_counts(records: Iterable[CostRecord]) -> dict[str, int]:
+  """Rows per end reason, sorted by reason (`unknown`: none stored)."""
+  counts: dict[str, int] = {}
+  for record in records:
+    key = record.end_reason or 'unknown'
+    counts[key] = counts.get(key, 0) + 1
+  return dict(sorted(counts.items()))
 
 
 def split_search(

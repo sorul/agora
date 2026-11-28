@@ -1363,3 +1363,46 @@ input[type='search'] {
 .external-source-group li {
   margin-bottom: 0.5rem;
 }
+
+/* Evidence markers of the spoken text: small superscript links to the
+   cited passage or external source (Phase 6.1). */
+.evidence-ref {
+  font-size: 0.7em;
+  line-height: 0;
+  margin-left: 0.1em;
+}
+
+.evidence-ref a {
+  text-decoration: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.evidence-ref a:hover,
+.evidence-ref a:focus-visible {
+  text-decoration: underline;
+  color: inherit;
+}
+
+.evidence-ref-unknown {
+  font-family: monospace;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+/* `[hipotético]` / `[sin verificar]` as discreet badges. */
+mark.epistemic-badge {
+  font-size: 0.75em;
+  font-weight: 500;
+  font-style: normal;
+  vertical-align: 0.1em;
+  padding: 0 0.3rem;
+  border-radius: 0.6rem;
+  cursor: help;
+}
+
+.citation-marker {
+  font-family: monospace;
+  font-size: 0.85em;
+  color: var(--muted);
+}
