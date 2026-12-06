@@ -2988,16 +2988,8 @@ interventions read 'Intervención recortada al límite de palabras'.
 Template for local settings (`cp .env.example .env`). It holds no
 credentials. `.env` and `.env.*` are git-ignored; `.env.example` is
 tracked through the `!.env.example` exception.
-It does not list the Phase 2 knowledge settings yet; the README gives
-the lines to append
-(the defaults apply without them). Since Phase 4.1 it lists
-`AGORA_MAX_BUDGET_EUR=100` (`Decimal` > 0, the cap for `set_budget`).
-The Phase 5 settings are not in it yet (the file is user-owned); the
-lines to append are in `odd/tasks/phase-5-advanced-debate-dynamics.md`
-(«Manual `.env.example` additions»), and the defaults apply without
-them. The Phase 6 web search lines, and the obsolete
-`AGORA_PERSONA_CATALOG` and `AGORA_WEB_SEARCH_ENABLED`, are listed in
-`odd/tasks/phase-6-env-example-additions.md`.
+Settings absent from the template use their built-in defaults. See the
+Settings section above for the full list and accepted values.
 
 ## Deferred on purpose
 

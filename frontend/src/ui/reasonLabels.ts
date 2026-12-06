@@ -1,6 +1,6 @@
 // Spanish display labels of the reason and status codes the backend
 // emits in diagnostics, trace payloads, analytics, command acks and
-// `status_reason` (catalogue: `odd/tasks/phase-6-reason-codes.md`).
+// `status_reason` (catalogue: `docs/reason-codes.md`).
 // Codes stay English everywhere else; an unknown code is shown as it is.
 
 const CODE_LABELS: Record<string, string> = {

@@ -1,9 +1,9 @@
-# Phase 6 reason-code catalogue (T5, S8)
+# Reason-code catalogue
 
 User-facing reason and status codes the backend emits in diagnostics,
 trace payloads, analytics, moderator command acks and debate
-`status_reason`. Codes stay English in the API, logs and exports; T10
-maps them to Spanish display labels in the frontend. A code built as
+`status_reason`. Codes stay English in the API, logs and exports; the
+frontend maps them to Spanish display labels. A code built as
 `prefix:detail` (for example `llm_failed:timeout`) should be labelled
 from its prefix plus its detail. Free-text English descriptions (the
 repetition `reason`, a coordinator `note`) are not codes.

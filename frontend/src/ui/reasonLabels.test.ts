@@ -7,7 +7,7 @@ import { codeLabel, hasCodeLabel } from './reasonLabels.ts'
 // The backend catalogue, outside the Vite root, read from disk (tests
 // run from `frontend/`).
 const catalogue = readFileSync(
-  resolve(process.cwd(), '../odd/tasks/phase-6-reason-codes.md'),
+  resolve(process.cwd(), '../docs/reason-codes.md'),
   'utf8',
 )
 

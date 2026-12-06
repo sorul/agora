@@ -5,7 +5,7 @@ debate: `134282dcd9514b1da55fb7f9d6f49f13` (2026-11-28 12:00 UTC = 13:00
 local, PP vs Democracia 21, Gemini Flash, Perplexity). Unit details:
 `phase-6-1-speakers.md`, `phase-6-1-retrieval.md`,
 `phase-6-1-verification-search.md`, `phase-6-1-reliability.md`,
-`phase-6-1-evaluation.md`. Feature log: `odd/tasks/phase-6-1-debate-quality.md`.
+`phase-6-1-evaluation.md`.
 
 **Measured** means run here on fixtures or the stored corpus.
 **Expected** means it needs a real-provider run, which was not executed
