@@ -12,9 +12,17 @@ and each finding its `external_evidence` (origin `external`), and
 `external_sources` lists every external source cited or used, first use
 first, with its URL, publisher, publication date and retrieval time as
 stored when first retrieved.
+
+Claims map to sources through the markers of each timeline item: every
+local citation carries the `marker` (`F<n>`) its `content` uses
+(inferred from the content for historical rows stored without one,
+flagged `marker_inferred`, `None` when the content does not say) and
+every external citation its `marker` (`W<n>`). Markers
+are per intervention, so `external_sources` (one entry per source,
+possibly cited as different markers in different turns) has none.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime
 from typing import Literal
 
@@ -25,14 +33,17 @@ from agora.api.analytics_schemas import DebateAnalyticsOut
 from agora.api.schemas import (
   BudgetChangeOut,
   ChallengeOut,
+  CitationOut,
   DebateDetailOut,
   DebateOut,
   DirectedQuestionOut,
   ExternalCitationOut,
   InterventionOut,
   PartyOut,
+  RepetitionFlagOut,
   RoundOut,
   RoundVerificationOut,
+  citation_markers,
 )
 from agora.billing.models import CostRecord
 from agora.debate.models import CitedSource
@@ -139,6 +150,39 @@ class ContradictionOut(_Out):
   resolution: str
 
 
+class ExportCitationOut(CitationOut):
+  """A local citation with its marker: stored, or inferred for rows
+  stored before migration 30 (`marker_inferred`)."""
+
+  marker_inferred: bool = False
+
+
+class ExportInterventionOut(InterventionOut):
+  citations: list[ExportCitationOut]  # type: ignore[assignment]
+
+  @classmethod
+  def of_out(cls, item: InterventionOut) -> 'ExportInterventionOut':
+    inferred = citation_markers(
+      item.content, len(item.citations), item.invalid_citation_markers
+    )
+    citations = [
+      ExportCitationOut(**c.model_dump())
+      if c.marker
+      else ExportCitationOut(
+        **{**c.model_dump(), 'marker': guess},
+        marker_inferred=guess is not None,
+      )
+      for c, guess in zip(item.citations, inferred, strict=True)
+    ]
+    return cls.model_validate({**item.model_dump(), 'citations': citations})
+
+
+# `InterventionOut` refers to `RepetitionFlagOut` by name.
+ExportInterventionOut.model_rebuild(
+  _types_namespace={'RepetitionFlagOut': RepetitionFlagOut}
+)
+
+
 class TimestampsOut(_Out):
   created_at: datetime
   first_round_started_at: datetime | None
@@ -158,7 +202,7 @@ class DebateExport(_Out):
   parties: list[PartyOut]
   models: list[ModelUseOut]
   rounds: list[RoundOut]
-  timeline: list[InterventionOut]
+  timeline: list[ExportInterventionOut]
   challenges: list[ChallengeOut]
   directed_questions: list[DirectedQuestionOut]
   budget_changes: list[BudgetChangeOut]
@@ -218,7 +262,7 @@ def model_uses(records: Iterable[CostRecord]) -> list[ModelUseOut]:
   ]
 
 
-def _corrections(timeline: list[InterventionOut]) -> list[CorrectionOut]:
+def _corrections(timeline: Sequence[InterventionOut]) -> list[CorrectionOut]:
   return [
     CorrectionOut(
       intervention_id=i.id,
@@ -338,7 +382,10 @@ def build_export(
   """The export of `detail`; `documents` are the cited documents that
   still exist (by id), `cited` the metadata the citations snapshotted
   (by document id)."""
-  timeline = sorted(detail.interventions, key=lambda i: i.sequence)
+  timeline = [
+    ExportInterventionOut.of_out(i)
+    for i in sorted(detail.interventions, key=lambda i: i.sequence)
+  ]
   rounds = detail.rounds
   ended = [r.ended_at for r in rounds if r.ended_at is not None]
   return DebateExport(

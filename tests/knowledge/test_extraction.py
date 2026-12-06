@@ -63,7 +63,8 @@ def test_pdf_keeps_page_numbers_and_skips_blank_pages(tmp_path: Path) -> None:
   assert extracted.format is DocumentFormat.PDF
   assert extracted.page_count == 3
   assert [(s.page, s.text) for s in extracted.segments] == [
-    (1, 'Vivienda pública\nen alquiler'),
+    # The wrapped line is joined (Phase 6.1); the page stays 1.
+    (1, 'Vivienda pública en alquiler'),
     (3, 'Empleo digno'),
   ]
   assert all(s.section is None for s in extracted.segments)

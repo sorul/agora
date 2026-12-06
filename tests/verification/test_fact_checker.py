@@ -641,7 +641,9 @@ async def test_prompt_injection_is_neutralized(env: Env) -> None:
   assert extraction_prompt.count('</intervenciones>') == 1
   assert '(F1)' in extraction_prompt
   assert verification_prompt.count('</documentos>') == 1
-  assert verification_prompt.count('<documentos ') == 1
+  # The injected `<documentos ref=…>` is neutralized; the shared table
+  # opens once.
+  assert verification_prompt.count('<documentos') == 1
   assert '(E1)' in verification_prompt
   assert statuses(result) == [VerificationStatus.INSUFFICIENT_EVIDENCE]
 

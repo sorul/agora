@@ -109,25 +109,31 @@ describe('external citations in an intervention', () => {
   it('renders the [Wn] markers of the text as links to the source', () => {
     card([external('W1')], 'Dato clave [W1] y otro [W7].')
 
-    const marker = screen.getByRole('link', { name: '[W1]' })
+    const marker = screen.getByRole('link', {
+      name: 'Fuente externa W1: Encuesta de Población Activa (INE)',
+    })
+    expect(marker.textContent).toBe('W1')
+    expect(marker.getAttribute('title')).toContain('INE')
     const target = marker.getAttribute('href')?.slice(1) ?? ''
     expect(target).not.toBe('')
     expect(globalThis.document.getElementById(target)?.textContent).toContain(
       'Encuesta de Población Activa',
     )
     // An unknown marker stays plain, never a link.
-    expect(screen.queryByRole('link', { name: '[W7]' })).toBeNull()
+    expect(screen.queryByRole('link', { name: /W7/ })).toBeNull()
     expect(screen.getByText('[W7]')).toBeTruthy()
   })
 
-  it('tokenizes [Wn] markers apart from the text', () => {
+  it('tokenizes [Wn] and [Fn] markers apart from the text', () => {
     expect(tokenizeContent('Dato [W12].', new Map())).toEqual([
       { kind: 'text', text: 'Dato ' },
-      { kind: 'externalRef', text: '[W12]', marker: 'W12' },
+      { kind: 'evidenceRefs', text: '[W12]', markers: ['W12'] },
       { kind: 'text', text: '.' },
     ])
-    expect(tokenizeContent('Sin [F1] web', new Map())).toEqual([
-      { kind: 'text', text: 'Sin [F1] web' },
+    expect(tokenizeContent('Con [F01, W2] web', new Map())).toEqual([
+      { kind: 'text', text: 'Con ' },
+      { kind: 'evidenceRefs', text: '[F01, W2]', markers: ['F1', 'W2'] },
+      { kind: 'text', text: ' web' },
     ])
   })
 

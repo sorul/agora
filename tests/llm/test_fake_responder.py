@@ -4,11 +4,13 @@ import json
 import re
 
 from agora.llm.fake_responder import (
+  NO_OWN_DOCUMENTS,
   RECTIFICATION_SENTENCE,
   SpanishDebateResponder,
 )
 from agora.llm.ports import ChatMessage, LLMRequest
 from agora.orchestration.correction_stream import METADATA_SENTINEL
+from agora.orchestration.grounding import declares_missing_evidence
 
 MARKER = re.compile(r'\[F\d+\]')
 
@@ -135,8 +137,11 @@ def test_flags_missing_own_party_documents() -> None:
   own = responder(real_request(BLOCK, own='PFN'))
   other = responder(real_request(BLOCK, own='VOX'))
 
-  assert 'No consta documentación' not in own
-  assert 'No consta documentación de mi partido sobre este punto.' in other
+  assert NO_OWN_DOCUMENTS not in own
+  assert NO_OWN_DOCUMENTS in other
+  assert 'No consta documentación' not in other
+  assert declares_missing_evidence(other)
+  assert not declares_missing_evidence(own)
   assert MARKER.findall(other) == ['[F1]', '[F3]']
 
 

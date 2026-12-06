@@ -17,6 +17,7 @@ from agora.debate.models import DebateStatus, Intervention
 from agora.debate.moderation import parse_moderator_message
 from agora.orchestration import runner as runner_module
 from agora.orchestration.checkpointing import open_checkpointer
+from agora.orchestration.grounding import build_web_query
 from agora.orchestration.runner import DebateRunner
 from agora.persistence.sqlite.cost_repository import SqliteCostRepository
 from agora.persistence.sqlite.database import apply_migrations, open_database
@@ -175,7 +176,9 @@ async def test_insufficient_local_evidence_searches_once_and_cites_w1(
 
   assert len(constructed) == 1
   # Every speaker asked the same equivalent query: one request.
-  assert [c.query for c in web.provider_spy.calls] == [UNRELATED]
+  assert [c.query for c in web.provider_spy.calls] == [
+    build_web_query(UNRELATED, None)
+  ]
   party = [i for i in interventions if i.is_party_turn]
   assert len(party) >= 2
   for item in party:
@@ -332,7 +335,9 @@ async def test_a_turn_declaring_missing_evidence_searches_and_retries(
   first = interventions[0]
   # Local evidence was enough by count, but the speaker said it was not:
   # one search, then the turn is generated again with its results.
-  assert [c.query for c in web.provider_spy.calls] == [HOUSING]
+  assert [c.query for c in web.provider_spy.calls] == [
+    build_web_query(HOUSING, None)
+  ]
   assert first.content == RETRIED
   assert [c.marker for c in first.external_citations] == ['W1']
   turns = [
@@ -366,7 +371,7 @@ async def test_without_web_results_the_first_text_is_kept(
     interventions = await env.run(llm, env.provider)
 
     first = interventions[0]
-    assert [c.query for c in spy.calls] == [HOUSING]
+    assert [c.query for c in spy.calls] == [build_web_query(HOUSING, None)]
     assert first.content == MISSING
     assert first.external_citations == ()
     turns = [
@@ -438,7 +443,7 @@ async def test_without_web_results_the_same_stream_goes_on(
     # Nothing found: the paused stream is read to its end, no new call.
     assert first.content.startswith(MISSING)
     assert 'Seguimos argumentando' in first.content
-    assert [c.query for c in spy.calls] == [HOUSING]
+    assert [c.query for c in spy.calls] == [build_web_query(HOUSING, None)]
     turns = [
       r for r in llm.requests if r.metadata.get('intervention_id') == first.id
     ]
@@ -469,4 +474,6 @@ async def test_a_gap_after_a_moderator_message_searches_that_message(
   await runner.resume('d1')
   await run_until(web, runner, 'd1', rounds=3)
 
-  assert [c.query for c in web.provider_spy.calls] == [STUDIES]
+  assert [c.query for c in web.provider_spy.calls] == [
+    build_web_query(STUDIES, None)
+  ]

@@ -10,7 +10,16 @@ status, latency), external search requests (provider, cost, status;
 never queries or results), the analytics of `agora.analytics` (cost accounting,
 retrieval, verification and coordination metrics; never recomputed),
 retrieval logs and errors (debate failure, `execution_failed` events,
-failed or cancelled LLM calls).
+failed LLM calls and search requests).
+
+Each call states why it ended (`end_reason`, `agora.billing.models.
+CallEndReason`) and its coarse `outcome`. Cancellations (a gap
+web-search retry, the word limit, a moderator pause, stop or message)
+are expected and listed apart under `call_outcomes`, never under
+`errors`; `call_outcomes` also counts the calls per end reason. Rows
+stored before migration 30 have no end reason: an interrupted one is
+`unknown` and stays under `errors` (schema version 2; version 1 listed
+every interrupted call as `failed_or_cancelled_*` under `errors`).
 
 Excluded by default (`EXCLUDED`): credentials (every value goes through
 `redact`), complete prompts, document and transcript text, the debate
@@ -21,7 +30,7 @@ exported, so an unknown key is dropped at any depth.
 """
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, get_args
@@ -30,6 +39,7 @@ import aiosqlite
 
 from agora.analytics.service import (
   debate_analytics,
+  end_reason_counts,
   group_usage,
   split_search,
 )
@@ -64,7 +74,7 @@ __all__ = [
   'clean_payload',
 ]
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 KIND = 'agora.debate_diagnostics'
 
 EXCLUDED = (
@@ -320,6 +330,23 @@ def _call(record: CostRecord) -> dict[str, Any]:
     'cost_eur': str(record.cost_eur),
     'pricing_source': record.pricing_source,
     'latency_ms': record.latency_ms,
+    'end_reason': record.end_reason,
+    'outcome': record.outcome,
+  }
+
+
+# Outcomes reported under `errors` (`unknown`: an interrupted row stored
+# before the end reason existed).
+_ERROR_OUTCOMES = frozenset({'failed', 'unknown'})
+
+
+def _outcomes(
+  records: list[CostRecord],
+  render: Callable[[CostRecord], dict[str, Any]],
+) -> dict[str, Any]:
+  return {
+    'cancelled': [render(r) for r in records if r.outcome == 'cancelled'],
+    'by_end_reason': end_reason_counts(records),
   }
 
 
@@ -335,6 +362,8 @@ def _search(record: CostRecord) -> dict[str, Any]:
     'cost_eur': str(record.cost_eur),
     'pricing_source': record.pricing_source,
     'latency_ms': record.latency_ms,
+    'end_reason': record.end_reason,
+    'outcome': record.outcome,
   }
 
 
@@ -423,12 +452,17 @@ async def build_diagnostic_export(
       'execution_failures': [
         e for e in events if e['kind'] == 'execution_failed'
       ],
-      'failed_or_cancelled_llm_calls': [
-        _call(r) for r in records if r.accounting_status == 'incomplete'
+      'failed_llm_calls': [
+        _call(r) for r in records if r.outcome in _ERROR_OUTCOMES
       ],
-      'failed_or_cancelled_search_requests': [
-        _search(r) for r in searches if r.accounting_status == 'incomplete'
+      'failed_search_requests': [
+        _search(r) for r in searches if r.outcome in _ERROR_OUTCOMES
       ],
+    },
+    # Expected cancellations, apart from the errors.
+    'call_outcomes': {
+      'llm_calls': _outcomes(records, _call),
+      'search_requests': _outcomes(searches, _search),
     },
     'llm_calls': [_call(r) for r in records],
     # External web search requests (no tokens, never queries or results).

@@ -132,6 +132,23 @@ export const EVIDENCE_STATUS_LABELS: Record<EvidenceStatus, string> = {
 // that turn. Not to be confused with the independent fact-check below.
 export const CITATION_VALIDATION_TITLE = 'Validación de citas'
 
+// Epistemic labels of the spoken text, shown as discreet badges.
+export const EPISTEMIC_BADGES: Record<
+  'hypothetical' | 'unverified',
+  { label: string; title: string }
+> = {
+  hypothetical: {
+    label: 'hipotético',
+    title:
+      'Propuesta hipotética o interpretación razonada: no es un ' +
+      'compromiso documentado del partido.',
+  },
+  unverified: {
+    label: 'sin verificar',
+    title: 'Afirmación sin respaldo en los documentos recuperados.',
+  },
+}
+
 // Independent fact-check of a round (Phase 3).
 export const FACT_CHECK_NOTE =
   'Evaluación independiente basada únicamente en los documentos ' +

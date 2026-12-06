@@ -190,12 +190,14 @@ describe('InterventionCard party identity', () => {
       content: '[hipotético] Bajaría el IVA. El paro sube [sin verificar].',
     })
 
-    expect(container.querySelector('mark.hypothetical')?.textContent).toBe(
-      '[hipotético]',
-    )
-    expect(container.querySelector('mark.unverified')?.textContent).toBe(
-      '[sin verificar]',
-    )
+    // Discreet badges with a tooltip, not the literal bracketed text.
+    const hypothetical = container.querySelector('mark.hypothetical')
+    expect(hypothetical?.textContent).toBe('hipotético')
+    expect(hypothetical?.getAttribute('title')).toMatch(/hipotética/)
+    const unverified = container.querySelector('mark.unverified')
+    expect(unverified?.textContent).toBe('sin verificar')
+    expect(unverified?.getAttribute('title')).toMatch(/sin respaldo/i)
+    expect(container.textContent).not.toContain('[hipotético]')
   })
 })
 

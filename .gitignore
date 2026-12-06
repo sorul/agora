@@ -18,5 +18,6 @@ __pycache__/
 node_modules/
 frontend/dist/
 
-# Read-only reference repositories (inspiration only)
-references/
+# Agents
+.atl/
+odd/

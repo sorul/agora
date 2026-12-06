@@ -168,7 +168,12 @@ from agora.billing.budget import (
   BudgetGuard,
   cost_eur,
 )
-from agora.billing.metered import CostObserver, CostUpdate
+from agora.billing.metered import (
+  CostObserver,
+  CostUpdate,
+  forget_cancellation,
+  note_cancellation,
+)
 from agora.billing.models import CostBreakdown, TokenUsage, format_eur
 from agora.config import Settings
 from agora.debate.budget import BudgetChange, below_committed_message
@@ -287,6 +292,7 @@ from agora.search.service import (
   search_capability_enabled,
 )
 from agora.shared.types import utc_now
+from agora.verification.ports import ChunkLookup
 
 logger = logging.getLogger(__name__)
 
@@ -417,6 +423,7 @@ class DebateRunner:
     checkpointer: BaseCheckpointSaver[Any],
     connect: Connect | None = None,
     retrieval_provider: RetrievalProvider | None = None,
+    chunk_lookup: ChunkLookup | None = None,
     open_trace: Callable[[], Awaitable[TraceStore]] | None = None,
     search_provider: SearchProvider | None = None,
   ) -> None:
@@ -429,6 +436,9 @@ class DebateRunner:
     self._checkpointer = checkpointer
     self._connect = connect or (lambda: open_database(settings.database_path))
     self._retrieval = retrieval_provider
+    # Stored chunks by id: the fact-checker reads the passages speakers
+    # cited in full (`KnowledgeRuntime.get_chunk`).
+    self._chunks = chunk_lookup
     # Each run's diagnostic trace writes on a connection of its own,
     # opened on its first event (see `persistence.sqlite.trace_repository`).
     self._open_trace = open_trace or (
@@ -525,6 +535,10 @@ class DebateRunner:
       run.stop_reason = PAUSE_REASON
       if run.context is not None and run.context.fact_check is not None:
         run.context.fact_check.cancel_as_pause()
+      # A task already done has run its `finally` (which forgets the
+      # note): noting now would leak into the debate's next run.
+      if run.task is not None and not run.task.done():
+        note_cancellation(debate_id, run.stop_reason)
       run.task.cancel()
       await self.wait(debate_id)
       # The task records `paused`; should it have ended without doing so
@@ -579,6 +593,10 @@ class DebateRunner:
       else:
         # No await between the check and the cancel.
         run.stop_reason = END_ROUND_REASON
+        # A task already done has run its `finally` (which forgets the
+        # note): noting now would leak into the debate's next run.
+        if run.task is not None and not run.task.done():
+          note_cancellation(debate_id, run.stop_reason)
         run.task.cancel()
         relaunch = True
     await self.wait(debate_id)
@@ -671,6 +689,10 @@ class DebateRunner:
       ):
         # No await between the check and the cancel.
         run.stop_reason = MESSAGE_REASON
+        # A task already done has run its `finally` (which forgets the
+        # note): noting now would leak into the debate's next run.
+        if run.task is not None and not run.task.done():
+          note_cancellation(debate_id, run.stop_reason)
         run.task.cancel()
         relaunch = True
       else:
@@ -1111,6 +1133,10 @@ class DebateRunner:
       return debate is not None and debate.status is DebateStatus.STOPPED
     if not run.task.cancelling():
       run.stop_reason = reason
+      # A task already done has run its `finally` (which forgets the
+      # note): noting now would leak into the debate's next run.
+      if run.task is not None and not run.task.done():
+        note_cancellation(debate_id, run.stop_reason)
       run.task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
       await asyncio.shield(run.task)
@@ -1372,6 +1398,7 @@ class DebateRunner:
         costs=costs,
         sink=self._sink,
         retrieval=self._retrieval,
+        chunks=self._chunks,
         model=checker.id,
         timeout_seconds=self._settings.fact_check_timeout_seconds,
         extraction_max_tokens=extractor.fact_check_extraction_tokens,
@@ -1626,6 +1653,7 @@ class DebateRunner:
       )
     finally:
       self._runs.pop(ctx.debate_id, None)
+      forget_cancellation(ctx.debate_id)
       if ctx.trace is not None:
         await ctx.trace.close()
       await conn.close()

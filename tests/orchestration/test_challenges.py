@@ -21,6 +21,7 @@ from agora.llm.fake import FakeLLM
 from agora.llm.fake_responder import SpanishDebateResponder
 from agora.llm.ports import LLMRequest
 from agora.orchestration import runner as runner_module
+from agora.orchestration.challenges import resolution
 from agora.persistence.sqlite.challenge_repository import (
   SqliteChallengeRepository,
 )
@@ -339,3 +340,33 @@ async def test_the_fact_checker_model_is_resolved_by_role(
   await run_until(env, runner, rounds=1)
 
   assert ('fact_check', env.settings.default_model) in calls
+
+
+def owed(source: str, target: str, challenge_id: int) -> Challenge:
+  return Challenge(
+    id=challenge_id,
+    debate_id='d1',
+    source_intervention_id=f'turn-{challenge_id}',
+    source_agent_id=source,
+    target_agent_id=target,
+    round_number=1,
+  )
+
+
+def test_one_reply_answers_every_challenge_of_the_same_source() -> None:
+  # Brief §11: two challenges of one party, answered by one turn.
+  pending = [owed(A, B, 1), owed(A, B, 2)]
+
+  assert resolution(pending, B).ids == (1, 2)
+
+
+def test_a_reply_never_answers_an_unmentioned_other_source() -> None:
+  # B owes A first (oldest) and C later: a reply that mentions only A
+  # leaves C's challenge pending; mentioning C answers it too.
+  pending = [owed(A, B, 1), owed(C, B, 2)]
+
+  assert resolution(pending, B, (A,)).ids == (1,)
+  assert resolution(pending, B).ids == (1,)
+  assert resolution(pending, B, (A, C)).ids == (1, 2)
+  # Challenges addressed to another party are never answered by B.
+  assert resolution([owed(A, C, 3)], B, (A,)).ids == ()

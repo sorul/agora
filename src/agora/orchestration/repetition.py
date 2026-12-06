@@ -28,7 +28,13 @@ Comparisons:
   back-and-forth twice;
 - `repeated_challenge`: each challenge the turn created repeats one the
   same target already answered from the same source (the turn repeats
-  that challenge's source turn).
+  that challenge's source turn);
+- restatement (`RepetitionCheck.restated`, never a stored flag): the
+  turn repeats, with the same signals and the meaningful-change
+  exemption, another party's turn of the segment (the latest
+  `max_compared`) without citing a passage that turn did not cite. It
+  is only logged and reminded in the speaker's next prompt; it never
+  deprioritizes the speaker nor triggers a regeneration.
 
 Exemptions (a valid argument is never flagged; the same topic alone is
 never repetition):
@@ -92,6 +98,8 @@ class RepetitionDetection:
   flags: RepetitionFlagRepository
   config: RepetitionConfig = field(default_factory=RepetitionConfig)
   cache: 'EmbeddingCache' = field(default_factory=lambda: EmbeddingCache(None))
+  # Restatements found this run, by the restating intervention's id.
+  restated: dict[str, 'Restatement'] = field(default_factory=dict)
 
 
 def local_embedder(provider: RetrievalProvider) -> Embed:
@@ -127,10 +135,22 @@ class TurnFacts:
 
 
 @dataclass(frozen=True)
+class Restatement:
+  """The turn restates `compared` (another party's earlier turn)."""
+
+  counterpart_id: str
+  compared_intervention_id: str
+  compared_sequence: int
+  ngram_score: float
+  embedding_score: float | None = None
+
+
+@dataclass(frozen=True)
 class RepetitionCheck:
   flags: tuple[RepetitionFlag, ...] = ()
   # Why nothing (or only `repeated_challenge`) could be flagged.
   exemption: str | None = None
+  restated: tuple[Restatement, ...] = ()
 
 
 def normalize(text: str) -> str:
@@ -291,6 +311,9 @@ async def check_repetition(
   floor = changes[-1].sequence if changes else 0
   turns = [r for r in before if r.is_party_turn]
   own = [r for r in turns if r.speaker_id == turn.speaker_id]
+  others = [
+    r for r in turns if r.sequence > floor and r.speaker_id != turn.speaker_id
+  ][-config.max_compared :]
   cited = {c.chunk_id for c in turn.citations}
   earlier = {c.chunk_id for r in own if r.sequence > floor for c in r.citations}
   if cited - earlier:
@@ -301,6 +324,7 @@ async def check_repetition(
     *own[-config.max_compared :],
     *(r for rows in pair_rows.values() for r in rows),
     *(by_id[c.source_intervention_id] for c in _answered_like(facts)),
+    *others,
   ]
   vectors = await cache.of([turn, *compared]) if compared else None
   scorer = _Scorer(config, cache, vectors)
@@ -322,8 +346,35 @@ async def check_repetition(
     )
     if repeated is not None:
       flags.append(repeated)
+  restated: list[Restatement] = []
+  if not clarifying and not flags:
+    restated = await _restatements(scorer, turn, others)
   exemption = 'clarification' if clarifying else None
-  return RepetitionCheck(tuple(flags), exemption)
+  return RepetitionCheck(tuple(flags), exemption, tuple(restated))
+
+
+async def _restatements(
+  scorer: _Scorer, turn: Intervention, others: Sequence[Intervention]
+) -> list[Restatement]:
+  """At most one restatement: the newest other party's turn the turn
+  repeats without citing a passage that turn did not cite."""
+  cited = {c.chunk_id for c in turn.citations}
+  for row in reversed(others):
+    if cited - {c.chunk_id for c in row.citations}:
+      continue
+    scores = await scorer.repeats(turn, row)
+    if scores is not None:
+      gram, cos = scores
+      return [
+        Restatement(
+          counterpart_id=row.speaker_id,
+          compared_intervention_id=row.id,
+          compared_sequence=row.sequence,
+          ngram_score=round(gram, 4),
+          embedding_score=None if cos is None else round(cos, 4),
+        )
+      ]
+  return []
 
 
 def _answered_like(facts: TurnFacts) -> list[Challenge]:

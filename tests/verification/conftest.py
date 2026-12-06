@@ -128,6 +128,9 @@ class Corpus:
       parties = filters.party_ids if filters else None
       if parties is not None and passage.party_id not in parties:
         continue
+      documents = filters.document_ids if filters else None
+      if documents is not None and passage.chunk.document_id not in documents:
+        continue
       overlap = len(query & words(passage.chunk.text))
       if overlap:
         scored.append(passage.model_copy(update={'score': float(overlap)}))
@@ -140,8 +143,15 @@ class Corpus:
   def delete_document(self, document_id: str) -> None:  # pragma: no cover
     raise NotImplementedError
 
-  def get_chunk(self, chunk_id: str) -> Chunk | None:  # pragma: no cover
+  def get_chunk(self, chunk_id: str) -> Chunk | None:
+    for passage in self.passages:
+      if passage.chunk.chunk_id == chunk_id:
+        return passage.chunk
     return None
+
+  async def chunk_lookup(self, chunk_id: str) -> Chunk | None:
+    """`ChunkLookup.get_chunk` (async), see `ChunkStore`."""
+    return self.get_chunk(chunk_id)
 
   def count(self, document_id: str | None = None) -> int:  # pragma: no cover
     return len(self.passages)
@@ -160,6 +170,18 @@ class Corpus:
 
   async def provider(self) -> RetrievalService:
     return self.service()
+
+
+@dataclass
+class ChunkStore:
+  """The fact-checker's `ChunkLookup` over a `Corpus`."""
+
+  corpus: Corpus
+  calls: list[str] = field(default_factory=list)
+
+  async def get_chunk(self, chunk_id: str) -> Chunk | None:
+    self.calls.append(chunk_id)
+    return await self.corpus.chunk_lookup(chunk_id)
 
 
 PARTICIPANTS = (

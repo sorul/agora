@@ -23,6 +23,15 @@ Flow per call (a write-ahead ledger, one row per call):
    reservation is settled with the recorded cost, so the guard's spend
    always matches the ledger, then the optional observer is notified.
 
+Why each call ended is stored on its row (`end_reason`, see
+`agora.billing.models.CallEndReason`): `completed`, a `cancelled_*`
+reason (expected, never an error) or a `failed_*` one. A consumer that
+closes a stream on purpose says why with `call_end_reason` around the
+close (for example `cancelled_web_search_retry`); a task cancelled by
+the moderator gets the reason the runner noted for its debate
+(`note_cancellation`). A call refused by the budget writes no row and is
+logged as `llm.call.refused`.
+
 Diagnostics: each call's ledger `call_id` is its `llm_call_id`. It is
 bound with the request's attribution into the logging context while the
 metered client works on the call (the whole call for `complete`; for
@@ -54,16 +63,30 @@ import inspect
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import (
+  AsyncIterator,
+  Awaitable,
+  Callable,
+  Coroutine,
+  Iterator,
+)
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from agora.billing.budget import BudgetGuard, TokenCounter, cost_eur
+from agora.billing.budget import (
+  BudgetExceededError,
+  BudgetGuard,
+  TokenCounter,
+  cost_eur,
+)
 from agora.billing.models import (
   AccountingStatus,
+  CallEndReason,
   CostRecord,
   TokenUsage,
   format_eur,
@@ -90,6 +113,45 @@ DEFAULT_MAX_TOKENS = 1024
 BUDGET_HOLD_METADATA = 'budget_hold'
 _REQUIRED_METADATA = ('debate_id', 'agent_id', 'purpose')
 _CALL_ID = re.compile(r'[0-9a-f]{32}')
+
+# Why the consumer is closing a stream (see `call_end_reason`).
+_CLOSE_REASON: ContextVar[CallEndReason | None] = ContextVar(
+  'agora_llm_close_reason', default=None
+)
+# The runner's cancellation reason per debate (see `note_cancellation`).
+_CANCELLATIONS: dict[str, str] = {}
+CANCEL_END_REASONS: dict[str, CallEndReason] = {
+  'moderator_pause': 'cancelled_moderator_pause',
+  'moderator_stop': 'cancelled_moderator_stop',
+  'moderator_message': 'cancelled_moderator_message',
+  'moderator_ended': 'cancelled_moderator_ended',
+  'server_shutdown': 'cancelled_server_shutdown',
+}
+
+
+@contextmanager
+def call_end_reason(reason: CallEndReason | None) -> Iterator[None]:
+  """Record `reason` as the end reason of the streams the caller closes
+  inside the block (`None` keeps the default `cancelled_closed_early`).
+
+  `aclose()` runs the metered stream's cleanup in the caller's context,
+  so the reason reaches the call's ledger row."""
+  token = _CLOSE_REASON.set(reason)
+  try:
+    yield
+  finally:
+    _CLOSE_REASON.reset(token)
+
+
+def note_cancellation(debate_id: str, reason: str) -> None:
+  """Before cancelling a debate's task: the calls it cancels end with
+  the matching `cancelled_*` reason (`CANCEL_END_REASONS`; an unknown
+  reason is plain `cancelled`) until `forget_cancellation`."""
+  _CANCELLATIONS[debate_id] = reason
+
+
+def forget_cancellation(debate_id: str) -> None:
+  _CANCELLATIONS.pop(debate_id, None)
 
 
 @dataclass(frozen=True)
@@ -241,9 +303,27 @@ class MeteredLLMClient:
     forwarded, price, worst_case, estimate = self._worst_case(request)
     model = forwarded.model or self._default_model
     max_tokens = worst_case.completion_tokens
-    self._budget.reserve(
-      estimate, hold=request.metadata.get(BUDGET_HOLD_METADATA) or None
-    )
+    try:
+      self._budget.reserve(
+        estimate, hold=request.metadata.get(BUDGET_HOLD_METADATA) or None
+      )
+    except BudgetExceededError as refused:
+      log_llm_event(
+        'llm.call.refused',
+        logging.INFO,
+        {
+          'llm_call_id': call_id,
+          'model': model,
+          'provider': provider_of(model),
+          'purpose': request.metadata['purpose'],
+          'agent_id': request.metadata['agent_id'],
+          'debate_id': request.metadata['debate_id'],
+          'estimated_cost_eur': format_eur(estimate),
+          'reason': refused.reason,
+          'end_reason': 'budget_refused',
+        },
+      )
+      raise
     metadata = forwarded.metadata
     pending = CostRecord(
       call_id=call_id,
@@ -276,6 +356,7 @@ class MeteredLLMClient:
       'llm.call.completed',
       logging.INFO,
       {'finish_reason': response.finish_reason},
+      end_reason='completed',
     )
     if response.usage is None:
       await self._finish(call, 'estimated', call.pending.usage, outcome)
@@ -290,7 +371,7 @@ class MeteredLLMClient:
       prompt_tokens=call.prompt_tokens,
       completion_tokens=self._count_output(call.model, received),
     )
-    outcome = _interrupted(error)
+    outcome = _interrupted(error, call.pending.debate_id)
     try:
       await run_to_completion(self._finish(call, 'incomplete', usage, outcome))
     except Exception as write_error:
@@ -326,6 +407,7 @@ class MeteredLLMClient:
         'cost_eur': cost,
         'accounting_status': status,
         'latency_ms': _elapsed_ms(call.started, self._monotonic()),
+        'end_reason': outcome.end_reason,
       }
     )
     await self._costs.save(record)
@@ -355,33 +437,57 @@ class _Outcome:
   event: str
   level: int
   extra: dict[str, object] = field(default_factory=dict)
+  end_reason: CallEndReason | None = None
 
 
-def _interrupted(error: BaseException | None) -> _Outcome:
+def _cancelled(reason: str, end_reason: CallEndReason) -> _Outcome:
+  return _Outcome(
+    'llm.call.cancelled',
+    logging.INFO,
+    {'reason': reason, 'end_reason': end_reason},
+    end_reason=end_reason,
+  )
+
+
+def _interrupted(error: BaseException | None, debate_id: str) -> _Outcome:
   """Classify why a call ended without a completed response.
 
   Only the error *type* (and an adapter's safe provider diagnostics) is
   logged, never its message, which may echo request details.
   """
   if isinstance(error, asyncio.CancelledError):
-    return _Outcome('llm.call.cancelled', logging.INFO, {'reason': 'cancelled'})
+    noted = _CANCELLATIONS.get(debate_id)
+    if noted is None:
+      return _cancelled('cancelled', 'cancelled')
+    return _cancelled('cancelled', CANCEL_END_REASONS.get(noted, 'cancelled'))
   if isinstance(error, GeneratorExit):
-    return _Outcome(
-      'llm.call.cancelled', logging.INFO, {'reason': 'closed_early'}
+    return _cancelled(
+      'closed_early', _CLOSE_REASON.get() or 'cancelled_closed_early'
     )
   if error is None:
     return _Outcome(
       'llm.call.failed',
       logging.WARNING,
-      {'error_type': 'stream_ended_without_completion'},
+      {
+        'error_type': 'stream_ended_without_completion',
+        'end_reason': 'failed_invalid_output',
+      },
+      end_reason='failed_invalid_output',
     )
   extra: dict[str, object] = {'error_type': type(error).__name__}
   if isinstance(error, LLMError):
     extra['provider_error'] = error.provider_error
     extra['status_code'] = error.status_code
   if isinstance(error, LLMTimeoutError | TimeoutError):
-    return _Outcome('llm.call.timeout', logging.WARNING, extra)
-  return _Outcome('llm.call.failed', logging.WARNING, extra)
+    extra['end_reason'] = 'failed_timeout'
+    return _Outcome(
+      'llm.call.timeout', logging.WARNING, extra, end_reason='failed_timeout'
+    )
+  reason: CallEndReason = (
+    'failed_provider' if isinstance(error, LLMError) else 'failed_error'
+  )
+  extra['end_reason'] = reason
+  return _Outcome('llm.call.failed', logging.WARNING, extra, end_reason=reason)
 
 
 def _call_id(request: LLMRequest) -> str:

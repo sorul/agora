@@ -12,6 +12,7 @@ from agora.billing.budget import BudgetExceededError
 from agora.debate.models import EvidenceStatus, Intervention, InterventionKind
 from agora.knowledge.models import Chunk, RetrievedPassage
 from agora.orchestration.grounding import (
+  WEB_QUERY_SUFFIX,
   WEB_SEARCH_MIN_LOCAL_PASSAGES,
   ExternalPassage,
   build_web_query,
@@ -80,10 +81,11 @@ def test_search_only_when_local_evidence_is_insufficient() -> None:
 
 
 def test_the_query_is_the_directed_question_or_the_topic_only() -> None:
-  assert build_web_query('¿Cómo bajar el paro?', None) == '¿Cómo bajar el paro?'
-  assert (
-    build_web_query('Tema', '  ¿Cuál es la tasa de paro?  ')
-    == '¿Cuál es la tasa de paro?'
+  assert build_web_query('¿Cómo bajar el paro?', None) == (
+    f'Cómo bajar el paro{WEB_QUERY_SUFFIX}'
+  )
+  assert build_web_query('Tema', '  ¿Cuál es la tasa de paro?  ') == (
+    f'Cuál es la tasa de paro{WEB_QUERY_SUFFIX}'
   )
   assert len(build_web_query('x' * 5000, None)) <= 300
 
@@ -347,9 +349,13 @@ def test_a_message_already_answered_is_not_used_again() -> None:
 
 
 def test_the_query_prefers_directed_then_moderator_then_topic() -> None:
-  assert build_web_query('Tema', 'Dirigida', 'Mensaje') == 'Dirigida'
-  assert build_web_query('Tema', None, 'Mensaje') == 'Mensaje'
-  assert build_web_query('Tema', None, None) == 'Tema'
+  assert build_web_query('Tema', 'Dirigida', 'Mensaje') == (
+    f'Dirigida{WEB_QUERY_SUFFIX}'
+  )
+  assert (
+    build_web_query('Tema', None, 'Mensaje') == f'Mensaje{WEB_QUERY_SUFFIX}'
+  )
+  assert build_web_query('Tema', None, None) == f'Tema{WEB_QUERY_SUFFIX}'
 
 
 @pytest.mark.parametrize(

@@ -30,8 +30,15 @@ from agora.verification.models import (
   VerifiedClaim,
 )
 from tests.orchestration import test_documentary_debate as documentary
-from tests.orchestration.test_documentary_debate import PROGRAM_A, Env
-from tests.orchestration.test_round_fact_check import speaker_requests
+from tests.orchestration.test_documentary_debate import (
+  PARTY_A,
+  PROGRAM_A,
+  Env,
+)
+from tests.orchestration.test_round_fact_check import (
+  scripted_verdicts,
+  speaker_requests,
+)
 from tests.orchestration.test_runner import run_until
 
 env = documentary.env
@@ -107,28 +114,16 @@ class ScriptedLLM(FakeLLM):
       if purpose == 'claim_extraction':
         data = json.loads(debate(request))
         for claim in data['claims']:
+          # Program A's position: a program proves or refutes what a
+          # party proposes, never a factual claim (brief §8).
           claim.update(
-            kind='factual',
+            kind='party_position',
             text=f'{PROGRAM_A} ({next(counter)})',
-            target_party_id=None,
+            target_party_id=PARTY_A,
           )
         return json.dumps(data, ensure_ascii=False)
       if purpose == 'fact_check' and round_number in contradict:
-        refs = _CLAIM_REF.findall(request.messages[-1].content)
-        return json.dumps(
-          {
-            'verdicts': [
-              {
-                'claim_ref': ref,
-                'status': 'contradicted',
-                'explanation': 'El fragmento [E1] dice lo contrario.',
-                'uncertainty': 'low',
-                'evidence': [{'marker': 'E1', 'relation': 'contradicts'}],
-              }
-              for ref in refs
-            ]
-          }
-        )
+        return scripted_verdicts(request.messages[-1].content)
       if purpose == 'fact_check' and round_number in insufficient:
         refs = _CLAIM_REF.findall(request.messages[-1].content)
         return json.dumps(

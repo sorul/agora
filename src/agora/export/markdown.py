@@ -7,9 +7,14 @@ import re
 from datetime import datetime
 
 from agora.api.analytics_schemas import DebateAnalyticsOut, UsageOut
-from agora.api.schemas import CitationOut, ExternalCitationOut, InterventionOut
+from agora.api.schemas import ExternalCitationOut
 from agora.debate.models import MODERATOR_SPEAKER_ID
-from agora.export.document import DebateExport, SourceOut
+from agora.export.document import (
+  DebateExport,
+  ExportCitationOut,
+  ExportInterventionOut,
+  SourceOut,
+)
 
 KIND_LABELS = {
   'opening': 'apertura',
@@ -65,13 +70,25 @@ def _source_name(filename: str, source: SourceOut | None) -> str:
   return _text(filename)
 
 
-def _citation(c: CitationOut, sources: dict[str, SourceOut]) -> str:
+def _citation(
+  c: ExportCitationOut, sources: dict[str, SourceOut], position: int
+) -> str:
+  """`- [F2] file, p. 35 — «excerpt»`: the marker the turn used, so each
+  claim's `[Fn]` in the text maps to its passage. Historical citations
+  show an inferred marker, or `#<position>` when the text has none, and
+  say so."""
   where = [_source_name(c.filename, sources.get(c.document_id))]
   if c.page is not None:
     where.append(f'p. {c.page}')
   if c.section:
     where.append(f'sección «{_text(c.section)}»')
-  return f'- {", ".join(where)}: «{_text(c.excerpt)}»'
+  label = c.marker or f'#{position}'
+  note = ''
+  if c.marker is None:
+    note = ' _(cita histórica sin marcador en el texto)_'
+  elif c.marker_inferred:
+    note = ' _(marcador deducido del orden de aparición)_'
+  return f'- [{label}] {", ".join(where)} — «{_text(c.excerpt)}»{note}'
 
 
 def _external(c: ExternalCitationOut) -> str:
@@ -88,7 +105,7 @@ def _external(c: ExternalCitationOut) -> str:
 
 def _intervention(
   index: int,
-  item: InterventionOut,
+  item: ExportInterventionOut,
   names: dict[str, str],
   sources: dict[str, SourceOut],
 ) -> list[str]:
@@ -107,7 +124,9 @@ def _intervention(
   lines += ['', item.content.strip()]
   if item.citations:
     lines += ['', '**Citas:**', '']
-    lines += [_citation(c, sources) for c in item.citations]
+    lines += [
+      _citation(c, sources, n) for n, c in enumerate(item.citations, start=1)
+    ]
   if item.external_citations:
     lines += ['', '**Fuentes externas citadas (no son documentos locales):**']
     lines += ['', *(_external(c) for c in item.external_citations)]

@@ -728,4 +728,34 @@ MIGRATIONS: tuple[str, ...] = (
   ALTER TABLE documents ADD COLUMN origin_ref TEXT;
   CREATE INDEX documents_origin_ref ON documents (origin_ref);
   """,
+  # 30: Phase 6.1 reliability.
+  # - `cost_records.end_reason`: why each call ended (`agora.billing.
+  #   models.CallEndReason`); rows stored before keep `NULL` (unknown).
+  # - `intervention_citations.marker`: the `F<n>` marker the turn used
+  #   for the citation; rows stored before keep `NULL` (their marker is
+  #   inferred from the content when read for display or export).
+  # - Challenges still pending in a terminal debate (older versions only
+  #   closed them on `finished`) expire as the terminal status change
+  #   now does (`agora.debate.challenges.TERMINAL_REASONS`). Only
+  #   `pending` rows of `stopped`, `finished` or `failed` debates move.
+  """
+  ALTER TABLE cost_records ADD COLUMN end_reason TEXT;
+  ALTER TABLE intervention_citations ADD COLUMN marker TEXT;
+  UPDATE challenges
+    SET status = 'expired',
+      reason = CASE d.status
+        WHEN 'stopped' THEN 'debate_stopped'
+        WHEN 'finished' THEN 'debate_finished'
+        ELSE 'debate_failed'
+      END,
+      resolved_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'),
+      resolved_round = (
+        SELECT MAX(r.number) FROM rounds r
+        WHERE r.debate_id = challenges.debate_id
+      )
+    FROM debates d
+    WHERE d.id = challenges.debate_id
+      AND challenges.status = 'pending'
+      AND d.status IN ('stopped', 'finished', 'failed');
+  """,
 )

@@ -36,8 +36,12 @@ _INTERVENTION_HEADER = re.compile(
 _CLAIM = re.compile(
   r'<afirmacion ref="(?P<ref>A\d+)" tipo="(?P<kind>\w+)" '
   r'partido_objetivo="(?P<target>[^" ]*)[^"]*">\n(?P<text>.*?)\n</afirmacion>'
-  r'\n<documentos ref="(?P=ref)">\n(?P<body>.*?)\n</documentos>',
+  r'\n<fragmentos ref="(?P=ref)">(?P<markers>[^<]*)</fragmentos>',
   re.DOTALL,
+)
+# The shared passage table: every passage once (`[E1] (meta)\ntext`).
+_DOCUMENTS = re.compile(
+  r'<documentos>\n(?P<body>.*?)\n</documentos>', re.DOTALL
 )
 _PASSAGE_HEADER = re.compile(r'^\[(?P<marker>E\d+)\] \((?P<meta>.*)\)$', re.M)
 _PASSAGE_PARTY = re.compile(r'partido: ([^,)]+)')
@@ -98,12 +102,17 @@ def _kind(sentence: str, party: str) -> str | None:
 
 def _verify(content: str) -> list[dict[str, object]]:
   verdicts: list[dict[str, object]] = []
+  table = _DOCUMENTS.search(content)
+  passages = _passages(table.group('body') if table else '')
   for claim in _CLAIM.finditer(content):
     words = set(_WORD.findall(claim.group('text').casefold()))
     target = claim.group('target')
+    own = [m.strip() for m in claim.group('markers').split(',')]
     support = None
     if claim.group('kind') in ('factual', 'party_position') and words:
-      support = _supporting_marker(claim.group('body'), words, target)
+      support = _supporting_marker(
+        [(m, *passages[m]) for m in own if m in passages], words, target
+      )
     if support is None:
       verdicts.append(
         {
@@ -127,16 +136,31 @@ def _verify(content: str) -> list[dict[str, object]]:
   return verdicts
 
 
-def _supporting_marker(body: str, words: set[str], target: str) -> str | None:
+def _passages(body: str) -> dict[str, tuple[str, str]]:
+  """Marker to (header meta, text) of the shared passage table."""
   headers = list(_PASSAGE_HEADER.finditer(body))
+  found: dict[str, tuple[str, str]] = {}
   for n, header in enumerate(headers):
     end = headers[n + 1].start() if n + 1 < len(headers) else len(body)
-    party = _PASSAGE_PARTY.search(header.group('meta'))
+    found[header.group('marker')] = (
+      header.group('meta'),
+      body[header.end() : end],
+    )
+  return found
+
+
+def _supporting_marker(
+  passages: list[tuple[str, str, str]], words: set[str], target: str
+) -> str | None:
+  """The first of the claim's own passages (`(marker, meta, text)`) that
+  holds enough of its words."""
+  for marker, meta, text in passages:
+    party = _PASSAGE_PARTY.search(meta)
     if target not in ('', 'ninguno') and (
       party is None or party.group(1).strip() != target
     ):
       continue
-    passage = set(_WORD.findall(body[header.end() : end].casefold()))
+    passage = set(_WORD.findall(text.casefold()))
     if len(words & passage) / len(words) >= _SUPPORT_RATIO:
-      return header.group('marker')
+      return marker
   return None

@@ -303,7 +303,11 @@ class RetrievalResult(BaseModel):
 
 
 class Citation(BaseModel):
-  """A validated reference from an intervention to a retrieved chunk."""
+  """A validated reference from an intervention to a retrieved chunk.
+
+  `marker` is the `F<n>` marker the turn used for it (`None` for
+  citations stored before migration 30; see
+  `agora.api.schemas.CitationOut`)."""
 
   model_config = ConfigDict(frozen=True)
 
@@ -313,6 +317,7 @@ class Citation(BaseModel):
   page: PageNumber | None = None
   section: str | None = None
   excerpt: Annotated[str, Field(max_length=CITATION_EXCERPT_MAX_CHARS)]
+  marker: str | None = None
 
 
 class RetrievalLogEntry(BaseModel):

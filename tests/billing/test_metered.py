@@ -191,6 +191,7 @@ async def test_complete_records_cost_from_real_usage() -> None:
       pricing_source='settings',
       created_at=NOW,
       latency_ms=0,
+      end_reason='completed',
     )
   ]
   assert budget.spent == Decimal('0.0005')

@@ -1,6 +1,7 @@
 """`GET /api/debates/{id}/export`: Markdown and JSON exports of ended
 debates, built from persisted records only (brief §4)."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -102,7 +103,22 @@ def test_json_export_uses_english_identifiers_and_a_schema_version(
   detail = client.get(f'/api/debates/{stopped}').json()
   assert data['debate']['status'] == 'stopped'
   assert data['debate']['config'] == detail['debate']['config']
-  assert data['timeline'] == detail['interventions']
+
+  # The export adds the inferred marker of historical citations (flagged
+  # `marker_inferred`); everything else equals the REST read model.
+  def stored(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+      **item,
+      'citations': [
+        {
+          **{k: v for k, v in c.items() if k != 'marker_inferred'},
+          'marker': None if c.get('marker_inferred') else c['marker'],
+        }
+        for c in item['citations']
+      ],
+    }
+
+  assert [stored(i) for i in data['timeline']] == detail['interventions']
   sequences = [i['sequence'] for i in data['timeline']]
   assert sequences == sorted(sequences)
   assert {p['id'] for p in data['parties']} == set(
@@ -236,6 +252,7 @@ CITATION_KEYS = {
   'page',
   'section',
   'excerpt',
+  'marker',
 }
 
 
@@ -334,3 +351,63 @@ def test_markdown_total_includes_search_costs(
     markdown
   )
   assert '| search |' in markdown
+
+
+def test_exports_map_each_citation_to_its_marker(
+  client: TestClient, stopped: str
+) -> None:
+  # Brief §10: a stored marker is exported as is; historical rows (no
+  # marker stored) get the one the content implies, flagged. New debates
+  # store every marker, so the other rows are made historical here.
+  (intervention_id,) = sql(
+    client,
+    'SELECT c.intervention_id FROM intervention_citations c'
+    ' JOIN interventions i ON i.id = c.intervention_id'
+    ' WHERE i.debate_id = ? ORDER BY i.sequence, c.position LIMIT 1',
+    (stopped,),
+  )[0]
+  stored_markers = sql(
+    client,
+    'SELECT c.marker FROM intervention_citations c'
+    ' JOIN interventions i ON i.id = c.intervention_id'
+    ' WHERE i.debate_id = ?',
+    (stopped,),
+  )
+  assert stored_markers
+  assert all(re.fullmatch(r'F\d+', m) for (m,) in stored_markers)
+  sql(
+    client,
+    "UPDATE intervention_citations SET marker = 'F7'"
+    ' WHERE intervention_id = ? AND position = 0',
+    (intervention_id,),
+  )
+  sql(
+    client,
+    'UPDATE intervention_citations SET marker = NULL'
+    ' WHERE intervention_id != ?',
+    (intervention_id,),
+  )
+
+  data = export(client, stopped, 'json').json()
+  markdown = export(client, stopped, 'markdown').text
+
+  items = {i['id']: i for i in data['timeline']}
+  stored = items[intervention_id]['citations'][0]
+  assert (stored['marker'], stored['marker_inferred']) == ('F7', False)
+  assert f'- [F7] {stored["filename"]}' in markdown
+  others = [
+    c
+    for i in data['timeline']
+    if i['id'] != intervention_id
+    for c in i['citations']
+  ]
+  assert others
+  for c in others:
+    assert c['marker'] is None or c['marker_inferred'] is True
+    if c['marker'] is not None:
+      assert f'- [{c["marker"]}] ' in markdown
+  assert 'marcador deducido' in markdown or all(
+    c['marker'] is None for c in others
+  )
+  # The spoken content keeps its markers.
+  assert any('[F' in i['content'] for i in data['timeline'])

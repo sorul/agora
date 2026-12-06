@@ -3,7 +3,9 @@
 Used by the `fake` backend. Output varies per call and per speaker, is
 fully reproducible for the same sequence of requests, never exceeds the
 word limit, and every third call addresses another participant with an
-`@ACRONYM` mention so the coordinator's reply rules get exercised. Its
+`@ACRONYM` mention so the coordinator's reply rules get exercised (the
+addressee and the question depend on the call count and speaker only, so
+rewording a prompt never reroutes a fake debate). Its
 arguments are generic, labelled `[hipotético]` and never claim to be a
 party's official proposal or programme.
 
@@ -13,15 +15,20 @@ divided by the words-to-tokens factor, else 80. Mention candidates are the
 
 Every debate is documentary, so every answer is grounded in the
 `<documentos>` block of the last message: it cites the first and the
-last marker listed in the block (`[F1]`, `[Fn]`), adds a
-`[sin verificar]` sentence and never cites a marker that was not
-provided. When no listed passage belongs to the speaker's party
-(`partido: <agent_acronym>`) it says that no documentation of its party
-was found. With an empty (or missing) block it cites nothing and marks
-its claim `[sin verificar]`. In a web search debate, a turn without local
-passages but with external sources (`«datos no fiables» [W1]` blocks)
-cites the first one as an external source instead; prompts without such
-blocks get exactly the output they got before.
+last marker listed in the block (`[F1]`, `[Fn]`), adds a `[sin
+verificar]` sentence and never cites a marker that was not provided.
+When no listed passage belongs to the speaker's party (`partido:
+<agent_acronym>`) it says, in the first person, that its programme does
+not detail the point (`NO_OWN_DOCUMENTS`). With an empty (or missing)
+block it cites nothing and says it has no data to support its claim,
+marked `[sin verificar]`. Both sentences are first-person gap admissions
+that `orchestration.grounding.declares_missing_evidence` recognizes, so
+web search debates exercise the gap retry offline; a test that needs a
+specific gap wording scripts it with `FakeLLM`. In a web search debate,
+a turn without local passages but with external sources (`«datos no
+fiables» [W1]` blocks) cites the first one as an external source
+instead; prompts without such blocks get exactly the output they got
+before.
 
 When the prompt's «Verificación independiente» section lists open own
 contradicted claims (`- [V-xxxxxx] Tu afirmación (ronda N) —
@@ -71,7 +78,11 @@ _LISTED_PARTY = re.compile(
   r'^\[F\d+\] \([^\n]*?partido: ([^,)\n]+)[,)]', re.MULTILINE
 )
 _LISTED_EXTERNAL = re.compile(r'^«datos no fiables» \[(W\d+)\]', re.MULTILINE)
-_NO_OWN_DOCUMENTS = 'No consta documentación de mi partido sobre este punto.'
+NO_OWN_DOCUMENTS = (
+  'Nuestro programa no detalla este punto, así que lo que sigue es mi '
+  'valoración.'
+)
+NO_EVIDENCE = 'No tenemos datos que lo respalden [sin verificar].'
 _HYPOTHETICAL = '[hipotético]'
 _DEFAULT_MAX_WORDS = 80
 _OWN_CONTRADICTED = re.compile(
@@ -141,8 +152,10 @@ class SpanishDebateResponder:
     if target is not None:
       candidates = self._candidates(request)
       if candidates:
-        addressee = candidates[seed % len(candidates)]
-        question = _QUESTIONS[seed % len(_QUESTIONS)]
+        # Prompt-independent: rewording a prompt never reroutes a debate.
+        turn = self._turn_seed(request)
+        addressee = candidates[turn % len(candidates)]
+        question = _QUESTIONS[turn % len(_QUESTIONS)]
         sentences = [f'Pregunto a @{addressee}: {question}', *sentences]
     evidence = self._evidence_markers(request)
     # Before the opener so short word limits keep the citation.
@@ -156,7 +169,7 @@ class SpanishDebateResponder:
       _UNVERIFIED,
     ]
     if evidence and not self._has_own_documents(request):
-      grounded.append(_NO_OWN_DOCUMENTS)
+      grounded.append(NO_OWN_DOCUMENTS)
     sentences[-1:-1] = grounded
     for offset in range(1 + seed % 3):
       body = _BODY[(seed // 7 + offset * 3) % len(_BODY)]
@@ -180,6 +193,11 @@ class SpanishDebateResponder:
     speaker = request.metadata.get('agent_id', '')
     last = request.messages[-1].content
     digest = hashlib.sha256(f'{self._calls}|{speaker}|{last}'.encode())
+    return int.from_bytes(digest.digest()[:8], 'big')
+
+  def _turn_seed(self, request: LLMRequest) -> int:
+    speaker = request.metadata.get('agent_id', '')
+    digest = hashlib.sha256(f'{self._calls}|{speaker}'.encode())
     return int.from_bytes(digest.digest()[:8], 'big')
 
   def _max_words(self, request: LLMRequest) -> int:
@@ -227,7 +245,7 @@ def _external_sentence(marker: str) -> str:
 
 def _grounded_sentence(markers: list[str]) -> str:
   if not markers:
-    return 'No dispongo de documentos para respaldarlo [sin verificar].'
+    return NO_EVIDENCE
   cited = [markers[0]] if len(markers) == 1 else [markers[0], markers[-1]]
-  refs = ' y '.join(f'[{m}]' for m in cited)
-  return f'Según {refs}, los documentos tratan esta cuestión.'
+  refs = ' '.join(f'[{m}]' for m in cited)
+  return f'Hay respuesta concreta a esta cuestión {refs}.'

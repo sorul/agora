@@ -5,7 +5,8 @@ Every write is no-commit: `insert` and `resolve` run inside the
 transaction of the turn the challenge comes from or that resolves it,
 `expire` inside the round start's, `drop_pending` inside the topic
 change's, `drop` inside the repetition check's (after the turn), and
-`expire_on_finish` inside the debate's `finished` status change (see
+`expire_on_terminal` inside the debate's terminal status change
+(`stopped`, `finished` or `failed`; see
 `SqliteDebateRepository.update_status`). Writes return the rows they
 changed, read by the same statement (`RETURNING`).
 """
@@ -18,6 +19,7 @@ import aiosqlite
 
 from agora.debate.challenges import (
   EXPIRED_REASON,
+  TERMINAL_REASONS,
   Challenge,
   ChallengeKind,
   ChallengeStatus,
@@ -25,8 +27,9 @@ from agora.debate.challenges import (
 from agora.debate.models import DebateStatus
 from agora.shared.types import utc_now
 
-# Reason of the challenges still pending when their debate finishes.
-FINISHED_REASON = 'debate_finished'
+# Reason of the challenges still pending when their debate finishes
+# (kept for callers of the earlier name).
+FINISHED_REASON = TERMINAL_REASONS[DebateStatus.FINISHED]
 
 _COLUMNS = (
   'id, debate_id, source_intervention_id, source_agent_id,'
@@ -36,13 +39,15 @@ _COLUMNS = (
 )
 
 
-async def expire_on_finish(
+async def expire_on_terminal(
   conn: aiosqlite.Connection, debate_id: str, status: DebateStatus
 ) -> list[Challenge]:
   """Expire, without committing, the debate's pending challenges when
-  `status` is `finished` (reason `debate_finished`, resolved in the
-  debate's last round); none otherwise."""
-  if status is not DebateStatus.FINISHED:
+  `status` is terminal (reason from `TERMINAL_REASONS`, resolved in the
+  debate's last round); none otherwise. Only `pending` rows move, so
+  running it again changes nothing."""
+  reason = TERMINAL_REASONS.get(status)
+  if reason is None:
     return []
   async with conn.execute(
     'UPDATE challenges SET status = ?, reason = ?, resolved_at = ?,'
@@ -51,7 +56,7 @@ async def expire_on_finish(
     f' RETURNING {_COLUMNS}',
     (
       ChallengeStatus.EXPIRED.value,
-      FINISHED_REASON,
+      reason,
       utc_now().isoformat(),
       debate_id,
       debate_id,

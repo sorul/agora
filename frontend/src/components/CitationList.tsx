@@ -1,10 +1,16 @@
 import { useState } from 'react'
 import { sourceReference } from '../api/format.ts'
 import type { Citation } from '../api/types.ts'
-import type { PassageState } from '../debate/views.ts'
+import { type PassageState, citationAnchor } from '../debate/views.ts'
 
 interface CitationListProps {
   citations: Citation[]
+  // Markers inferred from the content, by position, for citations stored
+  // without one (historical rows); `null` when unknown.
+  markers?: (string | null)[]
+  // Prefix of the item ids (the intervention's anchor), so the `[Fn]`
+  // references of the text link to their citation.
+  anchorScope?: string
   passages: Record<string, PassageState>
   onRequestPassage: (citation: Citation) => void
 }
@@ -36,10 +42,14 @@ function Passage({ state }: { state: PassageState | undefined }) {
 
 function CitationItem({
   citation,
+  marker,
+  anchorScope,
   passage,
   onRequestPassage,
 }: {
   citation: Citation
+  marker: string | null
+  anchorScope: string | undefined
   passage: PassageState | undefined
   onRequestPassage: (citation: Citation) => void
 }) {
@@ -54,7 +64,23 @@ function CitationItem({
   }
 
   return (
-    <li>
+    <li
+      id={
+        marker !== null && anchorScope !== undefined
+          ? citationAnchor(anchorScope, marker)
+          : undefined
+      }
+    >
+      {marker !== null && (
+        <span
+          className="citation-marker"
+          title={
+            citation.marker
+              ? undefined
+              : 'Marcador deducido del orden de aparición en el texto'
+          }
+        >{`[${marker}]`}</span>
+      )}{' '}
       <span className="source">
         {sourceReference(citation.filename, citation.page, citation.section)}
       </span>
@@ -79,6 +105,8 @@ function CitationItem({
 
 export function CitationList({
   citations,
+  markers = [],
+  anchorScope,
   passages,
   onRequestPassage,
 }: CitationListProps) {
@@ -86,10 +114,12 @@ export function CitationList({
     <div className="citations">
       <p className="citations-title">Fuentes citadas</p>
       <ol aria-label="Fuentes citadas">
-        {citations.map((citation) => (
+        {citations.map((citation, index) => (
           <CitationItem
             key={citation.chunk_id}
             citation={citation}
+            marker={citation.marker ?? markers[index] ?? null}
+            anchorScope={anchorScope}
             passage={passages[citation.chunk_id]}
             onRequestPassage={onRequestPassage}
           />

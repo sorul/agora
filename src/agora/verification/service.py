@@ -93,7 +93,7 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from pydantic import BaseModel
@@ -104,6 +104,7 @@ from agora.knowledge.cache import RetrievalCache
 from agora.knowledge.errors import ExternalSourceDisabledError
 from agora.knowledge.metadata import source_context
 from agora.knowledge.models import (
+  Citation,
   Document,
   RetrievalFilters,
   RetrievedPassage,
@@ -121,6 +122,12 @@ from agora.observability.llm import log_llm_cache_hit
 from agora.personas.models import Participant
 from agora.search.models import SearchOutcome
 from agora.shared.types import utc_now
+from agora.verification.citations import cited_for_claim
+from agora.verification.dedup import (
+  ClaimTokens,
+  claim_tokens,
+  tokens_equivalent,
+)
 from agora.verification.errors import VerificationFailedError
 from agora.verification.models import (
   CachedVerdict,
@@ -139,6 +146,7 @@ from agora.verification.models import (
   VerifiedClaim,
 )
 from agora.verification.ports import (
+  ChunkLookup,
   DocumentLookup,
   ExtractionCache,
   VerificationRepository,
@@ -159,6 +167,7 @@ from agora.verification.prompts import (
 from agora.verification.schemas import (
   ExtractedClaim,
   ExtractionOutput,
+  VerdictEvidence,
   VerificationOutput,
   VerifierVerdict,
   looks_truncated,
@@ -201,6 +210,11 @@ _SOURCE_CONFLICT_TEXT = (
   'opuestas: se reconoce el conflicto entre fuentes y no se resuelve a '
   'favor de ninguna.'
 )
+_PROGRAM_NOT_PROOF_TEXT = (
+  'Un programa electoral documenta lo que propone un partido, no que una '
+  'afirmación factual sea cierta ni que una medida logre sus efectos: no '
+  'hay otra evidencia que la respalde o contradiga.'
+)
 _SEARCH_FAILED_TEXT = (
   'No se han recuperado fragmentos del corpus local y la búsqueda web no '
   'ha podido completarse: no hay evidencia para evaluar la afirmación.'
@@ -212,6 +226,12 @@ _RECENT_OR_LEGAL = re.compile(
 )
 _SPACE = re.compile(r'\s+')
 _TRAILING = re.compile(r'[\s.,;:!?¡¿]+$')
+_E_MARKER = re.compile(r'^E[1-9]\d*$')
+CITED_SEARCH_LIMIT = 8
+"""Passages of the cited document searched for a cited chunk when no
+`ChunkLookup` is available."""
+MAX_KNOWN_CLAIMS = 20
+"""Earlier verified propositions shown to the extractor (most recent)."""
 
 
 @dataclass(frozen=True)
@@ -243,6 +263,13 @@ class RoundDiagnostics:
   web_searches: int = 0
   web_search_failures: list[str] = field(default_factory=list)
   external_source_ids: list[str] = field(default_factory=list)
+  # Phase 6.1: claims sharing a representative's verification in the
+  # round, claims equivalent to an earlier round's claim (verified on
+  # its text, reused when its evidence is unchanged), and passages the
+  # speakers cited that reached the verifier.
+  claims_deduplicated: int = 0
+  claims_equivalent_to_earlier: int = 0
+  cited_passages: int = 0
 
   def count(self, verdicts: Sequence[ClaimVerdict]) -> None:
     self.claims_verified = len(verdicts)
@@ -269,6 +296,9 @@ class _Pending:
   cache_key: str | None
   external: tuple[NumberedSource, ...] = ()
   search_failed: bool = False
+  # The proposition verified: the claim's text, or the text of the
+  # equivalent claim it was grouped with (see `_Run._clusters`).
+  basis: str = ''
 
   @property
   def sources(self) -> dict[str, SourceContext]:
@@ -345,6 +375,7 @@ class FactChecker:
     extraction_model: str | None = None,
     extraction_cache: ExtractionCache | None = None,
     retrieval_cache: RetrievalCache | None = None,
+    chunks: ChunkLookup | None = None,
   ) -> None:
     if min(max_claims_per_intervention, max_claims_per_round) < 1:
       raise ValueError('claim limits must be positive')
@@ -369,6 +400,9 @@ class FactChecker:
     # `None`: local corpus only (no search object, no path to the web).
     self._search = search
     self._max_searches = max(0, max_searches_per_intervention)
+    # Resolves the chunks speakers cited; without it a cited chunk is
+    # looked for by a search restricted to its document.
+    self._chunks = chunks
     self.last_diagnostics = RoundDiagnostics()
 
   @property
@@ -471,6 +505,8 @@ class _Run:
     self._documents: dict[str, Document | None] = {}
     self._corpus: list[Document] | None = None
     self._searched: dict[str, int] = {}
+    self._cited: dict[str, tuple[Citation, ...]] = {}
+    self._earlier: list[Claim] = []
     self.llm_calls = 0
     self.diagnostics = RoundDiagnostics(web_search=checker._search is not None)
 
@@ -481,6 +517,7 @@ class _Run:
     spoken = [i for i in interventions if i.is_party_turn and i.content.strip()]
     if not spoken:
       return [], []
+    self._earlier = await self._earlier_claims()
     claims = await self._extract(spoken)
     self.diagnostics.claims_extracted = len(claims)
     verdicts: list[ClaimVerdict] = []
@@ -490,14 +527,16 @@ class _Run:
         verdicts.append(
           _deterministic(claim, VerificationStatus.NOT_VERIFIABLE)
         )
-        continue
-      self.diagnostics.claims_verifiable += 1
-      item = await self._prepare(claim)
-      early = await self._early_verdict(item)
-      if early is not None:
-        verdicts.append(early)
-      else:
-        pending.append(item)
+    for basis, members in self._clusters([c for c in claims if c.verifiable]):
+      self.diagnostics.claims_verifiable += len(members)
+      shared = await self._prepare(members, basis)
+      for member in members:
+        item = replace(shared, claim=member)
+        early = await self._early_verdict(item)
+        if early is not None:
+          verdicts.append(early)
+        else:
+          pending.append(item)
     verdicts.extend(await self._verify(pending))
     order = {c.id: n for n, c in enumerate(claims)}
     verdicts.sort(key=lambda v: order[v.claim_id])
@@ -586,6 +625,7 @@ class _Run:
       interventions=views,
       parties=list(self._acronyms.items()),
       max_claims_per_intervention=self._c._max_per_intervention,
+      known_claims=self._known_claims(),
     )
     output = await self._extraction(messages)
     return self._accept(output.claims, {i.id: i for i in spoken})
@@ -663,9 +703,11 @@ class _Run:
         continue
       seen.add(key)
       per_intervention[intervention.id] = count + 1
+      claim_id = _claim_id(self._debate_id, self._round, len(claims))
+      self._cited[claim_id] = cited_for_claim(intervention, quote)
       claims.append(
         Claim(
-          id=_claim_id(self._debate_id, self._round, len(claims)),
+          id=claim_id,
           debate_id=self._debate_id,
           round_number=self._round,
           intervention_id=intervention.id,
@@ -695,8 +737,63 @@ class _Run:
       return None
     return f'{target} (@{self._acronyms[target]})'
 
-  async def _prepare(self, claim: Claim) -> _Pending:
-    passages = await self._passages(claim)
+  async def _earlier_claims(self) -> list[Claim]:
+    """Verifiable claims of the debate's earlier rounds with a verdict."""
+    stored = await self._c._repo.list_claims(self._debate_id)
+    return [
+      item.claim
+      for item in stored
+      if item.claim.round_number < self._round
+      and item.claim.verifiable
+      and item.verdict is not None
+    ]
+
+  def _known_claims(self) -> list[str]:
+    """The most recent distinct earlier propositions, for the extractor."""
+    known: dict[str, str] = {}
+    for claim in reversed(self._earlier):
+      known.setdefault(normalize_claim_text(claim.text), claim.text)
+      if len(known) >= MAX_KNOWN_CLAIMS:
+        break
+    return list(reversed(known.values()))
+
+  def _clusters(self, claims: Sequence[Claim]) -> list[tuple[str, list[Claim]]]:
+    """Equivalent claims of the round grouped under their first one, and
+    the proposition each group is verified on: the text of an equivalent
+    claim of an earlier round when there is one (its verdict is then
+    reused from the cache if the evidence did not change), else the
+    first member's text."""
+    earlier = [(c, claim_tokens(c.text)) for c in self._earlier]
+    groups: list[tuple[str, ClaimTokens, list[Claim]]] = []
+    for claim in claims:
+      tokens = claim_tokens(claim.text)
+      group = next(
+        (g for g in groups if _same_proposition(g[2][0], g[1], claim, tokens)),
+        None,
+      )
+      if group is not None:
+        group[2].append(claim)
+        self.diagnostics.claims_deduplicated += 1
+        continue
+      match = next(
+        (c for c, t in earlier if _same_proposition(c, t, claim, tokens)),
+        None,
+      )
+      if match is not None:
+        self.diagnostics.claims_equivalent_to_earlier += 1
+      basis = claim.text if match is None else match.text
+      groups.append((basis, tokens, [claim]))
+    return [(basis, members) for basis, _, members in groups]
+
+  async def _prepare(self, members: Sequence[Claim], basis: str) -> _Pending:
+    """Evidence of a group of equivalent claims (first member first)."""
+    claim = members[0]
+    cited: list[Citation] = []
+    for member in members:
+      for citation in self._cited.get(member.id, ()):
+        if citation not in cited:
+          cited.append(citation)
+    passages = await self._passages(claim, basis, cited)
     numbered: list[NumberedPassage] = []
     for n, passage in enumerate(passages, start=1):
       numbered.append(
@@ -710,9 +807,10 @@ class _Run:
     return _Pending(
       claim,
       tuple(numbered),
-      None if external else await self._cache_key(claim, passages),
+      None if external else await self._cache_key(claim, basis, passages),
       external=external,
       search_failed=failed,
+      basis=basis,
     )
 
   async def _external(
@@ -778,22 +876,35 @@ class _Run:
       self._corpus = await self._c._documents.list_documents()
     return source_context(document, self._corpus)
 
-  async def _passages(self, claim: Claim) -> tuple[RetrievedPassage, ...]:
+  async def _passages(
+    self, claim: Claim, basis: str, cited: Sequence[Citation]
+  ) -> tuple[RetrievedPassage, ...]:
+    """The passages the speakers cited for the claim first, then those
+    retrieved for its proposition (the target party's documents, then
+    the whole corpus), within the passage and character limits. A cited
+    passage is evidence to evaluate, never a verdict."""
     service = await self._service()
-    if service is None:
+    if service is None and self._c._chunks is None:
       return ()
-    found: list[RetrievedPassage] = []
-    if claim.target_party_id is not None:
-      found += await self._search(
-        service,
-        claim.text,
-        RetrievalFilters(party_ids=(claim.target_party_id,)),
-      )
-    found += await self._search(service, claim.text, None)
+    first: list[RetrievedPassage] = []
+    for citation in cited:
+      found = await self._cited_passage(service, citation, claim, basis)
+      if found is not None:
+        first.append(found)
+    retrieved: list[RetrievedPassage] = []
+    if service is not None:
+      if claim.target_party_id is not None:
+        retrieved += await self._search(
+          service,
+          basis,
+          RetrievalFilters(party_ids=(claim.target_party_id,)),
+        )
+      retrieved += await self._search(service, basis, None)
+    origins = {p.chunk.chunk_id: 'cited' for p in first}
     selected: list[RetrievedPassage] = []
     seen: set[str] = set()
     used = 0
-    for passage in found:
+    for passage in (*first, *retrieved):
       size = len(passage.chunk.text)
       if passage.chunk.chunk_id in seen or used + size > self._c._max_chars:
         continue
@@ -802,7 +913,88 @@ class _Run:
       selected.append(passage)
       if len(selected) >= self._c._max_passages:
         break
+    self.diagnostics.cited_passages += sum(
+      1 for p in selected if p.chunk.chunk_id in origins
+    )
+    self._log_retrieval(claim, cited, selected, origins)
     return tuple(selected)
+
+  async def _cited_passage(
+    self,
+    service: RetrievalService | None,
+    citation: Citation,
+    claim: Claim,
+    basis: str,
+  ) -> RetrievedPassage | None:
+    """The full chunk a speaker cited, or `None` when it is gone."""
+    lookup = self._c._chunks
+    if lookup is None:
+      if service is None:
+        return None
+      # Without a chunk lookup: a search restricted to the cited
+      # document, keeping only the cited chunk.
+      found = await self._search(
+        service,
+        f'{claim.quote} {basis}',
+        RetrievalFilters(document_ids=(citation.document_id,)),
+        limit=CITED_SEARCH_LIMIT,
+      )
+      return next(
+        (p for p in found if p.chunk.chunk_id == citation.chunk_id), None
+      )
+    try:
+      chunk = await lookup.get_chunk(citation.chunk_id)
+    except Exception as error:
+      logger.warning(
+        'Debate %s: cited chunk lookup failed (%s)',
+        self._debate_id,
+        type(error).__name__,
+      )
+      return None
+    if chunk is None:
+      return None
+    document = await self._document(chunk.document_id)
+    if document is None:
+      return None  # unknown provenance: never evidence
+    return RetrievedPassage(
+      chunk=chunk,
+      score=0.0,
+      filename=document.filename,
+      party_id=document.party_id,
+      source_type=document.source_type,
+    )
+
+  def _log_retrieval(
+    self,
+    claim: Claim,
+    cited: Sequence[Citation],
+    selected: Sequence[RetrievedPassage],
+    origins: Mapping[str, str],
+  ) -> None:
+    """`fact_check.retrieval`: ids, scores and origins, never text."""
+    logger.info(
+      'Debate %s round %d: fact-check evidence for %s: %d passages',
+      self._debate_id,
+      self._round,
+      claim.id,
+      len(selected),
+      extra={
+        'event': 'fact_check.retrieval',
+        'debate_id': self._debate_id,
+        'round_number': self._round,
+        'claim_id': claim.id,
+        'claim_kind': claim.kind.value,
+        'cited_chunk_ids': [c.chunk_id for c in cited],
+        'passages': [
+          {
+            'chunk_id': p.chunk.chunk_id,
+            'origin': origins.get(p.chunk.chunk_id, 'retrieved'),
+            'score': None if p.chunk.chunk_id in origins else round(p.score, 4),
+          }
+          for p in selected
+        ],
+      },
+    )
 
   async def _service(self) -> RetrievalService | None:
     if self._c._retrieval is None:
@@ -827,16 +1019,17 @@ class _Run:
     service: RetrievalService,
     query: str,
     filters: RetrievalFilters | None,
+    *,
+    limit: int | None = None,
   ) -> list[RetrievedPassage]:
     cache = self._c._retrieval_cache
+    limit = limit or self._c._max_passages
     try:
       if cache is None:
-        report = await service.search(
-          query, filters=filters, limit=self._c._max_passages
-        )
+        report = await service.search(query, filters=filters, limit=limit)
       else:
         report = await cache.search(
-          service, query, filters=filters, limit=self._c._max_passages
+          service, query, filters=filters, limit=limit
         )
     except Exception as error:
       logger.warning(
@@ -848,7 +1041,7 @@ class _Run:
     return list(report.result.passages)
 
   async def _cache_key(
-    self, claim: Claim, passages: Sequence[RetrievedPassage]
+    self, claim: Claim, basis: str, passages: Sequence[RetrievedPassage]
   ) -> str | None:
     fingerprints: list[str] = []
     for passage in passages:
@@ -864,7 +1057,7 @@ class _Run:
       )
     payload = json.dumps(
       [
-        normalize_claim_text(claim.text),
+        normalize_claim_text(basis),
         claim.kind.value,
         claim.target_party_id or '',
         self._c._model,
@@ -926,33 +1119,51 @@ class _Run:
     )
 
   async def _verify(self, pending: Sequence[_Pending]) -> list[ClaimVerdict]:
-    """Verdicts of one batched call; identical claims share one entry."""
+    """Verdicts of one batched call; claims verified on the same
+    proposition with the same evidence share one entry.
+
+    Each distinct passage is rendered once per request under a request
+    marker (`E1..En` over the whole batch) and every claim lists the
+    markers of its own passages; the verifier's markers are mapped back
+    to each claim's own `E1..` before the deterministic rules, and a
+    marker of another claim's passage is dropped like an unknown one."""
     if not pending:
       return []
-    groups: dict[tuple[str, str, str, str], list[_Pending]] = {}
+    groups: dict[tuple[str, str, str, str, str], list[_Pending]] = {}
     for item in pending:
       key = (
-        normalize_claim_text(item.claim.text),
+        normalize_claim_text(item.basis or item.claim.text),
         item.claim.kind.value,
         item.claim.target_party_id or '',
         ' '.join(e.source.source_id for e in item.external),
+        ' '.join(p.passage.chunk.chunk_id for p in item.passages),
       )
       groups.setdefault(key, []).append(item)
+    table: dict[str, str] = {}
     views: dict[str, list[_Pending]] = {}
+    shown: list[ClaimView] = []
     for n, members in enumerate(groups.values(), start=1):
-      views[f'A{n}'] = members
-    messages = build_verification_messages(
-      [
+      ref = f'A{n}'
+      views[ref] = members
+      first = members[0]
+      shown.append(
         ClaimView(
           ref=ref,
-          claim=members[0].claim,
-          target_label=self._target_label(members[0].claim),
-          passages=members[0].passages,
-          external=members[0].external,
+          claim=first.claim,
+          target_label=self._target_label(first.claim),
+          passages=tuple(
+            replace(
+              p,
+              marker=table.setdefault(
+                p.passage.chunk.chunk_id, f'E{len(table) + 1}'
+              ),
+            )
+            for p in first.passages
+          ),
+          external=first.external,
         )
-        for ref, members in views.items()
-      ]
-    )
+      )
+    messages = build_verification_messages(shown)
     output = await self._complete_parsed(
       messages,
       VERIFICATION_PURPOSE,
@@ -974,7 +1185,8 @@ class _Run:
         )
         continue
       for item in members:
-        verdict = _from_verifier(item, raw, self._c._model)
+        local = _localize(raw, item, table)
+        verdict = _from_verifier(item, local, self._c._model)
         verdicts.append(verdict)
         if item.cache_key is not None and item.cache_key not in written:
           written.add(item.cache_key)
@@ -990,6 +1202,31 @@ class _Run:
             )
           )
     return verdicts
+
+
+def _same_proposition(
+  a: Claim, a_tokens: ClaimTokens, b: Claim, b_tokens: ClaimTokens
+) -> bool:
+  return (
+    a.kind is b.kind
+    and a.target_party_id == b.target_party_id
+    and tokens_equivalent(a_tokens, b_tokens, a.kind)
+  )
+
+
+def _localize(
+  raw: VerifierVerdict, item: _Pending, table: Mapping[str, str]
+) -> VerifierVerdict:
+  """`raw` with request markers (`E7`) turned into the claim's own
+  (`E1`); local markers of other claims become unknown (dropped)."""
+  own = {table[p.passage.chunk.chunk_id]: p.marker for p in item.passages}
+  evidence: list[VerdictEvidence] = []
+  for ref in raw.evidence:
+    marker = ref.marker.strip().strip('[]')
+    if _E_MARKER.match(marker):
+      marker = own.get(marker, f'?{marker}')
+    evidence.append(ref.model_copy(update={'marker': marker}))
+  return raw.model_copy(update={'evidence': tuple(evidence)})
 
 
 def extraction_cache_key(messages: Sequence[ChatMessage], model: str) -> str:
@@ -1062,6 +1299,7 @@ def _from_verifier(
   evidence: list[EvidenceRef] = []
   external: list[ExternalEvidenceRef] = []
   used: set[str] = set()
+  program_only = False
   for ref in raw.evidence:
     marker = ref.marker.strip().strip('[]')
     found = by_web.get(marker)
@@ -1076,6 +1314,16 @@ def _from_verifier(
       continue  # unknown markers are dropped, never fabricated
     used.add(marker)
     passage, source = numbered.passage, numbered.source
+    relation = ref.relation
+    if (
+      item.claim.kind is ClaimKind.FACTUAL
+      and _program_of_a_party(passage)
+      and relation is not EvidenceRelation.CONTEXT
+    ):
+      # A program shows what a party proposes, never that a factual
+      # claim (or the outcome of its own measure) is true.
+      relation = EvidenceRelation.CONTEXT
+      program_only = True
     evidence.append(
       EvidenceRef(
         marker=marker,
@@ -1084,16 +1332,27 @@ def _from_verifier(
         filename=passage.filename,
         party_id=passage.party_id,
         excerpt=citation_excerpt(passage.chunk.text),
-        relation=ref.relation,
+        relation=relation,
         publication_date=None if source is None else source.publication_date,
         document_version=None if source is None else source.document_version,
       )
     )
+  status, explanation = raw.status, raw.explanation
+  uncertainty = raw.uncertainty
+  if (
+    program_only
+    and status in _DECISIVE
+    and not _decisive(status, evidence)
+    and not _decisive(status, external)
+  ):
+    status = VerificationStatus.INSUFFICIENT_EVIDENCE
+    explanation = _PROGRAM_NOT_PROOF_TEXT
+    uncertainty = Uncertainty.HIGH
   return _settle(
     item.claim,
-    raw.status,
-    raw.explanation,
-    raw.uncertainty,
+    status,
+    explanation,
+    uncertainty,
     tuple(evidence),
     item.sources,
     model=model,
@@ -1101,6 +1360,13 @@ def _from_verifier(
     from_cache=False,
     external=tuple(external),
   )
+
+
+_DECISIVE = (VerificationStatus.SUPPORTED, VerificationStatus.CONTRADICTED)
+
+
+def _program_of_a_party(passage: RetrievedPassage) -> bool:
+  return passage.source_type == 'party_program' and passage.party_id is not None
 
 
 def _settle(

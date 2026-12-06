@@ -38,6 +38,7 @@ _FIELDS = (
   'call_id',
   'accounting_status',
   'latency_ms',
+  'end_reason',
 )
 _COLUMNS = ', '.join(_FIELDS)
 _PLACEHOLDERS = ', '.join('?' for _ in _FIELDS)
@@ -212,6 +213,7 @@ def _to_row(record: CostRecord) -> tuple[Any, ...]:
     record.call_id,
     record.accounting_status,
     record.latency_ms,
+    record.end_reason,
   )
 
 
@@ -231,4 +233,5 @@ def _to_record(row: sqlite3.Row | tuple[Any, ...]) -> CostRecord:
     call_id=row[12],
     accounting_status=row[13],
     latency_ms=row[14],
+    end_reason=row[15],
   )

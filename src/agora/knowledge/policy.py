@@ -81,6 +81,9 @@ def build_retrieval_service(
     min_score=settings.retrieval_min_score,
     max_context_chars=settings.retrieval_max_context_chars,
     own_party_share=settings.retrieval_own_party_share,
+    candidate_multiplier=settings.retrieval_candidate_multiplier,
+    lexical_weight=settings.retrieval_lexical_weight,
+    filter_toc=settings.retrieval_filter_toc,
   )
 
 
