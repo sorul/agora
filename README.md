@@ -1,18 +1,50 @@
 # Ágora
 
-Local platform where simulated spokespeople of Spanish political parties
-debate a question in real time, moderated by you. Spokespeople ground
-every turn in documents you upload (PDF, TXT, Markdown, DOCX), indexed
-and searched entirely on your machine; every intervention shows
-validated citations, and an independent fact-checker reviews each round.
-Debates are kept in a history you can search, export and analyse.
+**Explore political arguments, follow the evidence, and moderate the
+conversation.**
 
-A fake LLM is the default: no API keys, no network, no cost. Web search
-is off unless you configure it.
+Ágora is a local platform for real-time debates between simulated
+spokespeople of Spanish political parties. Upload documents, choose a
+question and the participants, and guide the debate yourself. Inspect
+the cited passages and fact-checks as the conversation unfolds.
 
 > Parties are real; their spokespeople are **simulated**, never real
 > politicians or official representatives. A party's position is only
 > stated when a local document associated with that party supports it.
+
+### What you can do
+
+- **Ground the discussion:** index PDF, TXT, Markdown and DOCX documents
+  locally, and follow citations back to their passages.
+- **Stay in control:** pause, ask questions, change the topic or budget,
+  and decide when to end a round or debate.
+- **Inspect the evidence:** review fact-checks, corrections and
+  unresolved contradictions, not just the transcript.
+- **Return to your work:** search debate history, explore costs and
+  analytics, and export finished debates as Markdown or JSON.
+
+The default fake LLM provides deterministic demo responses without API
+keys or paid model calls. Real model providers and web search are optional
+and may incur charges. The embedding model is downloaded on the first
+document upload; document indexing and retrieval then run locally.
+
+## Quick start
+
+Install the prerequisites below, then run:
+
+```bash
+make install
+cp .env.example .env  # optional; defaults work for the demo
+make dev
+```
+
+Open **http://localhost:5173**, upload a document in **Documentos**, then
+create a debate in **Nuevo debate** with a question and at least two
+parties. The first upload downloads the embedding model (~471 MB).
+
+[Setup details](#prerequisites) · [LLM providers](#llm-providers) ·
+[Documents](#documents) · [Debates](#debates) ·
+[Configuration](#configuration) · [Architecture](docs/architecture.md)
 
 ## Prerequisites
 
@@ -238,11 +270,6 @@ Application entries marked «Requiere reiniciar» take effect at the next
 start («Pendiente de reinicio» until then); new-debate defaults apply at
 once. Credentials (API keys) are never shown or stored there: they
 belong in `.env` only, which Ágora never writes.
-
-Phase 6 lines for `.env.example` (web search settings with defaults and
-accepted values, and the obsolete `AGORA_PERSONA_CATALOG` and
-`AGORA_WEB_SEARCH_ENABLED`) are listed in
-[`odd/tasks/phase-6-env-example-additions.md`](odd/tasks/phase-6-env-example-additions.md).
 
 ## Optional web search
 
